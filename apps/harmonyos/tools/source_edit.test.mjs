@@ -19,7 +19,7 @@ import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/sr
 import { checkAddress, SubscriptionBody, SUBSCRIPTION_LIMIT, REFRESH_INTERVAL, Subscriptions } from '../entry/src/main/ets/Subscriptions.ts';
 import { captureState, RequestInspector, requestDetail, requestReply, requestStatus,
   START_CAPTURE, STOP_CAPTURE } from '../entry/src/main/ets/RequestCapture.ts';
-import { DnsMatrix, TrafficChart, bytesLabel, speed, claimedRegion, exitState, hasEnhancements, historyNotice, hitRanking, matchesRule,
+import { DailyWindow, DnsMatrix, TrafficChart, bytesLabel, speed, claimedRegion, exitState, hasEnhancements, historyNotice, hitRanking, matchesRule,
   pathLabel, ruleNumber, rulePolicies, successRate, trafficRing, DNS_ROUTES, lineMix, mapColor, pathColor,
   policyColor, protocolColor, protocolLabel, regionColor, routeSeries, dataPaint, terminalEnglish, terminalPaint } from '../entry/src/main/ets/DailyStats.ts';
 
@@ -57,15 +57,16 @@ test('daily totals and card rates share decimal units and distinguish zero from 
 });
 
 test('traffic shares use the day, merge repeated routes and never guess an exit from the node or DIRECT', () => {
-  const policy = trafficRing('policy', dailyCounters, sampledAt);
+  const window = new DailyWindow(dailyCounters, sampledAt);
+  const policy = trafficRing('policy', window);
   assert.match(policy.legend(), /08:20:00–10:30:00.*分母 100 B/);
   assert.deepEqual(policy.segments.map(s => [s.key, s.share]), [['视频', '65.0%'], ['', '20.0%'], ['自动', '15.0%']]);
   assert.equal(policy.segments.at(-1).end, 360);
-  assert.deepEqual(trafficRing('exit', dailyCounters, sampledAt).segments.map(s => [s.label, s.value]),
+  assert.deepEqual(trafficRing('exit', window).segments.map(s => [s.label, s.value]),
     [['香港', 65], ['出口未确认', 35]]);
-  assert.equal(trafficRing('node', dailyCounters, sampledAt).segments.find(s => s.key === '新加坡 04').value, 65);
+  assert.equal(trafficRing('node', window).segments.find(s => s.key === '新加坡 04').value, 65);
   assert.equal(trafficRing('policy').total, undefined);
-  const zero = trafficRing('policy', { ...dailyCounters, uploaded: 0, downloaded: 0, routes: [] }, sampledAt);
+  const zero = trafficRing('policy', new DailyWindow(quietDay(dailyCounters.date, startOfSample), sampledAt));
   assert.equal(zero.total, 0);
   assert.deepEqual(zero.segments, []);
 });
@@ -128,7 +129,7 @@ test('policy keys keep their original case and UTF-16 units in daily bytes, rule
   const daily = { ...dailyCounters, uploaded: 4, downloaded: 12, routes: [
     { policy: '𠮷', uploaded: 1, downloaded: 8 }, { policy: '', uploaded: 2, downloaded: 2 }, { uploaded: 1, downloaded: 2 }
   ] };
-  assert.deepEqual(trafficRing('policy', daily, sampledAt).segments.map(s => [s.label, s.value, s.color]),
+  assert.deepEqual(trafficRing('policy', new DailyWindow(daily, sampledAt)).segments.map(s => [s.label, s.value, s.color]),
     [['𠮷', 9, 'magenta'], ['其他策略', 7, 'slate']]);
   const grouped = rulePolicies(hitRanking({ 0: 9, 1: 1, 2: 2 }), { 0: 'A', 1: '' });
   assert.deepEqual(grouped.segments.map(s => [s.label, s.value, s.color]), [['A', 9, 'orange'], ['策略未确认', 3, 'slate']]);
@@ -151,8 +152,9 @@ test('a populated snapshot keeps policy, protocol, path, exit and DNS colors dis
   const regions = ['TW', 'US', null, 'KR', 'HK', 'JP', 'SG'];
   const daily = { ...dailyCounters, uploaded: 7, downloaded: 28,
     routes: policies.map((policy, i) => ({ policy, country_code: regions[i], node: `节点 ${i}`, uploaded: 1, downloaded: i + 1 })) };
-  const policy = trafficRing('policy', daily, sampledAt);
-  const exits = trafficRing('exit', daily, sampledAt);
+  const window = new DailyWindow(daily, sampledAt);
+  const policy = trafficRing('policy', window);
+  const exits = trafficRing('exit', window);
   const hits = rulePolicies(hitRanking(Object.fromEntries(policies.map((_, i) => [i, 7 - i]))), policies);
   assert.deepEqual(policy.segments.map(s => s.color), ['violet', 'orange', 'magenta', 'slate', 'sand', 'steel', 'teal']);
   assert.deepEqual(exits.segments.map(s => s.color), ['mint', 'violet', 'orange', 'magenta', 'slate', 'steel', 'teal']);
@@ -198,17 +200,118 @@ test('line mix only marks a silent tail interrupted and keeps subscription label
   ]);
 });
 
-test('hourly coverage distinguishes real zeros from gaps and a sparse week stays sparse', () => {
-  const hours = new TrafficChart(dailyCounters, sampledAt, false);
-  assert.equal(hours.bars[7].detail, '未采样');
-  assert.equal(hours.bars[8].covered, true);
-  assert.match(hours.bars[9].detail, /^0 B/);
-  assert.equal(hours.bars[10].current, true);
-  assert.equal(hours.bars[11].detail, '还没到');
+function quietDay(date, start) {
+  return { date, from_unix_ms: start, uploaded: 0, downloaded: 0, routes: [],
+    hourly: Array.from({ length: 24 }, () => ({ uploaded: 0, downloaded: 0 })), days: [{ date, uploaded: 0, downloaded: 0 }] };
+}
+
+test('hourly coverage, selection and spoken readings distinguish zero, missing and future; a sparse week stays sparse', () => {
+  const window = new DailyWindow(dailyCounters, sampledAt);
+  const hours = new TrafficChart(window, false);
+  for (const [i, reading] of [[7, '07 时，未采样'], [11, '11 时，未到']]) {
+    assert.equal(hours.bars[i].spoken(false), reading);
+    assert.equal(hours.selection(hours.bars[i].key), null);
+  }
+  const zero = hours.selection(hours.bars[9].key);
+  assert.equal(zero.detail, '0 B │ ↑ 0 B　↓ 0 B');
+  assert.equal(zero.spoken(true), '09 时，合计 0 B，上传 0 B，下载 0 B，已选中');
+  assert.match(hours.bars[10].spoken(false), /10 时，快照所在时段，合计 80 B，上传 0 B，下载 80 B/);
   assert.match(hours.caption, /10 时.*80 B/);
-  const week = new TrafficChart(dailyCounters, sampledAt, true);
+  const week = new TrafficChart(window, true);
   assert.deepEqual(week.bars.map(b => [b.label, b.value]), [['12-17', 3], ['12-23', 100]]);
-  assert.match(week.caption, /103 B/);
+  assert.equal(week.caption, '已记录 2 天 │ 合计 103 B');
+  assert.equal(week.selection(zero.key), null);
+  assert.match(week.selection(week.bars[0].key).spoken(true), /^2026-12-17，合计 3 B，上传 1 B，下载 2 B，已选中$/);
+  assert.equal(week.bars[1].current, true);
+  assert.equal(new TrafficChart(new DailyWindow({ ...dailyCounters, days: [] }, sampledAt), true).caption, '未采样');
+});
+
+test('a selection follows fresh counters, not a stale object, another day or a lost sampling interval', () => {
+  const day = quietDay('2026-12-23', startOfSample);
+  const initial = new TrafficChart(new DailyWindow(day, sampledAt), false);
+  assert.equal(initial.caption, '统计时段内暂无流量');
+  const key = initial.bars[10].key;
+  const fresh = new TrafficChart(new DailyWindow(dailyCounters, sampledAt + 1000), false);
+  assert.equal(fresh.selection(key).detail, '80 B │ ↑ 0 B　↓ 80 B');
+  const earlier = new TrafficChart(new DailyWindow(day, startOfSample), false);
+  assert.equal(earlier.selection(key), null);
+  assert.equal(earlier.bars[8].detail, '0 B │ ↑ 0 B　↓ 0 B');
+  const tomorrow = new Date(2026, 11, 24, 10).getTime();
+  const next = new TrafficChart(new DailyWindow(quietDay('2026-12-24', tomorrow), tomorrow), false);
+  assert.equal(next.bars[10].covered, true);
+  assert.equal(next.selection(key), null);
+});
+
+test('inclusive millisecond boundaries apply to all rings; a missing or reversed endpoint cannot measure a zero', () => {
+  const start = new Date(2026, 11, 23, 8, 59, 59, 999).getTime();
+  const day = { ...quietDay('2026-12-23', start), persisted: false };
+  const window = new DailyWindow(day, start + 1);
+  assert.equal(window.label, '2026-12-23 08:59:59–09:00:00 │ 最新统计未保存');
+  assert.deepEqual([7, 8, 9, 10].map(i => window.hour(i, 0)), ['未采样', '已采样', '已采样', '未到']);
+  assert.equal(new TrafficChart(window, true).caption, '已记录 1 天 │ 合计 0 B');
+  for (const end of [start - 1, new Date(2026, 11, 24, 10).getTime(), 0, undefined, NaN]) {
+    const invalid = new DailyWindow(day, end);
+    const hours = new TrafficChart(invalid, false);
+    assert.equal(hours.caption, '未采样');
+    assert.ok(hours.bars.every(bar => !bar.current && bar.detail === '未采样'));
+    assert.equal(new TrafficChart(invalid, true).caption, '未采样');
+    for (const kind of ['policy', 'node', 'exit']) {
+      const ring = trafficRing(kind, invalid);
+      assert.equal(ring.total, undefined);
+      assert.match(ring.legend(), /08:59:59–未采样.*最新统计未保存/);
+    }
+  }
+  for (const from of [undefined, 0, new Date(2026, 11, 22, 8).getTime()]) {
+    const missing = new DailyWindow({ ...day, from_unix_ms: from }, sampledAt);
+    assert.match(missing.label, /未采样–10:30:00/);
+    assert.equal(missing.hour(10, 0), '未采样');
+    assert.equal(missing.hour(11, 0), '未到');
+    assert.equal(missing.total, undefined);
+  }
+});
+
+test('clock changes retain real bytes outside the inferred window and explicit historical zero days', () => {
+  for (const end of [startOfSample - 1, startOfSample, new Date(2026, 11, 24, 10).getTime()]) {
+    const window = new DailyWindow(dailyCounters, end);
+    const hours = new TrafficChart(window, false);
+    assert.equal(hours.selection(hours.bars[10].key).detail, '80 B │ ↑ 0 B　↓ 80 B');
+    assert.match(hours.caption, /10 时.*80 B/);
+    assert.equal(trafficRing('policy', window).segments[0].value, 65);
+  }
+  const day = quietDay('2026-12-23', startOfSample);
+  day.days.unshift({ date: '2026-12-19', uploaded: 0, downloaded: 0 });
+  const window = new DailyWindow(day, startOfSample - 1);
+  const sparse = new TrafficChart(window, true);
+  assert.equal(window.daySpoken(day.days[0]), '2026-12-19，合计 0 B，上传 0 B，下载 0 B');
+  assert.equal(window.daySpoken(day.days[1]), '2026-12-23，未采样');
+  assert.equal(sparse.caption, '已记录 1 天 │ 合计 0 B');
+  assert.equal(sparse.selection(sparse.bars[1].key), null);
+  assert.match(sparse.selection(sparse.bars[0].key).detail, /^0 B/);
+});
+
+test('local calendar boundaries, skipped spring hours and repeated autumn hours use elapsed time', () => {
+  const previous = process.env.TZ;
+  try {
+    process.env.TZ = 'Asia/Kathmandu';
+    const midnight = Date.parse('2026-12-22T18:15:00Z');
+    const day = quietDay('2026-12-23', midnight);
+    assert.equal(new DailyWindow(day, midnight).label, '2026-12-23 00:00:00–00:00:00');
+    assert.equal(new DailyWindow(day, midnight + 86400000 - 1).hour(23, 0), '已采样');
+    assert.equal(new DailyWindow(day, midnight + 86400000).hour(23, 0), '未采样');
+    process.env.TZ = 'America/Los_Angeles';
+    const spring = Date.parse('2026-03-08T09:59:59.999Z');
+    const skipped = new DailyWindow(quietDay('2026-03-08', spring), spring + 1);
+    assert.equal(skipped.label, '2026-03-08 01:59:59–03:00:00');
+    assert.deepEqual([1, 2, 3, 4].map(i => skipped.hour(i, 0)), ['已采样', '未采样', '已采样', '未到']);
+    assert.equal(skipped.hour(2, 1), '已采样');
+    const autumn = Date.parse('2026-11-01T08:50:00Z');
+    const repeated = new DailyWindow(quietDay('2026-11-01', autumn), autumn + 1200000);
+    assert.equal(repeated.label, '2026-11-01 01:50:00–01:10:00');
+    assert.deepEqual([0, 1, 2].map(i => repeated.hour(i, 0)), ['未采样', '已采样', '未到']);
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
 });
 
 test('DNS counts each final result once and keeps missing cells, cache zeros and static hosts separate', () => {
@@ -371,7 +474,7 @@ test('a failed node recheck does not rewrite the established connection or the d
   assert.equal(view.ungrouped[0].verified, '核验失败');
   assert.equal(view.connections[0].measured, 'HK');
   assert.match(view.connections[0].exit, /香港.*192\.0\.2\.8/);
-  assert.deepEqual(trafficRing('exit', view.daily, view.sampled).segments.map(s => [s.label, s.value]),
+  assert.deepEqual(trafficRing('exit', new DailyWindow(view.daily, view.sampled)).segments.map(s => [s.label, s.value]),
     [['香港', 65], ['出口未确认', 35]]);
 });
 
