@@ -239,7 +239,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/screens"
           # Only retain the named screen evidence, not XCTest's automatic event attachments.
           jq -r '.[].attachments[] | .suggestedHumanReadableName as $name
-            | select($name | test("^(control-(installed|denied|returned)|missing-control-[a-z-]+)_"))
+            | select($name | test("^(control-(gallery|provider|editing|installed|denied|returned)|missing-control-[a-z-]+)_"))
             | [.exportedFileName, ($name | split("_")[0])] | @tsv' "$frames/manifest.json" |
           while IFS=$'\t' read -r file name; do
             cp "$frames/$file" "$RUNNER_TEMP/screens/$name.png"
