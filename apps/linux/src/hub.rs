@@ -322,6 +322,20 @@ fn pair_body<'a>(name: &'static str, body: Element<'a, Message>, height: f32) ->
         .width(Length::Fill).style(ui::board).into()
 }
 
+// Show ordered group selections, not a claim about a particular request's route.
+fn summary_choices(s: &cn_client::RuntimeSnapshotV2) -> impl Iterator<Item = (&str, &str)> {
+    let first = match s.mode.as_str() {
+        "direct" => Some(("直连", "DIRECT")),
+        "global" => s.groups.get("GLOBAL").map(|g| (g.name.as_str(), g.now.as_str())),
+        "rule" => s.groups.get("节点选择").map(|g| (g.name.as_str(), g.now.as_str())),
+        _ => None,
+    };
+    let order: &[String] = if s.mode == "rule" { &s.group_order } else { &[] };
+    first.into_iter().chain(order.iter()
+        .filter(|key| !matches!(key.as_str(), "GLOBAL" | "节点选择"))
+        .filter_map(move |key| s.groups.get(key)).map(|g| (g.name.as_str(), g.now.as_str()))).take(3)
+}
+
 impl Dashboard {
     fn main_width(&self) -> f32 { self.viewport.width - f32::from(RAIL) }
     fn wide(&self) -> bool { self.main_width() >= 900.0 }
@@ -343,12 +357,7 @@ impl Dashboard {
             };
             (policy_slot(group), label(group), label(selected))
         };
-        let choices: Vec<_> = match s.mode.as_str() {
-            "direct" => vec![choice("直连", "DIRECT")],
-            "global" => s.groups.get("GLOBAL").into_iter().map(|g| choice(&g.name, &g.now)).collect(),
-            _ => s.group_order.iter().filter(|name| name.as_str() != "GLOBAL")
-                .filter_map(|name| s.groups.get(name)).take(3).map(|g| choice(&g.name, &g.now)).collect(),
-        };
+        let choices: Vec<_> = summary_choices(s).map(|(group, member)| choice(group, member)).collect();
         serde_json::json!({
             "up": sampled.then(|| bytes(t.up_bps)), "down": sampled.then(|| bytes(t.down_bps)),
             "daily": t.daily.as_ref().map(|day| {
@@ -597,6 +606,25 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn summary_follows_live_mode_and_keeps_lowercase_group_names() {
+        use cn_dataplane::runtime::ProxyRuntime;
+        use cn_ir::model::RoutingMode;
+        let profile = "proxy-groups:\n  - {name: global, type: select, proxies: [REJECT, DIRECT]}\n  - {name: 节点选择, type: select, proxies: [DIRECT, global]}\nrules: ['MATCH,节点选择']";
+        let runtime = ProxyRuntime::from_profile(&crate::profile::parse("clash", profile.as_bytes()).unwrap()).unwrap();
+        let read = || {
+            let snapshot = runtime.snapshot_v2_typed(false);
+            summary_choices(&snapshot).map(|(a, b)| format!("{a}/{b}")).collect::<Vec<_>>()
+        };
+        assert_eq!(read(), ["节点选择/DIRECT", "global/REJECT"]);
+        runtime.select_group("global", "DIRECT").unwrap();
+        assert_eq!(read(), ["节点选择/DIRECT", "global/DIRECT"]);
+        runtime.set_routing_mode(RoutingMode::Global);
+        assert_eq!(read(), ["GLOBAL/global"]);
+        runtime.set_routing_mode(RoutingMode::Direct);
+        assert_eq!(read(), ["直连/DIRECT"]);
+    }
 
     #[test]
     fn large_totals_and_rates_fit_the_same_decimal_scale() {
