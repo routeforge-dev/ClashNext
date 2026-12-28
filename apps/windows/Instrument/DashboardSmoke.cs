@@ -679,8 +679,30 @@ public sealed partial class MainWindow
     {
         var modes = (Grid)tray.Root.FindName("ModeButtons");
         var reading = (TextBlock)tray.Root.FindName("ModeState");
+        var policy = (TextBlock)tray.Root.FindName("GroupReading");
+        var expander = (Expander)tray.Root.FindName("MemberExpander");
+        var choices = (StackPanel)expander.Content;
         var session = runtime.SessionId;
-        foreach (var (mode, label) in new[] { ("direct", "直连"), ("rule", "规则") })
+        string local = ClashNext.Windows.Presentation.Alias("Local", "Group");
+        string FirstRow() => ((TextBlock)((Border)((Border)HomeGroups.Children[0]).Child).Child).Text;
+        // Browsing a different group must not redirect a tray action.
+        Groups.SelectedItem = Groups.Items.OfType<Choice>().Single(g => g.Key == "GLOBAL");
+        await Refresh();
+        if (!policy.Text.Contains(local) || policy.Text.Contains("Local") || !FirstRow().Contains(local))
+            throw new InvalidDataException("Rule mode used the editor or exposed the source group");
+        expander.IsExpanded = true;
+        foreach (var target in new[] { "REJECT", "DIRECT" })
+        {
+            var member = choices.Children.OfType<Button>().Single(b => (string)b.Tag == target);
+            await ClickAndWait(member);
+            var live = await runtime.Snapshot();
+            if ((string?)live["groups"]?["Local"]?["now"] != target || (string?)live["groups"]?["GLOBAL"]?["now"] != "Local" ||
+                !policy.Text.EndsWith(target) || !FirstRow().EndsWith(target) || Groups.SelectedItem is not Choice { Key: "GLOBAL" } ||
+                AutomationProperties.GetItemStatus(member) != "当前成员" || runtime.SessionId != session)
+                throw new InvalidDataException("Tray member change diverged from the intended group or overview");
+        }
+        expander.IsExpanded = false;
+        foreach (var (mode, label) in new[] { ("global", "全局"), ("direct", "直连"), ("rule", "规则") })
         {
             var button = modes.Children.OfType<Button>().Single(b => (string)b.Tag == mode);
             await ActivateReading(button);
@@ -693,8 +715,13 @@ public sealed partial class MainWindow
                 reading.Text != $"运行 / {label} │ 已保存 / 直连" || QuickState.Text != reading.Text ||
                 (string)button.Content != $"✓ {label}" || !((TextBlock)tray.Root.FindName("ModeFeedback")).Text.Contains($"已临时切换 / {label}"))
                 throw new InvalidDataException($"Tray, dashboard and runtime disagree after temporary switch to {mode}");
+            string expected = mode == "direct" ? "直连 → DIRECT" : mode == "global" ? "GLOBAL → " + local : local + " → DIRECT";
+            if (!policy.Text.EndsWith(expected) || FirstRow().Replace("   ", " ") != expected ||
+                (mode == "direct" ? expander.Visibility != Visibility.Collapsed || choices.Children.Count != 0
+                                  : expander.Visibility != Visibility.Visible || choices.Children.Count == 0))
+                throw new InvalidDataException($"Wrong quick selector or stale choices for {mode}: {policy.Text}");
         }
-        Console.WriteLine($"tray-routing/{theme}: direct and rule read back on the same session, saved direct preserved");
+        Console.WriteLine($"tray-routing/{theme}: rule group switched twice independently of editor; global, direct and rule read back on the same session, saved direct preserved");
     }
 
     private async Task ExerciseTraySession(string theme, string commit, string output)
