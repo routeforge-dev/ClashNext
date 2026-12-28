@@ -12,6 +12,40 @@ final class ActiveTrafficTests: XCTestCase {
         XCTAssertEqual(InstrumentFormat.bytes(UInt64.max), "18.45 EB")
     }
 
+    func testHourlyTrafficUsesSnapshotBoundsNotTheWallClock() throws {
+        let zone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        // 2026-01-01, 09:58:17–11:00:17 UTC. The first and last hours both count.
+        let midnight: UInt64 = 1_767_225_600_000
+        let start = midnight + 35_897_000
+        let end = midnight + 39_617_000
+        let day = DailyTraffic(date: "2026-01-01", from_unix_ms: start, uploaded: 0, downloaded: 0,
+                               hourly: [], days: [], routes: [], persisted: false)
+        let window = DailyWindow(day, through: end, zone: zone)
+        XCTAssertEqual(window.label, "2026-01-01  09:58:17–11:00:17 │ 最新统计未保存")
+        XCTAssertEqual(window.hour(8, bytes: 0), .missing)
+        for hour in 9...11 { XCTAssertEqual(window.hour(hour, bytes: 0), .sampled) }
+        XCTAssertEqual(window.hour(12, bytes: 0), .future)
+        for invalidEnd in [start - 1, midnight + 86_400_000] {
+            let changed = DailyWindow(day, through: invalidEnd, zone: zone)
+            XCTAssertEqual(changed.hour(10, bytes: 0), .missing)
+            XCTAssertEqual(changed.hour(19, bytes: 1), .sampled)
+            XCTAssertNil(changed.lastHour)
+        }
+    }
+
+    func testSkippedLocalHourIsNotAZeroReading() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let start = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-03-08T09:30:00Z"))
+        let ms = UInt64(start.timeIntervalSince1970) * 1000
+        let day = DailyTraffic(date: "2026-03-08", from_unix_ms: ms, uploaded: 0, downloaded: 0,
+                               hourly: [], days: [], routes: [], persisted: true)
+        let window = DailyWindow(day, through: ms + 3_600_000, zone: zone)
+        XCTAssertEqual(window.label, "2026-03-08  01:30:00–03:30:00")
+        XCTAssertEqual(window.hour(1, bytes: 0), .sampled)
+        XCTAssertEqual(window.hour(2, bytes: 0), .missing)
+        XCTAssertEqual(window.hour(3, bytes: 0), .sampled)
+    }
+
     func testMeasuredExitIsIndependentOfNameAndCurrentPolicyChoice() throws {
         let snapshot = try JSONDecoder().decode(RuntimeSnapshotV2.self, from: Data(#"""
         {

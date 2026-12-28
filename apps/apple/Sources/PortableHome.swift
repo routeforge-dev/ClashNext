@@ -67,9 +67,11 @@ struct PortableHome: View {
             Text(verbatim: address).font(.caption.monospaced())
         }
         VStack(alignment: .leading, spacing: 12) {
-            if let daily = store.snapshot?.traffic.daily {
+            if let snapshot = store.snapshot, let daily = snapshot.traffic.daily {
                 PortableSectionTitle(en: "TRAFFIC", title: "流量明细", section: .traffic, detail: daily.date)
-                if store.snapshot?.capabilities?.traffic_history == true { DailyBars(daily: daily) }
+                if snapshot.capabilities?.traffic_history == true {
+                    DailyBars(daily: daily, window: DailyWindow(daily, through: snapshot.sampled_unix_ms))
+                }
                 PortableTrafficDetail(readings: readings)
             }
             ThroughputCard(store: store)
@@ -173,7 +175,7 @@ struct PortableHome: View {
                 .accessibilityIdentifier("home-policy-legend")
             if expanded {
                 if let daily, let snapshot {
-                    Text(verbatim: "\(routingDate(daily.from_unix_ms)) – \(routingDate(snapshot.sampled_unix_ms))")
+                    Text(verbatim: DailyWindow(daily, through: snapshot.sampled_unix_ms).label)
                     if readings.total > 0 {
                         Text("分母 \(DailyBreakdown.amount(readings.total)) │ 按字节计，上传加下载，含已结束连接。")
                         InstrumentActionRow {

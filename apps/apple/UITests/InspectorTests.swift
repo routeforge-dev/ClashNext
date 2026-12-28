@@ -492,6 +492,40 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testTrafficChartShowsSampleWindowAndTouchTargets() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--load-sample", "--start-local-runtime", "-client.takeover", "localPort",
+                               "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.extraExtraLarge.rawValue]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["local-runtime-active-badge"].firstMatch.waitForExistence(timeout: 15))
+        tapMakingVisible(app.buttons["home-policy-legend"].firstMatch, in: app)
+        let detail = app.buttons["home-traffic-detail"].firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 10))
+        tapMakingVisible(detail, in: app)
+        let window = app.staticTexts["daily-window"].firstMatch
+        XCTAssertTrue(window.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertNotNil(window.label.range(of: #"\d{4}-\d{2}-\d{2} +\d\d:\d\d:\d\d–\d\d:\d\d:\d\d"#, options: .regularExpression))
+        let summary = app.staticTexts["daily-chart-summary"].firstMatch
+        XCTAssertTrue(summary.label.hasPrefix("每小时"))
+        let hour = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-hour-' AND enabled == true"))
+            .allElementsBoundByIndex.first { $0.isHittable }
+        let bar = try XCTUnwrap(hour, app.debugDescription)
+        XCTAssertGreaterThanOrEqual(bar.frame.width, 44)
+        let time = bar.label
+        bar.tap()
+        let selection = app.staticTexts["daily-selection"].firstMatch
+        XCTAssertTrue(selection.waitForExistence(timeout: 5))
+        XCTAssertTrue(selection.label.hasPrefix(time))
+        capture("Traffic-hours", app: app)
+        app.buttons["近 7 天"].firstMatch.tap()
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH '每天 │ 已记录'"), object: summary)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+        XCTAssertFalse(selection.exists)
+        capture("Traffic-week", app: app)
+    }
+    @MainActor
     func testDisconnectAndReconnectInBothHomeLayouts() throws {
         continueAfterFailure = false
         let device = XCUIDevice.shared
