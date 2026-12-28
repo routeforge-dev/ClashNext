@@ -1440,8 +1440,9 @@ def main():
     exercise_live_widget()
     open_tools()
     click('管理 VPN 通知', scroll=True)
-    fixture.wait(lambda n: n.get('package') == 'com.android.settings' and fixture.label(n) == 'VPN 连接',
-                 'VPN channel in Android Settings')
+    for label in ('VPN 连接', 'ClashNext'):
+        fixture.wait(lambda n: n.get('package') == 'com.android.settings' and fixture.label(n) == label,
+                     'VPN channel and app name in Android Settings: ' + label)
     (SYSTEM_CONTROLS / 'notification-channel.png').write_bytes(
         subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
     adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
