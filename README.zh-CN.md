@@ -60,7 +60,7 @@ ClashNext 的 macOS、Windows、Linux、iOS、Android 和 HarmonyOS NEXT 原生�
 </table>
 
 <details>
-<summary>菜单栏、系统托盘、桌面小组件、快捷设置与 VPN 通知</summary>
+<summary>菜单栏、系统托盘、控制中心、桌面小组件、快捷设置与 VPN 通知</summary>
 
 | macOS · 菜单栏 | Windows · 托盘 | Linux · LXQt 托盘 |
 |:---:|:---:|:---:|
@@ -70,7 +70,11 @@ ClashNext 的 macOS、Windows、Linux、iOS、Android 和 HarmonyOS NEXT 原生�
 |:---:|:---:|
 | [![系统隧道未授权，小组件只提供打开 App 操作](docs/screenshots/ios-widget.png)](docs/screenshots/ios-widget.png) | [![从小组件冷启动后仍未连接，未采样的流量没有填零](docs/screenshots/ios-widget-home.png)](docs/screenshots/ios-widget-home.png) |
 
-在 [iPhone 模拟器](https://github.com/routeforge-dev/ClashNext/actions/runs/52219502788)上，从桌面长按应用图标添加小号组件。未授权时点按组件只打开应用，不会启动 VPN。
+| iPhone · 控制中心 | iPhone · 返回应用 |
+|:---:|:---:|
+| [![控制中心的 ClashNext 开关显示「未授权，打开 App」](docs/screenshots/ios-control.png)](docs/screenshots/ios-control.png) | [![未授权时使用开关后回到首页，仍未连接](docs/screenshots/ios-control-home.png)](docs/screenshots/ios-control-home.png) |
+
+在 [iOS 26.2 模拟器](https://github.com/routeforge-dev/ClashNext/actions/runs/52252689658/job/161595955256)上，未授权时点按桌面小组件只打开应用。点按控制中心开关会拒绝启动 VPN。首次使用请打开 ClashNext 完成授权。
 
 | Android · 桌面小组件 | Android · 快捷设置磁贴 |
 |:---:|:---:|
@@ -93,7 +97,7 @@ Android 三张图来自不同操作时刻。桌面小组件显示切换前的「
 
 </details>
 
-[排版与模式说明](docs/INFORMATION-ARCHITECTURE.md#endfield-v6-text-and-readings) · 截图来源：[iPhone 与 iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52243980104/job/161567114724) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564631/job/161523565295) · [Windows](https://github.com/routeforge-dev/ClashNext/actions/runs/52238867641/job/161543493506) · [Linux](https://github.com/routeforge-dev/ClashNext/actions/runs/52250786492/job/161581338517) · [macOS](https://github.com/routeforge-dev/ClashNext/actions/runs/52250785372/job/161581337045) · [VTE 终端](https://github.com/routeforge-dev/ClashNext/actions/runs/52221901038)。HarmonyOS NEXT 已有[未签名调试包](https://github.com/routeforge-dev/ClashNext/actions/runs/52249858727/job/161578365733)，暂无经核验的真机截图。
+[排版与模式说明](docs/INFORMATION-ARCHITECTURE.md#endfield-v6-text-and-readings) · 截图来源：[iPhone 与 iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52243980104/job/161567114724) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564631/job/161523565295) · [Windows](https://github.com/routeforge-dev/ClashNext/actions/runs/52258746788/job/161607152971) · [Linux](https://github.com/routeforge-dev/ClashNext/actions/runs/52250786492/job/161581338517) · [macOS](https://github.com/routeforge-dev/ClashNext/actions/runs/52250785372/job/161581337045) · [VTE 终端](https://github.com/routeforge-dev/ClashNext/actions/runs/52221901038)。HarmonyOS NEXT 已有[未签名调试包](https://github.com/routeforge-dev/ClashNext/actions/runs/52249858727/job/161578365733)，暂无经核验的真机截图。
 
 ## 配置诊断与签名规则更新
 
