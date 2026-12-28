@@ -268,6 +268,15 @@ def exercise(window, directory, theme):
     mouse(55, 100)
     command = '33353d' if light else '2c2f3b'
     panel = 'ffffff' if light else '1d1f27'
+    def resized_home(im, width, height, cx, sy):
+        # X11 may crop the previous frame to the new drawable before iced
+        # reflows. Overlapping yellow plates alone cannot prove the new centre.
+        return (im.size == (width, height) and selected(im, 100)
+                and pixels(im, (cx+92, sy+21, cx+102, sy+31), '161616', 30) > 45
+                and pixels(im, (cx-120, sy, cx+120, sy+52), signal, 5) > 8500
+                and pixels(im, (width-12, height-10, width, height), command, 3) > 80
+                and sampled_rates(im))
+
     def tool_page(im, tool, x, y):
         _, _, rail, day, night = tool
         return (selected(im, rail) and pixels(im, (128, 16, 360, 68), day if light else night, 25) > 60
@@ -293,15 +302,8 @@ def exercise(window, directory, theme):
                 top, diameter = 70, min((main - 72) * .4, 480)
             sy = round(top + diameter + 6)
             dock = 900 - (52 if main <= 940 else 60)
-            # ConfigureNotify precedes the first complete frame. Require both
-            # the resized drawable and the switch at the new dial centre.
-            frame = capture(f'no-profile-{width}x900', lambda im: im.size == (width, 900)
-                            and selected(im, 100)
-                            and pixels(im, (cx-120, sy, cx+120, sy+52), signal, 5) > 8500
-                            and pixels(im, (width-12, 890, width, 900), command, 3) > 80
-                            and sampled_rates(im))
+            frame = capture(f'no-profile-{width}x900', lambda im: resized_home(im, width, 900, cx, sy))
             assert pixels(frame, (cx-10, sy+8, cx+74, sy+44), '161616', 40) > 70, 'switch label'
-            assert pixels(frame, (cx+92, sy+21, cx+102, sy+31), '161616', 30) > 45, 'switch knob'
             assert pixels(frame, (cx-130, sy+57, cx+130, sy+75), body, 55) > 50, 'connection state'
             assert pixels(frame, (116, dock, width, 900), command, 3) > main * 25, 'command dock'
             for left in (132, width-180):
@@ -338,8 +340,7 @@ def exercise(window, directory, theme):
         # At the minimum window size tab backwards past the three appearance
         # choices. The pointer stays parked away from the tool and its hint.
         subprocess.run(['xdotool', 'windowsize', '--sync', window, '720', '520'], check=True, timeout=5)
-        minimum = capture('no-profile-720x520', lambda im: im.size == (720, 520) and selected(im, 100)
-                          and sampled_rates(im) and pixels(im, (298, 406, 538, 458), signal, 5) > 8500)
+        minimum = capture('no-profile-720x520', lambda im: resized_home(im, 720, 520, 418, 406))
         badges, y = verify_dock(minimum)
         x = badges[-1]
         subprocess.run(['xdotool', 'key', '--delay', '60', *(['shift+Tab'] * 4)], check=True, timeout=5)
