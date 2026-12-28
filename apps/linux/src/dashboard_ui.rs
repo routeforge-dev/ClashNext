@@ -559,13 +559,17 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
             if focused || cursor.is_over(bounds) {
                 // A pointer-only tooltip would leave keyboard users guessing the abbreviation.
                 let hint = Rectangle { x: bounds.center_x() - 19.0, y: bounds.y - 36.0, width: 38.0, height: 26.0 };
-                plate(renderer, hint, palette(theme).command, 0.0, COMMAND_INK, 1.0);
-                iced::advanced::text::Renderer::fill_text(renderer, iced::advanced::text::Text {
-                    content: name.to_owned(), bounds: hint.size(), size: 12.into(), font: CJK,
-                    line_height: Default::default(), shaping: label::Shaping::Advanced, wrapping: Default::default(),
-                    horizontal_alignment: iced::alignment::Horizontal::Center,
-                    vertical_alignment: iced::alignment::Vertical::Center,
-                }, hint.center(), COMMAND_INK, hint);
+                // The scrollable body is a separate layer above the dock's base
+                // layer. Its last row must not paint over the tool's full name.
+                renderer.with_layer(hint, |renderer| {
+                    plate(renderer, hint, palette(theme).command, 0.0, COMMAND_INK, 1.0);
+                    iced::advanced::text::Renderer::fill_text(renderer, iced::advanced::text::Text {
+                        content: name.to_owned(), bounds: hint.size(), size: 12.into(), font: CJK,
+                        line_height: Default::default(), shaping: label::Shaping::Advanced, wrapping: Default::default(),
+                        horizontal_alignment: iced::alignment::Horizontal::Center,
+                        vertical_alignment: iced::alignment::Vertical::Center,
+                    }, hint.center(), COMMAND_INK, hint);
+                });
             }
         }
         self.label.as_widget().draw(

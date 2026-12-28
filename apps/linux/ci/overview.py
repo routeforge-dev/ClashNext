@@ -223,7 +223,9 @@ def exercise(window, directory, theme):
             if ready(frame):
                 return frame
             if time.monotonic() >= deadline:
-                raise AssertionError(f'Expected dashboard state not rendered: {path}')
+                failed = directory / f'failed-{path.stem}-{frame.width}x{frame.height}.png'
+                frame.save(failed)
+                raise AssertionError(f'Expected dashboard state not rendered: {failed}')
             time.sleep(.15)
 
     def selected(frame, y):
@@ -327,7 +329,9 @@ def exercise(window, directory, theme):
                 if main <= 940:
                     subprocess.run(['xdotool', 'mousemove', '--window', window, str(x), str(y)],
                                    check=True, timeout=4)
-                    hover = capture(Path(scratch) / 'hover', lambda im: hint(im, x, y))
+                    hover = capture(Path(scratch) / f'hover-{route}', lambda im: hint(im, x, y))
+                    if width == 1056 and route == 'trace':
+                        hover.save(directory / f'dock-940-hover-{theme}.png')
                     if name != 'DNS':
                         verify_caption(hover.crop((x-16, y-51, x+16, y-31)), command, name, 12)
                 # Exercise the name itself when visible and the square otherwise.
