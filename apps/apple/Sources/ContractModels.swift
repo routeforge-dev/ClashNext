@@ -200,6 +200,7 @@ struct DailyTraffic: Codable, Sendable, Equatable {
     let days: [TrafficDay]
     let routes: [TrafficRoute]
     let persisted: Bool?
+    var observed_hours: UInt32? = nil
 }
 
 struct TrafficSnapshotV2: Codable, Sendable, Equatable {

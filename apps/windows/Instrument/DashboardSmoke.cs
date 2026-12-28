@@ -327,7 +327,9 @@ public sealed partial class MainWindow
         string Hour(int i) => AutomationProperties.GetName(PeriodBars.Children[i]);
         void Render(JsonObject reading)
         {
-            sample = reading;
+            // Live polls deliver separate trees. Editing the retained tree in
+            // place would make a changed interval look like an idle refresh.
+            sample = (JsonObject)reading.DeepClone();
             PaintDaily();
             PaintListener(reading);
             PaintTrayTraffic();
@@ -354,6 +356,21 @@ public sealed partial class MainWindow
                 Plot(10).Children[2].Visibility != Visibility.Visible || Plot(8).Children[2].Visibility != Visibility.Collapsed)
                 throw new InvalidDataException("Measured zero must have a baseline and missing data a dashed outline");
             AssertInk(((Border)Plot(13).Children[1]).Background, SeriesBrush("steel"), "hourly upload");
+            var smallUp = (Border)Plot(7).Children[1];
+            var largeDown = (Border)Plot(7).Children[0];
+            hours[7]!["uploaded"] = 1UL;
+            hours[7]!["downloaded"] = 999UL;
+            Render(reading);
+            if (smallUp.Height < 1 || largeDown.Height < 112 || smallUp.Margin.Bottom + smallUp.Height > 116 ||
+                largeDown.Margin.Bottom < 2 || !Hour(7).Contains("1 B"))
+                throw new InvalidDataException("Selection hid the small upload or changed its reading");
+            hours[7] = Amount(3);
+            day["observed_hours"] = (1 << 8) | (1 << 12);
+            Render(reading);
+            if (!Hour(8).Contains("0 B") || !Hour(9).Contains(Unsampled) || !Hour(11).Contains(Unsampled) ||
+                !Hour(12).Contains("0 B") || !Hour(13).Contains("8 B"))
+                throw new InvalidDataException("A restart gap became a measured zero or hid a real bucket");
+            day.Remove("observed_hours");
             reading["sampled_unix_ms"] = At(8) - 1;
             Render(reading);
             if (!Hour(8).Contains(Unsampled) || !Hour(13).Contains("8 B") || !PeriodDetail.Text.Contains("13 时"))

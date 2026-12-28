@@ -26,15 +26,15 @@ public sealed partial class MainWindow
     private sealed record DayReport(string Date, Volume Total, string Window, string Notice, int CoveredHours, int? LastHour,
         Dictionary<string, decimal> Exits, Share[] Policies, Share[] Nodes);
 
-    private static (string Label, int Hours, int? Last) DayWindow(string date, long start, long end, TimeZoneInfo zone)
+    private static (string Label, int Hours, int? Last) DayWindow(string date, long start, long end, TimeZoneInfo zone, int? observed = null)
     {
         var first = TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(start), zone);
         var last = TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(end), zone);
         bool valid = DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day);
         bool hasFirst = valid && DateOnly.FromDateTime(first.Date) == day;
         bool hasLast = valid && end >= start && DateOnly.FromDateTime(last.Date) == day;
-        int hours = 0;
-        if (hasFirst && hasLast)
+        int hours = observed ?? 0;
+        if (observed == null && hasFirst && hasLast)
         {
             hours = (2 << last.Hour) - (1 << first.Hour);
             // A skipped wall-clock hour is not a measured zero. Repeated hours
@@ -82,7 +82,7 @@ public sealed partial class MainWindow
         if (Volume.Read(day) is not Volume total || day?["routes"] is not JsonArray routes ||
             (string?)day["date"] is not string date || (long?)day["from_unix_ms"] is not long start || (long?)sampled is not long end)
             return null;
-        var (window, covered, last) = DayWindow(date, start, end, TimeZoneInfo.Local);
+        var (window, covered, last) = DayWindow(date, start, end, TimeZoneInfo.Local, (int?)day["observed_hours"]);
         // A failed write can follow a successful restore. Only startup knows whether history was bound.
         string notice = (bool?)day["persisted"] switch
         {
@@ -318,9 +318,15 @@ public sealed partial class MainWindow
             bool blank = !value.HasValue || (value.Value.Bytes == 0 && !Covered(i));
             bool future = blank && !week && daily!.LastHour is int last && i > last;
             bool zero = !blank && value!.Value.Bytes == 0;
-            up.Height = blank || zero ? 0 : (double)(118m * value!.Value.Up / max);
-            down.Height = blank ? 0 : zero ? 3 : (double)(118m * value!.Value.Down / max);
-            up.Margin = new Thickness(0, 0, 0, down.Height);
+            // Keep the selection outline off the data. Give a nonempty direction
+            // a one-pixel minimum without changing the total height of the stack.
+            var volume = value.GetValueOrDefault();
+            bool both = volume.Up > 0 && volume.Down > 0;
+            double height = blank ? 0 : zero ? 3 : Math.Max(2, (double)(114m * volume.Bytes / max));
+            up.Height = volume.Up == 0 ? 0 : !both ? height : Math.Clamp(height * (double)(volume.Up / volume.Bytes), 1, height - 1);
+            down.Height = height - up.Height;
+            up.Margin = new Thickness(0, 0, 0, down.Height + 2);
+            down.Margin = new Thickness(0, 0, 0, 2);
             up.Background = upload;
             down.Background = zero ? ink : download;
             outline.Stroke = (Brush)Palette["MutedBrush"];
