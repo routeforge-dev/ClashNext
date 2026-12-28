@@ -443,7 +443,9 @@ public sealed partial class MainWindow : Window
         var groups = s?["group_order"]?.AsArray().Select(n => (string)n!).ToArray() ?? Array.Empty<string>();
         if (!groups.SequenceEqual(Groups.Items.OfType<Choice>().Select(c => c.Key)))
         {
-            Groups.ItemsSource = groups.Select(n => new Choice(n, Alias(n, "Group"))).ToArray(); Groups.SelectedIndex = groups.Length == 0 ? -1 : 0;
+            Groups.ItemsSource = groups.Select(n => new Choice(n, Alias(n, "Group"))).ToArray();
+            var first = SummaryGroups(s).FirstOrDefault();
+            Groups.SelectedIndex = first == null ? (groups.Length == 0 ? -1 : 0) : Array.IndexOf(groups, first);
         }
         MembersForGroup(false); PaintDashboard();
         if (s != null) PaintListener(s);
@@ -458,11 +460,11 @@ public sealed partial class MainWindow : Window
         var current = (string?)group?["now"];
         if (reset || !names.SequenceEqual(Members.Items.OfType<Choice>().Select(c => c.Key)))
         {
-            Members.ItemsSource = names.Select(n => new Choice(n, Alias(n, "Node"))).ToArray();
+            Members.ItemsSource = names.Select(n => new Choice(n, MemberLabel(n))).ToArray();
             Members.SelectedIndex = Array.IndexOf(names, current);
         }
         var node = current == null ? null : sample?["nodes"]?[current];
-        Metrics.Text = $"已选 {Alias(current, "Node")}" + (node == null ? "" : $"\n{NodeMetrics(node)}\n{NodeExit(current!, node)}");
+        Metrics.Text = $"已选 {MemberLabel(current)}" + (node == null ? "" : $"\n{NodeMetrics(node)}\n{NodeExit(current!, node)}");
         ExitReading.Text = node == null ? "尚无出口观测" : NodeExit(current!, node);
         PathSummary.Text = "网络路径 │ " + PathReading(node?["path"]);
         PaintPath(HomePath, node?["path"]);
@@ -628,7 +630,8 @@ public sealed partial class MainWindow : Window
         SelectionNote.Text = "";
         await runtime.Select(group, key);
         Route.Text = "等待查询";
-        await Refresh(); MembersForGroup(true);
+        await Refresh();
+        if (Groups.SelectedItem is Choice selected && selected.Key == group) MembersForGroup(true);
     });
     private async void QuickMode(object sender, RoutedEventArgs e)
     {

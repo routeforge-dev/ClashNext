@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -309,23 +310,44 @@ public sealed partial class MainWindow
         await Refresh(); Notice.Text = $"已测试 {nodes.Length} 个节点，失败 {failed} 个。";
     });
 
+    // The Policies combo is an editor, not evidence of which selector is live.
+    private static IEnumerable<string> SummaryGroups(JsonObject? snapshot)
+    {
+        if (snapshot?["groups"] is not JsonObject groups) yield break;
+        string? mode = (string?)snapshot["mode"];
+        if (mode == "global" && groups["GLOBAL"] != null) yield return "GLOBAL";
+        if (mode != "rule") yield break;
+        if (groups["节点选择"] != null) yield return "节点选择";
+        if (snapshot["group_order"] is not JsonArray order) yield break;
+        foreach (var item in order)
+            if ((string?)item is string key && key != "GLOBAL" && key != "节点选择" && groups[key] != null)
+                yield return key;
+    }
+
+    private string MemberLabel(string? key) => Alias(key, key != null && sample?["groups"]?[key] != null ? "Group" : "Node");
+
     private void PaintGroupRows()
     {
-        var groups = sample?["group_order"]?.AsArray();
-        int count = Math.Min(3, groups?.Count ?? 0);
-        while (HomeGroups.Children.Count > Math.Max(count, 1)) HomeGroups.Children.RemoveAt(HomeGroups.Children.Count - 1);
-        for (int i = 0; i < Math.Max(1, count); i++)
+        int count = 0;
+        void Row(string? key, string text)
         {
-            if (HomeGroups.Children.Count == i)
+            if (HomeGroups.Children.Count == count)
                 HomeGroups.Children.Add(RecordRow(new Border { Padding = new Thickness(10, 0, 0, 0), BorderThickness = new Thickness(4, 0, 0, 0),
                     Child = new TextBlock { TextWrapping = TextWrapping.Wrap } }));
-            var marker = (Border)((Border)HomeGroups.Children[i]).Child;
-            string key = count == 0 ? "" : (string)groups![i]!;
-            var member = (string?)sample?["groups"]?[key]?["now"];
-            marker.BorderBrush = count == 0 ? null : SeriesBrush(PolicyColor(key));
-            ((TextBlock)marker.Child).Text = count == 0 ? "加载包含策略组的配置后将在此显示当前选择。" :
-                $"{Alias(key, "Group")}   →   {Alias(member, "Node")}" + (member != null && sample?["nodes"]?[member] is JsonObject node ? $"\n{NodeMetrics(node)}\n{NodeExit(member, node)}" : "");
+            var marker = (Border)((Border)HomeGroups.Children[count++]).Child;
+            marker.BorderBrush = key == null ? null : SeriesBrush(PolicyColor(key));
+            ((TextBlock)marker.Child).Text = text;
         }
+        if ((string?)sample?["mode"] == "direct") Row("DIRECT", "直连   →   DIRECT");
+        foreach (var key in SummaryGroups(sample))
+        {
+            var member = (string?)sample?["groups"]?[key]?["now"];
+            Row(key, $"{Alias(key, "Group")}   →   {MemberLabel(member)}" +
+                (member != null && sample?["nodes"]?[member] is JsonObject node ? $"\n{NodeMetrics(node)}\n{NodeExit(member, node)}" : ""));
+            if (count == 3) break;
+        }
+        if (count == 0) Row(null, sample == null ? "连接后显示当前策略组选择。" : "没有可显示的策略组选择。");
+        while (HomeGroups.Children.Count > count) HomeGroups.Children.RemoveAt(HomeGroups.Children.Count - 1);
     }
 
     // The recorded chain starts with the actual leaf and ends with the outermost policy.
