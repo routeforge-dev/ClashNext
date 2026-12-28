@@ -28,14 +28,14 @@
             android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service android:name=".ConnectionTileService" android:exported="true"
-            android:label="ClashNext" android:icon="@drawable/ic_connection_tile"
+            android:label="@string/app_name" android:icon="@drawable/ic_connection_tile"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
             <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
         </service>
-        <receiver android:name=".ConnectionWidget" android:exported="false" android:label="ClashNext">
+        <receiver android:name=".ConnectionWidget" android:exported="false" android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
