@@ -74,6 +74,15 @@ interface Counts {
   direct_connections?: number; proxied_connections?: number; rejected_connections?: number;
 }
 
+// Both the service card and Home use the published group order. The runtime
+// also prepends GLOBAL in rule mode; it is not a matched policy.
+export function homePolicyGroup(view: View): Group | undefined {
+  if (view.mode === 'global') return view.groups.find((group: Group): boolean => group.name === 'GLOBAL');
+  if (view.mode !== 'rule') return undefined;
+  return view.groups.find((group: Group): boolean => group.name === '节点选择') ??
+    view.groups.find((group: Group): boolean => group.name !== 'GLOBAL');
+}
+
 export function classifiedTotal(values: number[]): number {
   if (values.length !== 3 || !values.every((n: number): boolean => Number.isSafeInteger(n) && n >= 0)) return 0;
   const total = values[0] + values[1] + values[2];

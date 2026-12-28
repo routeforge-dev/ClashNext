@@ -4,7 +4,7 @@ import { KeyCode } from '@kit.InputKit';
 import bundleManager from '@ohos.bundle.bundleManager';
 import picker from '@ohos.file.picker';
 import util from '@ohos.util';
-import { classifiedTotal, COMMAND, Command, ConnectionRow, Group, LIVE, Member, Snapshot, TUN_V4, TUN_V6, View } from '../Live';
+import { classifiedTotal, COMMAND, Command, ConnectionRow, Group, homePolicyGroup, LIVE, Member, Snapshot, TUN_V4, TUN_V6, View } from '../Live';
 import { EMPTY, fresh, MAX_AGE, publicationPhase, VpnPublication, vpnReply } from '../ConnectionState';
 import { CardPublisher } from '../form/CardPublisher';
 import { Bar, DailyWindow, Day, DnsMatrix, PathHop, PathSpan, PathSummary, ResultRow, Ring, RuleHit, Slice, TrafficChart,
@@ -2004,7 +2004,8 @@ struct Index {
         this.selectedNode = '';
         this.showNode = false;
         this.resetCommands();
-        this.expanded = view.groups.length ? [view.groups[0].name] : [];
+        const group = homePolicyGroup(view);
+        this.expanded = group ? [group.name] : [];
         this.requestQuery = '';
         this.requestRoute = '';
       }
@@ -2641,8 +2642,11 @@ struct Index {
       }.width('100%').height(142).listDirection(Axis.Horizontal)
       if (!this.trafficDetails.chart.week) { Detail({ value: '横滑查看各小时。底线表示 0 B，虚线格表示未采样或未到。' }) }
       if (this.pickedBar) {
-        Text(`${this.pickedBar.title} │ ${this.pickedBar.detail}`).fontFamily(DISPLAY).fontSize(14)
-          .fontColor($r('app.color.ink')).accessibilityText(this.pickedBar.spoken(true))
+        Text() {
+          Span(`${this.pickedBar.title} │ 合计 ${bytesLabel(this.pickedBar.value)}`)
+          Span(`　↑ ${bytesLabel(this.pickedBar.pair.uploaded)}`).fontColor($r('app.color.rules_text'))
+          Span(`　↓ ${bytesLabel(this.pickedBar.pair.downloaded)}`).fontColor($r('app.color.requests_text'))
+        }.fontFamily(DISPLAY).fontSize(14).fontColor($r('app.color.ink')).accessibilityText(this.pickedBar.spoken(true))
       }
     }
   }
@@ -2833,15 +2837,13 @@ struct Index {
   }
 
   private currentChain(view: View): Group[] {
-    let group = view.groups.find((g: Group): boolean => view.mode === 'global' ?
-      g.name.toUpperCase() === 'GLOBAL' : g.name === '节点选择') ?? view.groups[0];
+    let group = homePolicyGroup(view);
     const path: Group[] = [];
-    while (!path.includes(group)) {
+    while (group && !path.includes(group)) {
       path.push(group);
       if (!group.now) break;
-      const next = view.groups.find((g: Group): boolean => g.name === group.now);
-      if (!next) break;
-      group = next;
+      const member = group.now;
+      group = view.groups.find((g: Group): boolean => g.name === member);
     }
     return path;
   }
@@ -2863,6 +2865,10 @@ struct Index {
       Text(groups[groups.length - 1].now || EMPTY).fontFamily(BODY).fontSize(17).fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
     }.width('100%')
+    if (this.view?.mode === 'rule') {
+      Text(groups[0].name === '节点选择' ? '规则 │ 实际路径以请求为准' : '规则 │ 首个策略组，实际路径以请求为准')
+        .fontFamily(BODY).fontSize(12).fontColor($r('app.color.secondary'))
+    }
     this.currentMember(this.selectedMember(groups[groups.length - 1]))
   }
 
@@ -2915,13 +2921,13 @@ struct Index {
           Span('// CURRENT POLICY / ').fontFamily(DISPLAY).letterSpacing(1.5)
           Span('当前策略').fontFamily(BODY)
         }.fontSize(11).fontWeight(FontWeight.Bold).fontColor($r('app.color.policies_text'))
-        if (this.view?.mode === 'direct' || (!this.view && this.imported && this.nextRouting === 'direct')) {
+        if (this.view?.mode === 'direct') {
           Row({ space: 5 }) {
             Row().width(8).height(8).backgroundColor(series(policyColor('DIRECT'))).accessibilityLevel('no')
-            Text(this.view ? '直连  ›  DIRECT' : '下次连接  ›  直连  ›  DIRECT')
+            Text('直连  ›  DIRECT')
               .fontFamily(BODY).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).flexShrink(1)
           }
-        } else if (this.view && this.view.groups.length) {
+        } else if (this.view && homePolicyGroup(this.view)) {
           this.policyFacts(this.currentChain(this.view))
         } else {
           Text(!this.imported && !this.view ? '还没有配置' : '策略组 / 未采样')
