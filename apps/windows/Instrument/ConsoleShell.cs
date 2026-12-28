@@ -111,6 +111,24 @@ public sealed partial class MainWindow
         AddWing(East, "subscriptions", "订阅");
         AddWing(East, "trace", "出口不符");
         AddWing(East, "diag", "诊断提醒");
+        // Match the original node view tabs: rules, overview and DNS glyphs.
+        foreach (var (tab, glyph) in new[] { (ListViewTab, "rules"), (GridViewTab, "overview"), (MapViewTab, "dns") })
+        {
+            var stack = new StackPanel { Spacing = 4 };
+            var label = new TextBlock { Text = AutomationProperties.GetName(tab), FontSize = 12 };
+            var icon = IconFor(glyph, 20, tab);
+            icon.HorizontalAlignment = HorizontalAlignment.Center;
+            stack.Children.Add(icon);
+            label.SetBinding(TextBlock.ForegroundProperty, ForegroundOf(tab));
+            stack.Children.Add(label);
+            tab.Tag = glyph;
+            tab.Checked += (_, _) => PaintDestination(tab);
+            tab.Unchecked += (_, _) => PaintDestination(tab);
+            PaintDestination(tab);
+            tab.HorizontalContentAlignment = HorizontalAlignment.Center;
+            tab.Padding = new Thickness(12, 8, 12, 8);
+            tab.Content = stack;
+        }
         GridViewTab.IsChecked = true;
         TodayRange.IsChecked = true;
         BuildDial();
