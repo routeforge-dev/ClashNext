@@ -632,8 +632,11 @@ public sealed partial class MainWindow
         ScrollTo(pages);
         for (int i = 0; i < 40 && scroll.VerticalOffset < 1; i++) await Task.Delay(50);
         if (scroll.VerticalOffset < 1) throw new InvalidDataException("Tray did not scroll before reopening");
+        // Cover a pending descendant request as well as the committed scroll.
+        ScrollTo(pages);
         tray.OpenConsole();
         tray.ShowAtTray();
+        var dismiss = (Button)tray.Root.FindName("DismissButton");
         var upload = (TextBlock)tray.Root.FindName("UploadRate");
         var download = (TextBlock)tray.Root.FindName("DownloadRate");
         var toggle = (Button)tray.Root.FindName("RuntimeButton");
@@ -647,7 +650,8 @@ public sealed partial class MainWindow
             // The layout can report offset zero while the compositor is still
             // showing the bottom of the old list. Check the actual flyout bitmap.
             await Capture(tray.Root, "flyout", theme, commit, output, ready: (frame, pixels) =>
-                scroll.VerticalOffset <= 0.5 && Visible(upload) && Visible(download) && Visible(toggle) &&
+                dismiss.FocusState != FocusState.Unfocused && scroll.VerticalOffset <= 0.5 &&
+                Visible(upload) && Visible(download) && Visible(toggle) &&
                 PaintedRows(tray.Root, upload, upload.Foreground, upload.FontSize * .45, frame, pixels) &&
                 PaintedRows(tray.Root, download, download.Foreground, download.FontSize * .45, frame, pixels) &&
                 PaintedRows(tray.Root, toggle, (Brush)Palette["AccentBrush"], toggle.ActualHeight * .65, frame, pixels));
@@ -655,7 +659,7 @@ public sealed partial class MainWindow
         }
         finally
         {
-            Console.WriteLine($"tray-reopen/{theme}: scroll={scroll.VerticalOffset}, viewport={scroll.ViewportHeight}, upload={Visible(upload)}, download={Visible(download)}, switch={Visible(toggle)}");
+            Console.WriteLine($"tray-reopen/{theme}: scroll={scroll.VerticalOffset}, viewport={scroll.ViewportHeight}, upload={Visible(upload)}, download={Visible(download)}, switch={Visible(toggle)}, header={dismiss.FocusState}");
         }
     }
 

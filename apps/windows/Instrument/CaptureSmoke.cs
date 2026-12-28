@@ -87,7 +87,7 @@ public sealed partial class MainWindow
                 AssertTrayPresentation("已连接 │ 仅本地端口");
                 await ExerciseTrayRefresh(theme);
                 await ExerciseTrayRouting(theme);
-                tray.AppWindow.Hide();
+                tray.OpenConsole();
                 await ExerciseDailyDashboard(theme, commit, output);
                 await CaptureOverviewWidths(theme, commit, output);
                 // ExitCard can already be stacked before the HWND has processed the resize.
@@ -631,7 +631,15 @@ public sealed partial class MainWindow
         if (!member.Focus(FocusState.Keyboard)) throw new InvalidDataException("Tray member not keyboard accessible");
         var previous = sample;
         await Action(Refresh, false);
-        tray.Root.UpdateLayout();
+        var scroll = (ScrollViewer)tray.Root.FindName("QuickScroll");
+        bool InView()
+        {
+            tray.Root.UpdateLayout();
+            double y = member.TransformToVisual(scroll).TransformPoint(default).Y;
+            return y >= -.5 && y + member.ActualHeight <= scroll.ViewportHeight + .5;
+        }
+        using var deadline = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(3));
+        while (!InView()) await Task.Delay(16, deadline.Token);
         if (sample == null || ReferenceEquals(previous, sample) || !member.IsLoaded || member.FocusState == FocusState.Unfocused || !member.IsEnabled)
             throw new InvalidDataException("Live refresh lost focused tray member");
         expander.IsExpanded = false;
