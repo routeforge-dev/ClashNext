@@ -835,11 +835,22 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(app.buttons["override-log-level-警告"].firstMatch.isSelected)
         try tapEnabled("overrides-inherit", in: app)
         try save()
+        // A reload that leaves the saved draft on screen is indistinguishable
+        // from a no-op. Change both fields without saving and require a fresh read.
+        try tapEnabled("override-log-level-警告", in: app)
+        try tapEnabled("override-allow-lan-仅本机", in: app)
+        let selected = app.buttons.matching(NSPredicate(format: "selected == true AND enabled == true"))
+        XCTAssertTrue(selected["override-log-level-警告"].waitForExistence(timeout: 12))
+        XCTAssertTrue(selected["override-allow-lan-仅本机"].waitForExistence(timeout: 12))
         try tapEnabled("overrides-reload", in: app)
-        let inherited = app.buttons["override-log-level-跟随订阅"].firstMatch
-        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true AND enabled == true"), object: inherited)
-        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
-        XCTAssertTrue(app.buttons["override-allow-lan-跟随订阅"].firstMatch.isSelected)
+        // The save message is cleared after the asynchronous read, not on tap.
+        // Ask XCTest for each combined state in one accessibility snapshot.
+        XCTAssertTrue(app.staticTexts["overrides-message"].firstMatch.waitForNonExistence(timeout: 12))
+        XCTAssertTrue(selected["override-log-level-跟随订阅"].waitForExistence(timeout: 12))
+        XCTAssertTrue(selected["override-allow-lan-跟随订阅"].waitForExistence(timeout: 12))
+        XCTAssertFalse(selected["override-log-level-警告"].exists)
+        XCTAssertFalse(selected["override-allow-lan-仅本机"].exists)
+        capture("Local-inherited", app: app)
     }
 
     @MainActor
