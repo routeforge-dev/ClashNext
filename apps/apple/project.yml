@@ -239,7 +239,7 @@ targets:
       - target: ClashNext-iOS
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.routeforge.clashnext.widget-entry-tests
+        PRODUCT_BUNDLE_IDENTIFIER: zone.routeforge.clashnext.widget-entry-tests
         TEST_TARGET_NAME: ClashNext-iOS
         OTHER_LDFLAGS: ""
 

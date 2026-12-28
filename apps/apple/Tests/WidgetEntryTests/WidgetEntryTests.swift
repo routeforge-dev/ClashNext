@@ -28,23 +28,23 @@ final class WidgetEntryTests: XCTestCase {
         app.terminate()
 
         @MainActor func require(_ element: XCUIElement, _ step: String) throws -> XCUIElement {
-            guard element.waitForExistence(timeout: 15), element.isHittable else {
+            guard element.waitForExistence(timeout: 15), element.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
                 capture("missing-" + step)
                 XCTFail("Missing SpringBoard control: \(step)\n\(home.debugDescription)")
                 throw NSError(domain: "WidgetEntryTests", code: 1)
             }
             return element
         }
-        let icons = home.icons.matching(NSPredicate(format: "label IN %@", ["Settings", "ClashNext", "Calendar", "Photos"]))
-        let anchor = try require(icons.firstMatch, "home-icon")
+        // SpringBoard also exposes icons from other pages with empty frames.
+        let anchor = try require(home.icons["ClashNext"].firstMatch, "home-icon")
         anchor.press(forDuration: 1.2)
         let edit = home.buttons["Edit"].firstMatch
         if !edit.waitForExistence(timeout: 2) {
             try require(home.descendants(matching: .any)["Edit Home Screen"].firstMatch, "edit-home").tap()
         }
         try require(edit, "edit").tap()
-        let add = home.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Add Widget'")).firstMatch
-        try require(add, "add-widget-menu").tap()
+        let add = NSPredicate(format: "label BEGINSWITH 'Add Widget'")
+        try require(home.descendants(matching: .any).matching(add).firstMatch, "add-widget-menu").tap()
         let search = try require(home.searchFields.firstMatch, "search-widgets")
         search.tap()
         search.typeText("ClashNext")
@@ -52,7 +52,7 @@ final class WidgetEntryTests: XCTestCase {
             format: "label BEGINSWITH 'ClashNext' AND elementType != %d AND elementType != %d",
             XCUIElement.ElementType.icon.rawValue, XCUIElement.ElementType.searchField.rawValue))
         try require(results.firstMatch, "clashnext-result").tap()
-        let install = try require(add, "add-widget")
+        let install = try require(home.buttons.matching(add).firstMatch, "add-widget")
         capture("widget-gallery")
         install.tap()
         try require(home.buttons["Done"].firstMatch, "finish-editing").tap()
