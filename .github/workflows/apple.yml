@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       widget_only:
-        description: Test Home Screen installation and override reloads on disposable iOS simulators only
+        description: Test Control Center, Home Screen and override reloads on disposable iOS simulators only
         type: boolean
         default: false
       alternate_pool:
@@ -219,17 +219,21 @@ jobs:
           path: ${{ runner.temp }}/macos-screens/*.png
           if-no-files-found: error
           retention-days: 7
-      - name: Exercise the unconfigured Control Center toggle on a disposable simulator
+      - name: Verify Control Center and add the Home Screen widget on a disposable simulator
         if: env.APPLE_TARGET == 'aarch64-apple-ios-sim' && inputs.widget_only
         run: |
-          device=$(xcrun simctl list devices available -j | jq -er '
-            [.devices | to_entries[] | select(.key | contains(".iOS-")) | select((.key | split("iOS-")[1] | split("-")[0] | tonumber) >= 18) | .value[]
-             | select(.name | startswith("iPhone")) | select(.state == "Shutdown")][0].udid')
+          read -r runtime device < <(xcrun simctl list devices available -j | jq -er '
+            [.devices | to_entries[] | select(.key | contains(".iOS-")) | .key as $runtime
+             | ($runtime | split("iOS-")[1] | split("-") | map(tonumber)) as $version
+             | select($version[0] >= 18) | .value[]
+             | select((.name | startswith("iPhone")) and (.name | contains(" SE") | not) and .state == "Shutdown")
+             | {runtime: $runtime, version: $version, udid}] | max_by([.version[0] == 18, .version])
+             | select(.udid) | [.runtime, .udid] | @tsv')
+          echo "Control Center runtime: $runtime"
           xcrun simctl bootstatus "$device" -b
           trap 'xcrun simctl shutdown "$device"' EXIT
           result=0
           xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-WidgetEntry \
-            -only-testing:WidgetEntryTests/WidgetEntryTests/testUnconfiguredControlCannotStartTunnel \
             -destination "id=$device" -derivedDataPath "$RUNNER_TEMP/derived" -parallel-testing-enabled NO \
             -resultBundlePath "$RUNNER_TEMP/Widget.xcresult" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
             OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' \
@@ -239,14 +243,37 @@ jobs:
           mkdir -p "$RUNNER_TEMP/screens"
           # Only retain the named screen evidence, not XCTest's automatic event attachments.
           jq -r '.[].attachments[] | .suggestedHumanReadableName as $name
-            | select($name | test("^(control-(gallery|provider|editing|installed|denied|returned)|missing-control-[a-z-]+)_"))
+            | select($name | test("^(widget-(sizes|installed|reopened)|control-(gallery|provider|editing|expanded|installed|denied|returned)|missing-[a-z-]+)_"))
             | [.exportedFileName, ($name | split("_")[0])] | @tsv' "$frames/manifest.json" |
           while IFS=$'\t' read -r file name; do
             cp "$frames/$file" "$RUNNER_TEMP/screens/$name.png"
           done
           if (( result != 0 )); then exit "$result"; fi
-          for name in control-installed control-denied control-returned; do
+          for name in control-installed control-denied control-returned widget-sizes widget-installed widget-reopened; do
             test -s "$RUNNER_TEMP/screens/$name.png"
+          done
+      - name: Verify local override readback on iPhone and iPad
+        if: env.APPLE_TARGET == 'aarch64-apple-ios-sim' && inputs.widget_only
+        run: |
+          for family in iPhone iPad; do
+            device=$(xcrun simctl list devices available -j | jq -er --arg family "$family" '
+              [.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[]
+               | select(.name | startswith($family)) | select(.state == "Shutdown")
+               | select($family != "iPad" or (.name | test("12[.]9|13-inch") | not))][0].udid')
+            xcrun simctl bootstatus "$device" -b
+            trap 'xcrun simctl shutdown "$device"' EXIT
+            xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-iOS -destination "id=$device" \
+              -derivedDataPath "$RUNNER_TEMP/derived" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$family.xcresult" \
+              -only-testing:InspectorUITests/InspectorTests/testLocalOverridePreviewRestartAndInheritance \
+              ARCHS=arm64 CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' \
+              CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test
+            frames="$RUNNER_TEMP/$family-frames"
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$family.xcresult" --output-path "$frames"
+            png=$(jq -er '[.[].attachments[] | select(.suggestedHumanReadableName | startswith("Local-inherited_")) | .exportedFileName]
+              | if length == 1 then .[0] else error("Missing inherited settings") end' "$frames/manifest.json")
+            cp "$frames/$png" "$RUNNER_TEMP/screens/$family-inherited.png"
+            xcrun simctl shutdown "$device"
+            trap - EXIT
           done
       - name: Launch iOS app in simulator
         if: env.APPLE_TARGET == 'aarch64-apple-ios-sim' && !inputs.widget_only
