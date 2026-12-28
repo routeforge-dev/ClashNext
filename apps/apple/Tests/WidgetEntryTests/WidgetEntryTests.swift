@@ -47,10 +47,17 @@ final class WidgetEntryTests: XCTestCase {
         // Browse the installed providers. The gallery's search sheet can be
         // hittable without accepting keyboard events on a hosted simulator.
         let search = try require(home.searchFields["Search Widgets"].firstMatch, "search-widgets")
+        // The search field is interactive before WidgetKit has supplied any
+        // providers. Dragging the empty sheet cannot advance its collection.
+        let gallery = home.collectionViews["add-sheet-collection-view"].firstMatch
+        guard gallery.cells.firstMatch.waitForExistence(timeout: 90) else {
+            capture("missing-gallery-contents")
+            return XCTFail("SpringBoard loaded no widget providers: \(gallery.debugDescription)")
+        }
         capture("widget-providers")
-        let results = home.cells.matching(NSPredicate(format: "label == 'ClashNext'"))
+        let results = gallery.cells.matching(NSPredicate(format: "label == 'ClashNext'"))
         let screen = home.frame
-        let top = max(search.frame.maxY, screen.height * 0.35)
+        let top = max(search.frame.maxY + 24, screen.height * 0.35)
         let start = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.83))
         let end = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: top / screen.height))
         @MainActor func provider() -> XCUIElement? {
@@ -75,8 +82,9 @@ final class WidgetEntryTests: XCTestCase {
         let install = try require(home.buttons.matching(NSPredicate(format: "label ENDSWITH 'Add Widget'")).firstMatch, "add-widget")
         capture("widget-gallery")
         install.tap()
-        XCTAssertTrue(install.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
         try require(home.buttons["Done"].firstMatch, "finish-editing").tap()
+        capture("widget-placed")
         let widget = home.descendants(matching: .any).matching(NSPredicate(
             format: "label CONTAINS 'ClashNext 系统隧道' AND (value CONTAINS '未授权' OR value CONTAINS '状态不可用' OR label CONTAINS '未授权' OR label CONTAINS '状态不可用')")).firstMatch
         let status = try require(widget, "installed-status")
