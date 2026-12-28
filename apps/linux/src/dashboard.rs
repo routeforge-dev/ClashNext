@@ -25,6 +25,15 @@ mod health;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use ui::{action, caption, code_input, empty, figure, heading, input, panel, record, text, title, Tone, CJK};
 
+// A failed checkpoint does not undo counts restored earlier in the day.
+fn daily_note(day: Option<&cn_client::DailyTraffic>) -> &'static str {
+    match day {
+        None => " │ 未采样",
+        Some(day) if !day.persisted => " │ 最新统计未保存",
+        Some(_) => "",
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
     Status,
@@ -1298,9 +1307,7 @@ impl Dashboard {
 
     fn listener_status(&self) -> (Option<std::net::SocketAddr>, String) {
         let scope = if self.sample.takeover.tun_active { "增强模式独立统计" } else { "本地代理统计" };
-        let note = if self.sample.traffic.daily.as_ref().is_some_and(|daily| daily.persisted) {
-            ""
-        } else { " · 仅本次会话" };
+        let note = daily_note(self.sample.traffic.daily.as_ref());
         match &*self.listener.state.borrow() {
             Ok(Some(addr)) => (Some(*addr), format!("{scope}{note}")),
             Ok(None) => (None, "已停止".into()),
