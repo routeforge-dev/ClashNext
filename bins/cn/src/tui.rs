@@ -325,7 +325,7 @@ mod imp {
     use crate::live_cli::{
         block_on_cli, daily_window, dns_report, format_age_ms, format_bytes, format_rate,
         format_total, mode_label, network_scope_label, node_exit, optional_count, share, sparkline, success_rate,
-        traffic_chart, Breakdown, LiveClient, NodeExit, UNSAMPLED as NA,
+        traffic_chart, Breakdown, LiveClient, NodeExit, UNSAMPLED as NA, UNSAVED_TRAFFIC,
     };
     use cn_client::{series, ConnectionSnapshotV2, RouteTraceV2, RuntimeSnapshotV2};
     use crossterm::{
@@ -1498,20 +1498,54 @@ mod imp {
         ])
     }
 
-    fn distribution(state: &TuiState, show_ring: bool) -> Rows {
+    fn window_rows(label: String, persisted: bool, width: u16) -> Rows {
+        if width < 28 {
+            let mut rows: Rows = label.split([' ', '–']).map(|part| Line::from(part.to_owned())).collect();
+            if !persisted {
+                rows.push(Line::from("最新流量统计"));
+                rows.push(Line::from("未保存"));
+            }
+            return rows;
+        }
+        let mut line = Line::from(label);
+        if !persisted {
+            let warning = Span::raw(UNSAVED_TRAFFIC);
+            if line.width() + 3 + warning.width() > usize::from(width) {
+                return vec![line, Line::from(warning)];
+            }
+            line.push_span(" │ ");
+            line.push_span(warning);
+        }
+        vec![line]
+    }
+
+    fn distribution(state: &TuiState, show_ring: bool, width: u16) -> Rows {
         let Some(d) = &state.snapshot.traffic.daily else {
             return vec![Line::from(NA)];
         };
+        let window = daily_window(d, Some(state.snapshot.sampled_unix_ms));
+        let mut rows = window_rows(window.label, d.persisted, width);
+        rows.extend(breakdown_rows(state, d, show_ring, width));
+        rows
+    }
+
+    fn breakdown_rows(state: &TuiState, d: &cn_client::DailyTraffic, show_ring: bool, width: u16) -> Rows {
         let total = u128::from(d.uploaded) + u128::from(d.downloaded);
-        let mut window = combined_traffic(&state.theme, Span::raw(daily_window(d)));
-        window.push_span(format!(" {}", format_total(total)));
-        let mut rows = vec![window];
+        let mut summary = combined_traffic(&state.theme, Span::raw("合计"));
+        summary.push_span(format!(" {}", format_total(total)));
+        let mut rows = vec![summary];
         if total == 0 {
             rows.push(Line::from("今日暂无流量"));
             return rows;
         }
         let by = state.breakdown;
-        rows.push(Line::from(format!("分母 {total} B │ 含已结束连接")));
+        let denominator = Span::raw(format!("分母 {total} B │ 含已结束连接"));
+        if rows[0].width() + 3 + denominator.width() <= usize::from(width) {
+            rows[0].push_span(" │ ");
+            rows[0].push_span(denominator);
+        } else {
+            rows.push(Line::from(denominator));
+        }
         let parts = by.rows(d);
         let mut legend = Vec::with_capacity(parts.len());
         for &(name, bytes, cc) in &parts {
@@ -1566,13 +1600,33 @@ mod imp {
                     Span::styled("█".repeat(24 - up), state.theme.data[series::TEAL]), Span::styled(" 下载", download),
                 ]));
             }
+            let window = daily_window(d, Some(state.snapshot.sampled_unix_ms));
+            let chart = traffic_chart(d, &window, state.week);
+            rows.extend(window_rows(window.label, d.persisted, rect.width));
             if !state.week {
                 rows.push(combined_traffic(&state.theme, Span::styled("今日每小时", download)));
             }
-            for (index, row) in traffic_chart(d, state.week).into_iter().enumerate() {
+            for (index, row) in chart.into_iter().enumerate() {
                 if state.week && index == 0 {
-                    rows.push(Line::styled(row, state.theme.title(TitleInk::Requests)));
-                } else if let Some(i) = row.find(['·', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']) {
+                    let ink = state.theme.title(TitleInk::Requests);
+                    if rect.width < 48 {
+                        rows.extend(row.split(" │ ").map(|s| Line::styled(s.to_owned(), ink)));
+                    } else {
+                        rows.push(Line::styled(row, ink));
+                    }
+                } else if !state.week && index == 0 {
+                    let ink = state.theme.data[series::TEAL];
+                    if rect.width < 30 {
+                        let step = if rect.width < 18 { 6 } else { 12 };
+                        let mut bars = row.chars().skip(3);
+                        for h in (0..24).step_by(step) {
+                            let part: String = bars.by_ref().take(step).collect();
+                            rows.push(Line::styled(format!("{h:02} {part} {:02}", h + step - 1), ink));
+                        }
+                    } else {
+                        rows.push(Line::styled(row, ink));
+                    }
+                } else if let Some(i) = row.find('█') {
                     let (text, bars) = row.split_at(i);
                     rows.push(Line::from(vec![Span::raw(text.to_owned()),
                         Span::styled(bars.to_owned(), state.theme.data[series::TEAL])]));
@@ -1582,7 +1636,7 @@ mod imp {
             }
             rows.push(Line::styled(state.breakdown.title(), state.theme.bar(TitleInk::breakdown(state.breakdown))));
             let fits = rect.width >= 64 && usize::from(rect.height) >= rows.len() + 8;
-            rows.extend(distribution(state, fits));
+            rows.extend(breakdown_rows(state, d, fits, rect.width));
         }
         rows
     }
@@ -1617,7 +1671,7 @@ mod imp {
         panel(frame, live, "实时连接", theme.title(TitleInk::Requests), rows, page);
         let fits = daily.width >= 48 && daily.height >= 8;
         panel(frame, daily, state.breakdown.title(), theme.title(TitleInk::breakdown(state.breakdown)),
-            distribution(state, fits), page);
+            distribution(state, fits, daily.width), page);
         let mut route_lines = Vec::new();
         if let Some(c) = selected {
             route_lines.push(Line::from(format!(" #{} {} │ {}:{} │ {}", c.id, c.rule, c.host, c.destination_port, series::protocol_label(&c.network))));
@@ -2689,7 +2743,7 @@ mod imp {
             assert_eq!(protocol_counts(&s), (NA.to_owned(), NA.to_owned()));
             let st = TuiState::new(s, String::new());
             assert_eq!(runtime_state(&st.raw, "ok"), NA);
-            assert_eq!(line_text(&distribution(&st, true)[0]), NA);
+            assert_eq!(line_text(&distribution(&st, true, 60)[0]), NA);
             assert_eq!(line_text(&traffic_rows(&st, Rect::default())[0]), "今日流量 未采样");
             assert_eq!(line_text(&path_rows(&st, None).1[0]), "未探测");
         }
@@ -2851,7 +2905,17 @@ mod imp {
             assert_eq!(split.spans[1].content.chars().count(), 6);
             assert_eq!(split.spans[2].style.fg, Some(Color::Rgb(26, 154, 159)));
             assert_eq!(split.spans[2].content.chars().count(), 18);
-            let policy = distribution(&st, true);
+            let policy = distribution(&st, true, 60);
+            assert!(line_text(&policy[0]).contains("最新流量统计未保存"));
+            assert!(traffic.iter().any(|l| line_text(l).contains("最新流量统计未保存")));
+            let narrow = traffic_rows(&st, Rect::new(0, 0, 32, 20));
+            assert!(narrow.iter().any(|l| line_text(l) == "最新流量统计未保存"));
+            assert!(narrow.iter().any(|l| line_text(l) == "00 --------------█--------- 23"));
+            let compact = traffic_rows(&st, Rect::new(0, 0, 20, 16));
+            assert!(compact.iter().any(|l| line_text(l) == "00 ------------ 11"));
+            assert!(compact.iter().any(|l| line_text(l) == "12 --█--------- 23"));
+            st.snapshot.traffic.daily.as_mut().unwrap().persisted = true;
+            assert!(!distribution(&st, true, 60).iter().any(|l| line_text(l).contains("未保存")));
             let legend = |rows: &Rows, label: &str| {
                 let line = rows.iter().find(|l| line_text(l).ends_with(label)).unwrap();
                 line.spans.iter().find(|s| s.content.trim() == "▪").unwrap().style.fg
@@ -2866,9 +2930,9 @@ mod imp {
             assert!(timeline.contains("已记录 2 天 │ 合计 120 B"));
             assert!(!timeline.contains("2026-12-19"));
             st.handle_key(press(KeyCode::Char('b')));
-            assert_eq!(legend(&distribution(&st, true), "日本 01"), Some(Color::Rgb(110, 122, 136)));
+            assert_eq!(legend(&distribution(&st, true, 60), "日本 01"), Some(Color::Rgb(110, 122, 136)));
             st.handle_key(press(KeyCode::Char('b')));
-            let exit = distribution(&st, true);
+            let exit = distribution(&st, true, 60);
             assert_eq!(legend(&exit, "HK"), Some(Color::Rgb(217, 112, 26)));
             assert_eq!(legend(&exit, "JP"), Some(Color::Rgb(132, 87, 240)));
             assert_eq!(legend(&exit, "SG"), Some(Color::Rgb(46, 158, 104)));
@@ -2878,7 +2942,7 @@ mod imp {
             d.uploaded = 0;
             d.downloaded = 0;
             d.routes.clear();
-            let empty = distribution(&st, true).iter().map(line_text).collect::<String>();
+            let empty = distribution(&st, true, 60).iter().map(line_text).collect::<String>();
             assert!(!empty.contains(['█', '░', '%']));
             assert!(empty.contains("今日暂无流量"));
         }
