@@ -1125,15 +1125,42 @@ impl CliTheme {
     }
 }
 
-pub(crate) fn daily_window(d: &DailyTraffic) -> String {
-    let start = i64::try_from(d.from_unix_ms).ok()
-        .and_then(chrono::DateTime::from_timestamp_millis)
-        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
-        .unwrap_or_else(|| UNSAMPLED.into());
-    format!("{} {start} 起", d.date)
+pub(crate) const UNSAVED_TRAFFIC: &str = "最新流量统计未保存";
+
+pub(crate) struct DailyWindow {
+    pub label: String,
+    covered: [bool; 24],
 }
 
-pub(crate) fn traffic_chart(d: &DailyTraffic, week: bool) -> Vec<String> {
+pub(crate) fn daily_window(d: &DailyTraffic, sampled_ms: Option<u64>) -> DailyWindow {
+    use chrono::{Local, TimeZone, Timelike};
+    let date = d.date.parse::<chrono::NaiveDate>().ok();
+    let local = |ms: u64| {
+        let t = chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)?.with_timezone(&Local);
+        (Some(t.date_naive()) == date).then_some(t)
+    };
+    let start = local(d.from_unix_ms);
+    let end = sampled_ms.filter(|&ms| ms >= d.from_unix_ms).and_then(local);
+    let mut covered = [false; 24];
+    if let (Some(a), Some(b)) = (start, end) {
+        for hour in a.hour()..=b.hour() {
+            // Local clock hours can be skipped when the UTC offset changes.
+            covered[hour as usize] = a.offset() == b.offset() || hour == a.hour() || hour == b.hour()
+                || (0..60).any(|minute| {
+                    let wall = a.date_naive().and_hms_opt(hour, minute, 0).unwrap();
+                    Local.from_local_datetime(&wall).earliest().is_some()
+                });
+        }
+    }
+    let time = |t: Option<chrono::DateTime<Local>>| t.map(|t| t.format("%H:%M:%S").to_string())
+        .unwrap_or_else(|| UNSAMPLED.into());
+    DailyWindow { label: format!("{} {}–{}", d.date, time(start), time(end)), covered }
+}
+
+pub(crate) fn traffic_chart(d: &DailyTraffic, window: &DailyWindow, week: bool) -> Vec<String> {
+    if week && d.days.is_empty() {
+        return vec![format!("近 7 天 │ {UNSAMPLED}")];
+    }
     if week {
         let bytes = |day: &cn_client::TrafficDay| u128::from(day.uploaded) + u128::from(day.downloaded);
         let peak = d.days.iter().map(bytes).max().unwrap_or(0);
@@ -1148,16 +1175,19 @@ pub(crate) fn traffic_chart(d: &DailyTraffic, week: bool) -> Vec<String> {
     }
     let hours = d.hourly.map(|h| u128::from(h.uploaded) + u128::from(h.downloaded));
     let peak = hours.iter().copied().max().unwrap_or(0);
-    let mut rows = Vec::new();
+    let bars: String = hours.iter().enumerate().map(|(i, &n)| {
+        if n > 0 {
+            ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][((n * 8).div_ceil(peak) - 1) as usize]
+        } else if window.covered[i] {
+            '·'
+        } else {
+            '-'
+        }
+    }).collect();
+    let mut rows = vec![format!("00 {bars} 23"), "- 未采样 │ · 0 B".into()];
     if peak > 0 {
-        let bars: String = hours.iter().map(|&n| {
-            ['·', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][(n * 8).div_ceil(peak) as usize]
-        }).collect();
         let hour = hours.iter().position(|&n| n == peak).unwrap();
-        rows.push(format!("00 {bars} 23"));
         rows.push(format!("峰值 {hour:02}:00 │ {}", format_total(peak)));
-    } else {
-        rows.push("今日暂无流量".into());
     }
     rows
 }
@@ -2603,6 +2633,7 @@ pub(crate) fn run_traffic(args: TrafficArgs) -> Result<Option<Value>, String> {
     let client = LiveClient::from_args(&args.controller)?;
     let mut snap = block_on_cli(client.snapshot())??;
     let history_available = snap["capabilities"]["traffic_history"] == true;
+    let sampled_ms = snap["sampled_unix_ms"].as_u64();
     let t = &mut snap["traffic"];
     let up_bps = t["up_bps"].as_u64().unwrap_or(0);
     let down_bps = t["down_bps"].as_u64().unwrap_or(0);
@@ -2672,11 +2703,15 @@ pub(crate) fn run_traffic(args: TrafficArgs) -> Result<Option<Value>, String> {
     if let Some(d) = daily {
         let total = u128::from(d.uploaded) + u128::from(d.downloaded);
         let combined = theme.combined_traffic();
-        buf.push_str(&format!("{} │ {combined} {}\n", daily_window(&d), format_total(total)));
+        let window = daily_window(&d, sampled_ms);
+        buf.push_str(&format!("{} │ {combined} {}\n", window.label, format_total(total)));
+        if !d.persisted {
+            buf.push_str(&format!("  {UNSAVED_TRAFFIC}\n"));
+        }
         if history_available {
             buf.push_str(&format!("  {} │ {combined}\n", theme.label(TitleInk::Requests, "今日每小时")));
             for week in [false, true] {
-                for (index, row) in traffic_chart(&d, week).into_iter().enumerate() {
+                for (index, row) in traffic_chart(&d, &window, week).into_iter().enumerate() {
                     if week && index == 0 {
                         buf.push_str(&format!("  {}\n", theme.label(TitleInk::Requests, &row)));
                     } else {
@@ -2955,6 +2990,54 @@ pub(crate) fn run_latency(args: LatencyArgs) -> Result<Option<Value>, String> {
 
     write_stdout(&buf)?;
     Ok(None)
+}
+
+#[cfg(test)]
+mod daily_window_tests {
+    use super::*;
+    use chrono::{Local, TimeZone};
+
+    fn sample(day: u32, hour: u32, minute: u32) -> u64 {
+        Local.with_ymd_and_hms(2026, 12, day, hour, minute, 17).single().unwrap().timestamp_millis() as u64
+    }
+
+    fn daily() -> DailyTraffic {
+        DailyTraffic {
+            persisted: false, date: "2026-12-23".into(), from_unix_ms: sample(23, 9, 58),
+            uploaded: 0, downloaded: 0, hourly: [cn_client::TrafficAmount::default(); 24],
+            days: vec![], routes: vec![],
+        }
+    }
+
+    #[test]
+    fn partial_hours_include_both_endpoints_and_keep_observed_zero() {
+        let mut d = daily();
+        let window = daily_window(&d, Some(sample(23, 11, 0)));
+        assert_eq!(window.label, "2026-12-23 09:58:17–11:00:17");
+        assert_eq!(traffic_chart(&d, &window, false)[0], "00 ---------···------------ 23");
+        assert_eq!(traffic_chart(&d, &window, true)[0], "近 7 天 │ 未采样");
+        d.hourly[10].downloaded = 1;
+        d.downloaded = 1;
+        let chart = traffic_chart(&d, &window, false);
+        assert_eq!(chart[0], "00 ---------·█·------------ 23");
+        assert!(chart.iter().any(|row| row == "峰值 10:00 │ 1 B"));
+    }
+
+    #[test]
+    fn missing_reversed_or_cross_day_poll_does_not_hide_real_buckets_or_invent_zeros() {
+        let mut d = daily();
+        d.hourly[23].uploaded = 7;
+        d.uploaded = 7;
+        for poll in [None, Some(sample(23, 9, 57)), Some(sample(24, 0, 0)), Some(u64::MAX)] {
+            let window = daily_window(&d, poll);
+            assert_eq!(window.label, "2026-12-23 09:58:17–未采样");
+            assert_eq!(traffic_chart(&d, &window, false)[0], "00 -----------------------█ 23");
+        }
+        d.from_unix_ms = sample(22, 23, 59);
+        let window = daily_window(&d, Some(sample(23, 0, 1)));
+        assert_eq!(window.label, "2026-12-23 未采样–00:01:17");
+        assert_eq!(traffic_chart(&d, &window, false)[0], "00 -----------------------█ 23");
+    }
 }
 
 #[cfg(test)]
