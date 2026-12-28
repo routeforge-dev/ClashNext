@@ -15,11 +15,13 @@ export interface VpnPublication {
   block?: string;
 }
 
+const TERMINAL_PHASES: string[] = ['未连接', '连接失败', '断开失败'];
+
 export function publicationPhase(record: VpnPublication, now: number): string {
   if (typeof record.session !== 'string' || !record.session || !Number.isSafeInteger(record.sampled) ||
     record.sampled <= 0 || record.sampled > now) return '状态未确认';
   // A completed release is not a heartbeat and does not become a running VPN when it ages.
-  if (record.phase === '未连接' || record.phase === '连接失败' || record.phase === '断开失败') return record.phase;
+  if (TERMINAL_PHASES.includes(record.phase)) return record.phase;
   if (!fresh(record.sampled, now)) return '采样已过期';
   if (record.phase === '已连接' || record.phase === '正在连接' || record.phase === '正在断开') return record.phase;
   return '状态未确认';
@@ -103,7 +105,8 @@ export function cardDisplay(saved: CardFrame | null, now: number, readFailed: bo
     return data;
   }
   if (!saved || !Number.isSafeInteger(saved.sampled) || saved.sampled <= 0 || saved.sampled > now) return data;
-  if (!fresh(saved.sampled, now)) {
+  const terminal = TERMINAL_PHASES.includes(saved.phase);
+  if (!terminal && !fresh(saved.sampled, now)) {
     data.phase = '采样已过期';
     return data;
   }
@@ -118,12 +121,17 @@ export function cardDisplay(saved: CardFrame | null, now: number, readFailed: bo
     data.activeCount = countLabel(saved.active);
     data.ruleCount = countLabel(saved.rules);
     data.nodeCount = countLabel(saved.nodes);
-  } else if (saved.phase !== '正在连接' && saved.phase !== '正在断开' && saved.phase !== '未连接' &&
-    saved.phase !== '连接失败' && saved.phase !== '断开失败') return data;
+  } else if (!terminal && saved.phase !== '正在连接' && saved.phase !== '正在断开') return data;
   data.phase = saved.phase;
   data.sampled = saved.sampled;
-  data.validUntil = saved.sampled + MAX_AGE;
   const date = new Date(saved.sampled);
-  data.stamp = two(date.getHours()) + ':' + two(date.getMinutes()) + ':' + two(date.getSeconds());
+  const clock = two(date.getHours()) + ':' + two(date.getMinutes());
+  // The publisher stops after teardown. Label the dated outcome, not a live session.
+  if (terminal) {
+    data.stamp = '上次 ' + two(date.getMonth() + 1) + '-' + two(date.getDate()) + ' ' + clock;
+  } else {
+    data.validUntil = saved.sampled + MAX_AGE;
+    data.stamp = 'VPN / ' + clock + ':' + two(date.getSeconds());
+  }
   return data;
 }
