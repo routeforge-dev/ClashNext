@@ -295,8 +295,8 @@ struct DesktopOverview: View {
 
     private func legend(_ metrics: DailyBreakdown) -> some View {
         VStack(spacing: 6) {
-            if let traffic = store.snapshot?.traffic.daily {
-                let window = "今日 \(routingDate(traffic.from_unix_ms)) 起"
+            if let snapshot = store.snapshot, let traffic = snapshot.traffic.daily {
+                let window = DailyWindow(traffic, through: snapshot.sampled_unix_ms).label
                 Text(metrics.total > 0 ? "\(window) │ 分母 \(DailyBreakdown.amount(metrics.total)) │ 上传 + 下载，含已结束连接" : "\(window) │ 今日暂无流量")
             } else { Text("今日流量未采样") }
             if !metrics.exits.isEmpty {
