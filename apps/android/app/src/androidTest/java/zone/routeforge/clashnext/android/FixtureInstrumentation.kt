@@ -1086,7 +1086,7 @@ class FixtureInstrumentation : Instrumentation() {
         try {
             inspect { session, handle ->
                 val v4 = checkNotNull(session.queryDns("v4.example", DnsKind.A))
-                check("真实地址 / 192.0.2.44" in v4 && "来源 / local" in v4 && "无上游 TTL" in v4 && "未映射" in v4)
+                check("真实地址 / 192.0.2.44" in v4 && "来源 / 本地记录" in v4 && "无上游 TTL" in v4 && "未映射" in v4)
                 check("2001:db8::44" in checkNotNull(session.queryDns("v6.example", DnsKind.AAAA)))
                 check("没有此类型的记录" in checkNotNull(session.queryDns("v4.example", DnsKind.AAAA)))
                 check("未找到映射" in checkNotNull(session.queryDns("198.18.0.1", DnsKind.Reverse)))
@@ -1125,9 +1125,11 @@ class FixtureInstrumentation : Instrumentation() {
         val answer = org.json.JSONObject("""{"status":"ok","type":"A","source":"upstream","addresses":["192.0.2.3","192.0.2.4"],"ttl":0,"fake_ip":"198.18.0.1","elapsed_ms":37}""")
         val summary = dnsSummary(DnsKind.A, answer)
         check("192.0.2.3" in summary && "192.0.2.4" in summary && "Fake-IP / 198.18.0.1" in summary)
-        check("TTL / 0 s" in summary && "37 ms" in summary)
+        check("TTL / 0 s" in summary && "37 ms" in summary && "来源 / 默认上游" in summary)
+        val cached = dnsSummary(DnsKind.A, answer.put("source", "cache"))
+        check("来源 / DNS 缓存" in cached && "192.0.2.4" in cached && "TTL / 0 s" in cached)
         val reverse = org.json.JSONObject("""{"status":"ok","source":"fake_ip_pool","domain":"mapped.example"}""")
-        check("mapped.example" in dnsSummary(DnsKind.Reverse, reverse))
+        check(dnsSummary(DnsKind.Reverse, reverse) == "Fake-IP 反查 / mapped.example\n来源 / Fake-IP 地址池")
         check("超时" in dnsSummary(DnsKind.A, org.json.JSONObject().put("status", "timeout")))
         check("解析失败" in dnsSummary(DnsKind.A, org.json.JSONObject().put("status", "resolution_failed")))
     }

@@ -30,7 +30,7 @@ internal enum class Phase { Offline, Starting, Live, Stopping }
 internal enum class ConnectionPrompt(val label: String, val detail: String) {
     Review("待确认", "请在首页核对配置和接管方式后连接。"),
     Permission("待授权", "请在首页连接并授权系统 VPN。"),
-    Declined("已取消", "已取消 VPN 授权。VPN permission declined. Offline inspection is available."),
+    Declined("已取消", "已取消 VPN 授权，仍可离线检查配置。"),
     Cancelled("已取消", "已取消连接。"),
     Revoked("授权已撤销", "系统已撤销 VPN 授权，连接已停止。"),
 }
@@ -60,12 +60,24 @@ internal const val MODE_UNCONFIRMED = "路由模式切换后回读不一致，�
 internal fun modeNote(status: Int) = if (status == 0) "" else MODE_REJECTED
 internal enum class DnsKind(val code: Int, val label: String) { A(1, "A"), AAAA(28, "AAAA"), Reverse(12, "反查") }
 
+private fun dnsSourceTitle(source: String) = when (source) {
+    "local" -> "本地记录"
+    "cache" -> "DNS 缓存"
+    "nameserver_policy" -> "域名策略"
+    "direct" -> "直连 DNS"
+    "magic_dns" -> "MagicDNS"
+    "upstream" -> "默认上游"
+    "aaaa_disabled" -> "已关闭 AAAA 解析"
+    "fake_ip_pool" -> "Fake-IP 地址池"
+    else -> "未知来源"
+}
+
 internal fun dnsSummary(kind: DnsKind, result: JSONObject): String {
     val status = result.getString("status")
     val title = when (status) {
         "ok" -> if (kind == DnsKind.Reverse) {
             val domain = result.opt("domain") as? String
-            return "Fake-IP 反查 / ${domain ?: "未找到映射"}\n来源 / ${result.getString("source")}"
+            return "Fake-IP 反查 / ${domain ?: "未找到映射"}\n来源 / ${dnsSourceTitle(result.getString("source"))}"
         } else "解析成功"
         "blocked" -> "当前 DNS 策略已禁用 AAAA"
         "no_records" -> "没有此类型的记录"
@@ -82,7 +94,7 @@ internal fun dnsSummary(kind: DnsKind, result: JSONObject): String {
         val addresses = result.getJSONArray("addresses")
         for (i in 0 until addresses.length()) append("\n真实地址 / ${addresses.getString(i)}")
         append("\nFake-IP / ${result.opt("fake_ip") as? String ?: "未映射"}")
-        append("\n来源 / ${result.getString("source")}   耗时 / ${result.getLong("elapsed_ms")} ms")
+        append("\n来源 / ${dnsSourceTitle(result.getString("source"))}   耗时 / ${result.getLong("elapsed_ms")} ms")
         append("\nTTL / ")
         append(if (result.isNull("ttl")) "无上游 TTL" else "${result.getLong("ttl")} s")
     }
