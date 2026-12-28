@@ -82,14 +82,14 @@ final class WidgetEntryTests: XCTestCase {
         let control = try require(springboard.buttons[kind].firstMatch, "installed")
         XCTAssertGreaterThanOrEqual(control.frame.width, 44)
         XCTAssertGreaterThanOrEqual(control.frame.height, 44)
-        let denied = springboard.descendants(matching: .any).matching(NSPredicate(format:
-            "value CONTAINS '未授权' OR label CONTAINS '未授权'")).firstMatch
+        // Scope both checks to the actual button. A gallery entry or the
+        // containing SpringBoard icon cannot vouch for a live tunnel state.
+        let denied = springboard.buttons.matching(NSPredicate(format:
+            "identifier == %@ AND value CONTAINS '未授权' AND value CONTAINS '打开 App'", kind)).firstMatch
         let statusShown = denied.waitForExistence(timeout: 10)
         capture("control-installed")
         control.tap()
-        let message = springboard.descendants(matching: .any).matching(NSPredicate(format:
-            "label CONTAINS '尚未安装或授权' OR label CONTAINS '请打开 ClashNext' OR value CONTAINS '尚未安装或授权' OR value CONTAINS '请打开 ClashNext'")).firstMatch
-        let explained = message.waitForExistence(timeout: 10)
+        let explained = denied.waitForExistence(timeout: 10) && denied.isHittable
         capture(explained ? "control-denied" : "missing-control-feedback")
         describeControls("after-tap")
         XCUIDevice.shared.press(.home)

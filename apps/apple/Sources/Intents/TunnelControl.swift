@@ -118,6 +118,14 @@ struct TunnelObservation: Sendable, Equatable {
         return "\(phase.rawValue):\(start.bitPattern)"
     }
 
+    var controlStatus: String {
+        if phase.isActive && disconnectID == nil { return "请在应用中确认" }
+        switch phase {
+        case .notConfigured, .disabled, .invalid: return "\(phase.title)，打开 App"
+        default: return phase.title
+        }
+    }
+
     enum WidgetAction: Equatable {
         case connect, disconnect(String)
     }

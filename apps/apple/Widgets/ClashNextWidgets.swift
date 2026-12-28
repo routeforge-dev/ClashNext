@@ -1,5 +1,4 @@
 import AppIntents
-import OSLog
 import SwiftUI
 import WidgetKit
 
@@ -196,17 +195,12 @@ struct TunnelControlValueProvider: ControlValueProvider {
     var previewValue: TunnelObservation { .init(phase: .disconnected) }
 
     func currentValue() async throws -> TunnelObservation {
-        let observation = await TunnelControl.shared.observation()
-        #if targetEnvironment(simulator)
-        Logger(subsystem: "io.routeforge.clashnext.controls", category: "provider").notice("Control value provider returned; authorization missing: \(observation.phase == .notConfigured, privacy: .public)")
-        #endif
-        return observation
+        await TunnelControl.shared.observation()
     }
 }
 
-/// Control Center toggle showing the real phase. Extensions cannot launch the app,
-/// so if the VPN configuration is missing or not authorized the label says so
-/// ("未授权"/"未启用") and the intent fails with a message asking to open ClashNext.
+/// Control Center doesn't guarantee a dialog when a toggle intent throws.
+/// Keep the next action on the expanded tile, not just in the transient status.
 @available(iOS 18.0, *)
 struct TunnelControlWidget: ControlWidget {
     static let kind = "zone.routeforge.clashnext.control"
@@ -214,13 +208,13 @@ struct TunnelControlWidget: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: TunnelControlValueProvider()) { observation in
             let phase = observation.phase
-            let status = phase.isActive && observation.connectedSince == nil ? "请在应用中确认" : phase.title
+            let status = observation.controlStatus
             let symbol = phase == .notConfigured ? "lock.shield" : phase == .connected ? "checkmark.shield.fill" : "network"
             ControlWidgetToggle(isOn: phase.isActive, action: SetConnectionIntent(observation: observation)) {
                 Label("ClashNext", systemImage: symbol)
             } valueLabel: { _ in
                 Label(status, systemImage: symbol)
-                    .controlWidgetStatus(phase == .notConfigured ? "未授权，请打开 ClashNext 完成设置" : status)
+                    .controlWidgetStatus(phase == .notConfigured ? "请打开 ClashNext 完成 VPN 授权" : status)
             }
         }
         .displayName("ClashNext 连接")
