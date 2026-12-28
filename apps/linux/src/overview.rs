@@ -208,13 +208,14 @@ impl Dashboard {
             row![metric(s.counts.active_connections, "当前连接"), metric(count("tcp"), "TCP"), metric(count("udp"), "UDP")],
             self.dns_results()].spacing(18));
         let mut picks = column![].spacing(4);
-        for group in s.group_order.iter().filter_map(|name| s.groups.get(name)).take(3) {
-            picks = picks.push(row![swatch(policy_slot(&group.name)), text(group.name.as_str()).size(14).width(Length::Fill),
-                title(group.now.as_str(), 14)].spacing(8).align_y(Center));
-            if let Some(node) = self.member_node(&group.now) { picks = picks.push(caption(exit_label(node, s.sampled_unix_ms))); }
+        let mut choices = summary_choices(s).peekable();
+        if choices.peek().is_none() { picks = picks.push(empty("没有可显示的策略组选择。")); }
+        for (name, member) in choices {
+            picks = picks.push(row![swatch(policy_slot(name)), text(name).size(14).width(Length::Fill),
+                title(member, 14)].spacing(8).align_y(Center));
+            if let Some(node) = self.member_node(member) { picks = picks.push(caption(exit_label(node, s.sampled_unix_ms))); }
             picks = picks.push(ui::rule());
         }
-        if s.groups.is_empty() { picks = picks.push(empty("导入包含策略组的配置后，这里会显示当前选择。")); }
         picks = picks.push(caption(format!("路由模式 {} │ 已保存 / {}", mode_label(&s.mode), mode_label(self.saved_mode()))))
             .push(caption(format!("CNRB 映像 {} B", self.runtime.rules().as_cnrb_bytes().len())));
         self.pair("active", active, "chosen", board("当前选择", Page::Routing, "切换", Page::Routing, picks), 316.0)
