@@ -60,7 +60,7 @@ public sealed partial class MainWindow
             if (ModeMessage != "已保存并应用 / 直连") throw new InvalidDataException("Saved mode feedback mismatch");
             await SwitchMode("rule");
             if (HeroMode.Text != "RULE" || dns.Mode != "direct" || dns.Ipv6 != false || DnsDirty ||
-                ModeReading.Text != "运行 / 规则 │ 已保存 / 直连" || !QuickState.Text.Contains(ModeReading.Text))
+                ModeReading.Text != "运行 / 规则 │ 已保存 / 直连" || QuickState.Text != ModeReading.Text)
                 throw new InvalidDataException("Saved and live modes must remain distinct");
             var versions = await Tool("profile", "revisions", "--state-dir", ManagedDirectory);
             if (managedBase == null || (string?)versions["last_applied"] != managedBase ||
