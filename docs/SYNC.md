@@ -51,7 +51,10 @@ for a later transfer. Keep a recovery copy of the password outside the document.
 Inject `CN_SYNC_PASSWORD` from a password manager into the process environment
 on each device. Use a separate, strong vault password and keep a recovery copy
 offline. There is no password reset. Never put credentials in a URL, profile,
-command argument, object name or shell history. The CLI takes no secret flags.
+command argument, object name or shell history. The `webdav` and `s3` subcommands
+read passwords and access keys from the environment. The separate `cn sync push`,
+`pull` and `serve` commands work with raw vaults. They do not implement the
+profile checks, sidecar or conflict workflow below.
 
 WebDAV also reads `CN_WEBDAV_PASSWORD` for Basic authentication. Supply the
 HTTPS **file** URL. On first upload a depth-zero PROPFIND checks its immediate
@@ -252,5 +255,12 @@ Backups and conflict files are **plaintext**. Protect the local directory,
 serialize local edits and sync operations, and remove old copies securely.
 Storage versioning is recommended; ETags do not prevent server rollback.
 
-The `cn-sync` `http` feature gates the transport and profile API. Opening a
-standalone file does not contact a server or require a storage account.
+## Native clients
+
+The `cn-sync` `http` feature enables the transport and profile API. It is on by
+default, including in the `cn-ffi` Store Edition. Native callers use
+[`cn_profile_sync_json`](../crates/cn-ffi/include/cn_profile.h) on a worker
+thread with a private staging directory. They supply credentials for the
+operation, not through the profile. The native `status` action inspects conflicts
+without writing a plaintext remote copy, unlike CLI `status`. Review and apply a
+download separately. Sync does not authorize a VPN or start a connection.
