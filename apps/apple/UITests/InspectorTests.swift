@@ -2,6 +2,10 @@ import UIKit
 import XCTest
 
 final class InspectorTests: XCTestCase {
+    // Subtracting fractional screen coordinates can yield 43.99999999999997 for 44 pt.
+    // Allow only floating-point noise, not a rounded point or a missing pixel.
+    private let minimumTouchExtent: CGFloat = 44 - 1e-9
+
     @MainActor
     private func capture(_ name: String, app: XCUIApplication) {
         // XCUIApplication crops in portrait backing coordinates after an iPad rotation.
@@ -171,7 +175,7 @@ final class InspectorTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(left.frame.minY, previous)
                 XCTAssertLessThan(left.frame.maxX, right.frame.minX)
                 XCTAssertEqual(left.frame.midY, right.frame.midY, accuracy: 2)
-                XCTAssertGreaterThanOrEqual(min(left.frame.height, right.frame.height), 44)
+                XCTAssertGreaterThanOrEqual(min(left.frame.height, right.frame.height), minimumTouchExtent)
                 previous = max(left.frame.maxY, right.frame.maxY)
             }
             let screen = XCUIScreen.main.screenshot()
@@ -243,7 +247,7 @@ final class InspectorTests: XCTestCase {
         let dial = app.staticTexts["home-classification"].firstMatch
         XCTAssertTrue(dial.waitForExistence(timeout: 10))
         XCTAssertLessThan(mark.frame.maxY, dial.frame.minY)
-        XCTAssertGreaterThanOrEqual(app.buttons["home-settings"].firstMatch.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(app.buttons["home-settings"].firstMatch.frame.height, minimumTouchExtent)
         if UIDevice.current.userInterfaceIdiom == .pad {
             let profiles = app.buttons["配置"].firstMatch
             XCTAssertTrue(profiles.isHittable)
@@ -523,10 +527,11 @@ final class InspectorTests: XCTestCase {
         let list = app.buttons["列表"].firstMatch
         XCTAssertTrue(grid.isHittable && list.isHittable)
         for choice in [grid, list] {
-            XCTAssertGreaterThanOrEqual(choice.frame.width, 44)
-            XCTAssertGreaterThanOrEqual(choice.frame.height, 44)
-            XCTAssertFalse(choice.frame.intersects(summary.frame))
-            XCTAssertTrue(app.frame.contains(choice.frame))
+            let frame = choice.frame
+            XCTAssertGreaterThanOrEqual(frame.width, minimumTouchExtent)
+            XCTAssertGreaterThanOrEqual(frame.height, minimumTouchExtent)
+            XCTAssertFalse(frame.intersects(summary.frame))
+            XCTAssertTrue(app.frame.contains(frame))
         }
         // Right-align within the reading column, not the tablet screen.
         let rightEdge = app.buttons["policy-DNS"].firstMatch.frame.maxX
@@ -540,7 +545,7 @@ final class InspectorTests: XCTestCase {
         let action = app.buttons["自动组测速"].firstMatch
         XCTAssertTrue(action.waitForExistence(timeout: 5))
         XCTAssertGreaterThan(action.frame.minX, app.frame.midX)
-        XCTAssertGreaterThanOrEqual(action.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(action.frame.height, minimumTouchExtent)
         query.tap()
         query.typeText(" hK \n")
         let count = app.staticTexts["node-result-count"].firstMatch
@@ -557,8 +562,8 @@ final class InspectorTests: XCTestCase {
         timeout.tap()
         XCTAssertTrue(count.wait(for: \.label, toEqual: "匹配 0 / 5", timeout: 5))
         let clear = app.buttons["清除搜索"].firstMatch
-        XCTAssertGreaterThanOrEqual(clear.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(clear.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(clear.frame.width, minimumTouchExtent)
+        XCTAssertGreaterThanOrEqual(clear.frame.height, minimumTouchExtent)
         clear.tap()
         XCTAssertTrue(clear.waitForNonExistence(timeout: 5))
         XCTAssertTrue(timeout.isSelected)
@@ -591,7 +596,7 @@ final class InspectorTests: XCTestCase {
         let hour = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-hour-' AND enabled == true"))
             .allElementsBoundByIndex.first { $0.isHittable }
         let bar = try XCTUnwrap(hour, app.debugDescription)
-        XCTAssertGreaterThanOrEqual(bar.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(bar.frame.width, minimumTouchExtent)
         let axis = app.scrollViews["daily-axis"].firstMatch
         XCTAssertTrue(axis.waitForExistence(timeout: 5))
         @MainActor func checkEdges() {
@@ -601,7 +606,7 @@ final class InspectorTests: XCTestCase {
             XCTAssertGreaterThan(visible.count, 1)
             XCTAssertEqual(visible.first?.minX ?? -1, bounds.minX, accuracy: 1)
             XCTAssertEqual(visible.last?.maxX ?? -1, bounds.maxX, accuracy: 1)
-            XCTAssertTrue(visible.allSatisfy { $0.width >= 44 })
+            XCTAssertTrue(visible.allSatisfy { $0.width >= minimumTouchExtent })
         }
         checkEdges()
         let time = bar.label
@@ -614,7 +619,7 @@ final class InspectorTests: XCTestCase {
         XCTAssertLessThanOrEqual(selection.frame.maxY + 8, tab.frame.minY, "Hourly readout touched the tab bar")
         capture("Traffic-hours", app: app)
         let week = app.buttons["近 7 天"].firstMatch
-        XCTAssertGreaterThanOrEqual(week.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(week.frame.height, minimumTouchExtent)
         week.tap()
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH '每天 │ 已记录'"), object: summary)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
@@ -622,7 +627,7 @@ final class InspectorTests: XCTestCase {
         let day = app.buttons["daily-day-0"].firstMatch
         XCTAssertTrue(day.wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertTrue(week.isSelected)
-        XCTAssertGreaterThanOrEqual(day.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(day.frame.width, minimumTouchExtent)
         XCTAssertLessThan(day.frame.width, app.frame.width / 2, "A single date filled the weekly plot")
         let date = day.label
         day.tap()
