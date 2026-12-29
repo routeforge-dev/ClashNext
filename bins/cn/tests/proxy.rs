@@ -12,6 +12,7 @@ use std::{
 
 #[path = "proxy/live_rules.rs"]
 mod live_rules;
+mod support;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -92,7 +93,8 @@ fn spawn_proxy_with_status(cfg: &Profile, extra_args: &[&str]) -> (Server, Value
                 let _ = stderr.take(4096).read_to_string(&mut error);
             }
             let category = ["os error 10013", "os error 10048", "os error 98", "os error 13",
-                "DNS upstream points to listener", "invalid subscription profile"]
+                "DNS upstream points to listener", "outbound upstream points to listener",
+                "cannot read TLS CA certificate", "invalid DER TLS CA certificate", "invalid subscription profile"]
                 .into_iter().find(|marker| error.contains(marker)).unwrap_or("unclassified");
             panic!("cn proxy serve exited before binding: {category}")
         })
@@ -1383,14 +1385,13 @@ fn wss_vless_and_socks5_udp_associate_forward_across_cli_boundary() {
         .enable_all()
         .build()
         .unwrap();
+    let (udp, port_guard) = support::upstream_pair().unwrap();
+    udp.set_nonblocking(true).unwrap();
     let (wss_listener, ss_udp_sock) = rt.block_on(async {
         let w = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
-        let u = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .unwrap();
-        (w, u)
+        (w, tokio::net::UdpSocket::from_std(udp).unwrap())
     });
     let wss_port = wss_listener.local_addr().unwrap().port();
     let ss_udp_port = ss_udp_sock.local_addr().unwrap().port();
@@ -1469,6 +1470,7 @@ rules:
     );
 
     let (mut daemon, proxy_addr) = spawn_proxy(&cfg, &["--tls-ca-cert", ca_file.to_str().unwrap()]);
+    drop(port_guard);
 
     // 1. Exercise VLESS over WSS via HTTP CONNECT
     let mut hc = TcpStream::connect_timeout(&proxy_addr, WAIT).unwrap();
