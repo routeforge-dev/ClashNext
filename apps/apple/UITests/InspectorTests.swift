@@ -527,6 +527,7 @@ final class InspectorTests: XCTestCase {
         let field = app.textFields["搜索节点名、地区或协议"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         XCTAssertTrue(list.isSelected && !grid.isSelected)
+        let readingWidth = app.buttons["policy-节点"].firstMatch.frame.width
         let summary = app.staticTexts["node-exit-summary"].firstMatch
         XCTAssertTrue(summary.label.contains("暂无可比较地区"))
         for choice in [grid, list] {
@@ -550,6 +551,9 @@ final class InspectorTests: XCTestCase {
             XCTAssertTrue(node.wait(for: \.isHittable, toEqual: true, timeout: 8))
             XCTAssertTrue(node.label.contains("香港 SOCKS5"))
             XCTAssertEqual(node.label.contains("握手 RTT"), !tiles)
+            XCTAssertTrue(node.label.contains("可用性：未采样"))
+            XCTAssertTrue(node.label.contains("端到端 RTT"))
+            XCTAssertEqual(node.frame.width, readingWidth, accuracy: 4)
             XCTAssertGreaterThanOrEqual(node.frame.minX, app.frame.minX)
             XCTAssertLessThanOrEqual(node.frame.maxX, app.frame.maxX)
             capture(tiles ? "Nodes-large-grid" : "Nodes-large-list", app: app)
