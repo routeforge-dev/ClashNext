@@ -69,7 +69,7 @@ internal class NodeExit(val node: JSONObject, sample: Long?) {
     }
 
     val label: String get() = when (state) {
-        ExitState.Unknown -> "出口 IP / ASN · 未观测 / ${state.label}"
+        ExitState.Unknown -> "出口 IP / ASN · 未观测"
         ExitState.Failed -> "出口核验失败 / ${clock(node.getLong("exit_failed_unix_ms"))}"
         ExitState.Expired -> "出口已过期 / 历史采样时间 ${node.getJSONObject("exit_observation").getLong("observed_unix_ms")} ms Unix"
         ExitState.Verified -> {
@@ -155,7 +155,7 @@ private fun lineSeries(kind: String?) = when (kind) {
     }
     PairedLabel("02", "延迟与稳定性", TitleInk.Nodes)
     NodeMetrics(node)
-    Reading("成功率按实际连接加权，掉线按意外断开的次数计。")
+    Reading("成功率按实际连接加权。\n掉线只计意外断开。")
     PairedLabel("03", "最近记录", TitleInk.Nodes)
     Reading(node.connectionRecord())
     if (!node.isNull("last_error")) Reading("最近错误 / ${node.field("last_error")}")
