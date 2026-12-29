@@ -60,6 +60,28 @@ final class MacMenuTests: XCTestCase {
     }
 
     @MainActor
+    func testWrappedNodeTilesKeepTheirFullNameAndSelectTheRightReadout() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        for appearance in ["浅色", "深色"] {
+            app.launchArguments = ["-client.appearance", appearance, "-client.takeover", "localPort",
+                                   "--load-sample", "--start-local-runtime", "--review-page", "nodes"]
+            app.launch()
+            defer { app.terminate() }
+            let readout = app.staticTexts["node-readout-name"].firstMatch
+            for name in ["示例 · 新加坡 Hysteria2", "示例 · 洛杉矶 Trojan", "示例 · 东京 VLESS"] {
+                let cell = app.buttons["cell-" + name].firstMatch
+                XCTAssertTrue(cell.waitForExistence(timeout: 20))
+                XCTAssertTrue(cell.isHittable, cell.debugDescription)
+                XCTAssertGreaterThanOrEqual(cell.frame.height, 108)
+                cell.click()
+                requireText(name, in: readout)
+            }
+            print("Node grid / \(appearance): selected three live tiles, complete names in readout")
+        }
+    }
+
+    @MainActor
     func testTrafficRangeKeepsOnlyRecordedDays() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

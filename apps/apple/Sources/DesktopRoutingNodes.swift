@@ -190,6 +190,23 @@ private struct RoutingCell: View {
     @Environment(\.colorScheme) private var scheme
     @State private var hovered = false
 
+    // Prefer a whole trailing word on line two over breaking a short place
+    // name to fill the first line. Long or unspaced names still wrap normally.
+    private var tileTitle: some View {
+        let name = node.name
+        return ViewThatFits(in: .horizontal) {
+            Text(verbatim: name).fixedSize().lineLimit(3)
+            if let space = name.lastIndex(of: " "), space != name.startIndex, name.index(after: space) != name.endIndex {
+                Text(verbatim: name.replacingCharacters(in: space...space, with: "\n")).fixedSize().lineLimit(3)
+            }
+            Text(verbatim: name).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(InstrumentType.fixed(narrow ? 12 : 13, weight: .bold))
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel(Text(verbatim: name))
+    }
+
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         let exit = NodeExitReading(node, at: sampledAt)
@@ -207,8 +224,7 @@ private struct RoutingCell: View {
                     Text("EXIT MISMATCH").font(InstrumentPalette.saira(narrow ? 18 : 22, weight: 900, width: 100))
                         .rotationEffect(.degrees(-5)).frame(maxWidth: .infinity).padding(.bottom, 8)
                 }
-                Text(verbatim: node.name).font(InstrumentType.fixed(narrow ? 12 : 13, weight: .bold))
-                    .multilineTextAlignment(.leading).lineLimit(3)
+                tileTitle
                 if !map {
                     Text("可用性：\(node.routingHealth.rawValue)").font(InstrumentType.text(.caption))
                         .foregroundStyle(palette.inkSecondary)
@@ -296,6 +312,7 @@ private struct RoutingReadout: View {
         VStack(alignment: .leading, spacing: 12) {
             InstrumentActionRow {
                 Text(verbatim: node.name).font(InstrumentType.fixed(20, weight: .bold)).accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("node-readout-name")
                 RoutingProtocol(node: node)
             }
             ZStack {
