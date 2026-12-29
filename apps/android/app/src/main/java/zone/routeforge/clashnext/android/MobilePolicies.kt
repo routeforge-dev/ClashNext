@@ -161,6 +161,7 @@ internal fun exitSummary(nodes: JSONObject, sample: Long?): List<String> {
                 if (grid) {
                     Text(exit.regionLabel, fontSize = 11.sp, lineHeight = 15.sp, color = colors.onSurfaceVariant)
                     Text("EWMA ${exit.node.successRate()}", fontSize = 11.sp, lineHeight = 15.sp, color = colors.onSurfaceVariant)
+                    Text("可用性：${exit.node.routeAvailability()}", fontSize = 11.sp, lineHeight = 15.sp)
                 }
             }
             val latencyStyle = if (latency.endsWith(" ms")) FigureStyle.copy(fontSize = 17.sp)
@@ -174,6 +175,11 @@ internal fun exitSummary(nodes: JSONObject, sample: Long?): List<String> {
                 NodeMetrics(exit.node, showProbe = false)
                 Reading(exit.label)
                 Reading(exit.node.pathSummary())
+            } else if (grid && node != null && LocalDensity.current.fontScale > 1.2f) {
+                Text(buildAnnotatedString {
+                    append("端到端 RTT ")
+                    withStyle(latencyStyle.toSpanStyle()) { append(latency) }
+                }, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.End)
             } else {
                 Text(latency, style = latencyStyle)
             }
@@ -245,8 +251,14 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
             LayoutSwitch(grid, setGrid)
         }
         BoxWithConstraints(Modifier.weight(1f)) {
-            val columns = if (grid) (maxWidth.value / (98 * LocalDensity.current.fontScale)).toInt().coerceIn(1, 3) else 1
-            val cellHeight = if (grid) ((maxWidth + 8.dp) / columns - 8.dp).coerceAtMost(180.dp) else 56.dp
+            val scale = LocalDensity.current.fontScale
+            val large = scale > 1.2f
+            val columns = when {
+                !grid || (large && nodesOnly && matches.size == 1) -> 1
+                large -> ((maxWidth.value + 8) / 268).toInt().coerceAtLeast(1)
+                else -> (maxWidth.value / (98 * scale)).toInt().coerceIn(1, 3)
+            }
+            val cellHeight = if (grid && !large) ((maxWidth + 8.dp) / columns - 8.dp).coerceAtMost(180.dp) else 56.dp
             LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 12.dp)) {
                 if (nodesOnly) {

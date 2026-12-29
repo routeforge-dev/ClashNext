@@ -80,6 +80,17 @@ internal class NodeExit(val node: JSONObject, sample: Long?) {
     }
 }
 
+// Startup health, a handshake or an exit observation alone does not test the route.
+internal fun JSONObject.routeAvailability(): String {
+    if (countValue("probe_rtt_ms") == null && countValue("last_rtt_ms") == null &&
+        (countValue("success_count") ?: 0L) == 0L && (countValue("failure_count") ?: 0L) == 0L) return "未采样"
+    return when (opt("healthy")) {
+        true -> "可用"
+        false -> if (opt("last_error") == "timed_out") "不可用（超时）" else "不可用"
+        else -> "未采样"
+    }
+}
+
 internal fun JSONObject.successRate(): String = countValue("success_ewma_ppm")?.takeIf { it <= 1_000_000L }
     ?.let { percent(it, 1_000_000L) } ?: "未采样"
 
