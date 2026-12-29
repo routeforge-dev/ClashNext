@@ -39,7 +39,7 @@ On Apple, **本机覆写 → 预览并校验** separates the next launch paramet
 
 ### Color and data
 
-On light / dark backgrounds (`#F6F5F0` / `#15161C`), use `#1E2027` / `#ECEDEF` for primary text. Yellow (`#E5DF19` / `#D6D119`) marks a selection, primary action or notice. Use dark lettering on it, a dark edge and a restrained hatch or contour, not a glow. Red is reserved for deletion. High-contrast and system-tinted surfaces use system colors.
+On light / dark backgrounds (`#F6F5F0` / `#15161C`), use `#1E2027` / `#ECEDEF` for primary text and opaque `#5E5A60` / `#A9ADB8` for secondary text. Keep supporting readings and instructions at a contrast ratio of at least 4.5:1 against the actual surface. Yellow (`#E5DF19` / `#D6D119`) marks a selection, primary action or notice. Use dark lettering on it, a dark edge and a restrained hatch or contour, not a glow. Red is reserved for deletion. High-contrast and system-tinted surfaces use system colors.
 
 | Role | Text and icon · light / dark | Data series · light / dark |
 | --- | --- | --- |
