@@ -217,7 +217,8 @@ internal fun Modifier.hatch(ink: Color) = drawBehind {
 }
 
 @Composable internal fun Segments(labels: List<String>, index: Int, enabled: Boolean = true,
-                                  modifier: Modifier = Modifier, labelPrefix: String = "", onSelect: (Int) -> Unit) {
+                                  modifier: Modifier = Modifier, labelPrefix: String = "",
+                                  fitLongLabels: Boolean = false, onSelect: (Int) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(modifier.fillMaxWidth().height(IntrinsicSize.Min).border(1.dp, colors.onSurface).selectableGroup()) {
         labels.forEachIndexed { i, label ->
@@ -226,7 +227,8 @@ internal fun Modifier.hatch(ink: Color) = drawBehind {
             val source = remember { MutableInteractionSource() }
             val focus by source.collectIsFocusedAsState()
             val pressed by source.collectIsPressedAsState()
-            Box(Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp)
+            val weight = if (fitLongLabels) label.length.coerceAtLeast(3).toFloat() else 1f
+            Box(Modifier.weight(weight).fillMaxHeight().heightIn(min = 48.dp)
                 .background(if (active) colors.onSurface else if (pressed) colors.surfaceVariant else Color.Transparent)
                 .selectable(active, source, indication = null, enabled = enabled, role = Role.RadioButton) { onSelect(i) }
                 .then(if (labelPrefix.isEmpty()) Modifier else Modifier.clearAndSetSemantics { contentDescription = labelPrefix + label })

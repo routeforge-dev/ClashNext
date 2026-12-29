@@ -83,7 +83,7 @@ internal enum class NodeFilter(val label: String) {
     }
 }
 
-internal fun exitSummary(nodes: JSONObject, sample: Long?): String {
+internal fun exitSummary(nodes: JSONObject, sample: Long?): List<String> {
     val tallies = IntArray(ExitState.entries.size)
     var pending = 0
     var comparable = 0
@@ -98,7 +98,11 @@ internal fun exitSummary(nodes: JSONObject, sample: Long?): String {
         }
     }
     val comparison = if (comparable == 0) "暂无可比较地区" else "出口不符 $mismatches / 可比 $comparable"
-    return ExitState.entries.joinToString(" │ ") { "${it.label} ${tallies[it.ordinal]}" } + " │ 地区未确认 $pending │ $comparison"
+    return buildList(ExitState.entries.size + 2) {
+        ExitState.entries.forEach { add("${it.label} ${tallies[it.ordinal]}") }
+        add("地区未确认 $pending")
+        add(comparison)
+    }
 }
 
 @Composable private fun LayoutSwitch(grid: Boolean, setGrid: (Boolean) -> Unit) {
@@ -194,6 +198,7 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun MemberInventory(modifier: Modifier, inspector: ProfileInspector, vpn: VpnState,
                                          command: (Command) -> Unit, grid: Boolean, setGrid: (Boolean) -> Unit,
                                          nodesOnly: Boolean, modeExpanded: androidx.compose.runtime.MutableState<Boolean>,
@@ -264,8 +269,13 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
                                         Text("×", Modifier.clearAndSetSemantics {}, color = TitleInk.Nodes.color, fontSize = 22.sp)
                                     }
                                 }))
-                            Reading(remember(nodes, sample) { exitSummary(nodes, sample) })
-                            Segments(NodeFilter.entries.map { it.label }, filter.ordinal) { filter = NodeFilter.entries[it] }
+                            val summary = remember(nodes, sample) { exitSummary(nodes, sample) }
+                            FlowRow(Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                summary.forEach { Reading(it) }
+                            }
+                            Segments(remember { NodeFilter.entries.map { it.label } }, filter.ordinal,
+                                fitLongLabels = LocalDensity.current.fontScale > 1f) { filter = NodeFilter.entries[it] }
                             Action("按探测延迟排序", selected = sort) { sort = !sort }
                         }
                         if (matches.isEmpty()) item { EmptyState("没有匹配的节点，请调整筛选或搜索词。") }
