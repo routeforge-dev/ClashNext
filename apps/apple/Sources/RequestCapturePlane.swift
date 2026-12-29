@@ -9,7 +9,7 @@ struct RequestCapturePlane: View {
         InstrumentPlane {
             InstrumentHeading(eyebrow: "RECENT REQUESTS", section: .connections, title: "最近请求")
             if store.changingCapture {
-                Text("正在核对本次连接的观测状态…").foregroundStyle(.secondary)
+                Text("正在核对本次连接的观测状态…").foregroundStyle(InstrumentSecondaryInk())
             } else if let ticket = store.snapshot?.captureTicket, let enabled = store.snapshot?.captureEnabled {
                 InstrumentActionRow {
                     InstrumentBadge(label: enabled ? "本次观测中" : "观测已关闭", tone: enabled ? .healthy : .neutral)
@@ -29,12 +29,12 @@ struct RequestCapturePlane: View {
                     RecentRequests(rows: store.snapshot?.requests ?? []).id(ticket)
                 } else {
                     Text("默认关闭。确认后仅在本机内存保留最近 64 条匿名摘要，停止或重载配置时清空。")
-                        .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                        .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                 }
             } else {
                 Text(store.isSystemTunnelConnected || store.isLocalRuntimeRunning
                      ? "暂时无法读取观测状态，请检查连接。" : "观测默认关闭。连接本地代理或系统隧道后可开启。")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(InstrumentSecondaryInk())
             }
             if let feedback = store.captureFeedback {
                 Text(feedback).font(InstrumentType.text(.subheadline))
@@ -76,13 +76,13 @@ struct RecentRequests: View {
             showAll = false
         }
         Text("HTTP 错误指状态码 ≥ 400。未观测仅表示未取得状态码，不代表失败；已知的传输错误见详情。")
-            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+            .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
         let matches = filter.recent(rows)
         if matches.isEmpty {
             InstrumentEmpty(message: rows.isEmpty ? "等待本次连接的新请求。" : "没有符合筛选条件的请求。")
         } else {
             Text("匹配 \(matches.count) / \(rows.count) 条，最新在前")
-                .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(InstrumentSecondaryInk())
             ForEach(matches.prefix(showAll ? matches.count : 8)) { row in
                 InstrumentRule()
                 DisclosureGroup(isExpanded: Binding(
@@ -92,7 +92,7 @@ struct RecentRequests: View {
                 } label: {
                     InstrumentActionRow {
                         Text(Date(timeIntervalSince1970: Double(row.unix_ms) / 1000), style: .time)
-                            .instrumentReading(.caption).foregroundStyle(.secondary)
+                            .instrumentReading(.caption).foregroundStyle(InstrumentSecondaryInk())
                         Text(row.scheme.rawValue.uppercased() + (row.method.map { " " + $0 } ?? ""))
                             .instrumentReading(.subheadline, weight: 700)
                         InstrumentBadge(label: row.statusLabel, tone: row.outcome == .error ? .blocked : .neutral,
@@ -130,7 +130,7 @@ struct RecentRequests: View {
             LabeledContent("命中规则") {
                 if let rule = row.rule { Text(verbatim: rule).font(.subheadline.monospaced()) } else { Text("未观测") }
             }
-            Text("策略链（出口在前）").foregroundStyle(.secondary)
+            Text("策略链（出口在前）").foregroundStyle(InstrumentSecondaryInk())
             Text(row.chains.isEmpty ? "未观测" : row.chains.joined(separator: " → "))
                 .fixedSize(horizontal: false, vertical: true)
         }

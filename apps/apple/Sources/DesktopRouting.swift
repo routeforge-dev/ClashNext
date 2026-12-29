@@ -407,7 +407,7 @@ struct RoutingRow<Actions: View>: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: name).fontWeight(current ? .heavy : .semibold)
             if current { InstrumentBadge(label: "当前", tone: .healthy) }
-            if let subtitle { Text(verbatim: subtitle).font(InstrumentType.text(.caption)).foregroundStyle(.secondary) }
+            if let subtitle { Text(verbatim: subtitle).font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk()) }
             else if let node { RoutingProtocol(node: node) }
             if let node {
                 Text("可用性：\(node.routingHealthLabel)").font(InstrumentType.text(.caption))
@@ -440,7 +440,7 @@ struct DesktopPolicies: View {
                 let groups = snapshot.orderedGroups
                 let group = selectedGroup.flatMap { snapshot.groups[$0] } ?? snapshot.homePolicy ?? groups[0]
                 Text("\(snapshot.groups.count) 个运行中策略组；在手选的组里点“选用”临时切换节点。")
-                    .font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
+                    .font(InstrumentType.text(.subheadline)).foregroundStyle(InstrumentSecondaryInk())
                 RoutingPair(viewport: viewport, firstWidth: 225, titles: ("策略组", "策略成员")) {
                     groupNavigation(snapshot, groups: groups, group: group, wide: viewport.wide)
                 } second: {
@@ -571,7 +571,7 @@ struct DesktopSpeed: View {
                             Text("\(nodes.count) / \(targets.count) 个节点").font(InstrumentType.text(.caption).monospacedDigit())
                         }
                         Text("先握手，再经节点访问配置的地址。结果按节点展示，嵌套组的重复节点只列一次。")
-                            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                            .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                         RoutingSearch(title: "搜索节点名、地区或协议", text: $query)
                         Toggle("按探测延迟排序", isOn: $sortByRTT).toggleStyle(InstrumentToggleStyle())
                         if !compact { RoutingColumns(actionWidth: 84) }

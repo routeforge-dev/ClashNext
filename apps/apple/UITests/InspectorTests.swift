@@ -513,10 +513,18 @@ final class InspectorTests: XCTestCase {
     func testLargeTextLayoutChoiceMatchesTheVisibleNodeReading() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
+        try exerciseLargeNodeLayout(dark: false)
+        try exerciseLargeNodeLayout(dark: true)
+    }
+
+    @MainActor
+    private func exerciseLargeNodeLayout(dark: Bool) throws {
         let app = XCUIApplication()
         app.launchArguments = ["--load-sample", "--start-local-runtime", "-client.takeover", "localPort",
+                               "-client.appearance", dark ? "深色" : "浅色",
                                "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityLarge.rawValue]
         app.launch()
+        defer { app.terminate() }
         XCTAssertTrue(app.staticTexts["local-runtime-active-badge"].firstMatch.waitForExistence(timeout: 15))
         try selectTab("策略", in: app)
         let list = app.buttons["列表"].firstMatch
@@ -556,7 +564,8 @@ final class InspectorTests: XCTestCase {
             XCTAssertEqual(node.frame.width, readingWidth, accuracy: 4)
             XCTAssertGreaterThanOrEqual(node.frame.minX, app.frame.minX)
             XCTAssertLessThanOrEqual(node.frame.maxX, app.frame.maxX)
-            capture(tiles ? "Nodes-large-grid" : "Nodes-large-list", app: app)
+            let name = tiles ? "Nodes-large-grid" : "Nodes-large-list"
+            capture(dark ? name + "-dark" : name, app: app)
         }
         let clear = app.buttons["清除搜索"].firstMatch
         if !clear.isHittable { app.swipeDown() }

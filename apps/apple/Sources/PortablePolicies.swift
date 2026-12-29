@@ -93,7 +93,7 @@ struct PortablePolicies: View {
                     }
                 }
                 Text("握手 RTT 是与节点建立连接的往返时间；端到端 RTT 来自探测。EWMA 是真实连接的加权成功率。格子顶边按名称标注地区，不代表实测出口。")
-                    .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                    .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
             } else {
                 InstrumentEmpty(message: "启动本地混合代理或系统隧道后，这里会显示运行中的策略组及其成员。")
             }
@@ -150,7 +150,7 @@ struct PortablePolicies: View {
                 .accessibilityIdentifier("node-result-count")
         }
         Text(grid ? "格子顶边为名称标注地区，不代表实测出口。点按查看详情。" : "点按查看实测出口和逐跳路径，不会切换节点。")
-            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+            .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
             .accessibilityIdentifier("node-layout-guidance")
         if nodes.isEmpty { InstrumentEmpty(message: "没有匹配的节点。请调整筛选条件。") }
         else {
@@ -192,7 +192,7 @@ private struct PortableGroup: View {
                     VStack(alignment: .trailing, spacing: 3) {
                         Text(group.now).font(InstrumentType.text(.subheadline).bold())
                         Text(current?.routingRTT ?? (group.now == "DIRECT" ? "直连" : "未采样"))
-                            .instrumentReading(.caption).foregroundStyle(.secondary)
+                            .instrumentReading(.caption).foregroundStyle(InstrumentSecondaryInk())
                     }
                     Image(systemName: visible ? "minus" : "plus").font(.footnote.bold())
                 }.frame(minWidth: 44, minHeight: 44)
@@ -245,7 +245,7 @@ struct PortableNodeMetrics: View {
             Text("端到端 RTT \(node.routingRTT)")
             Text("成功率 EWMA \(node.portableSuccess)")
             Text("掉线 \(node.disconnect_count.map { "\($0) 次" } ?? "未采样")")
-        }.instrumentReading(.caption).foregroundStyle(.secondary)
+        }.instrumentReading(.caption).foregroundStyle(InstrumentSecondaryInk())
         if snapshot.capabilities?.path_probe == true, let path = node.path {
             Text("路径  \(path.summary)").font(InstrumentType.text(.caption))
             if let ttl = path.silent_tail_from { Text("第 \(ttl) 跳起无响应，不代表节点故障。").font(InstrumentType.text(.caption)) }
@@ -410,7 +410,7 @@ private struct PortableRules: View {
         InstrumentActionRow {
             if comparable, let hits = store.snapshot?.rule_hits {
                 Text("当前规则集命中 \(hits[String(index), default: 0]) 次").instrumentReading(.caption)
-            } else { Text("命中 未采样").font(InstrumentType.text(.caption)).foregroundStyle(.secondary) }
+            } else { Text("命中 未采样").font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk()) }
             if comparable {
                 Button("查看请求") { requests(index) }
                     .buttonStyle(PortablePillStyle(small: true)).accessibilityIdentifier("rule-requests-\(index)")
