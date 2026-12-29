@@ -211,7 +211,7 @@ Both `cn_client::inspect(format, bytes, query)` and C ABI `cn_profile_inspect_js
 
 ## 3. Standalone Compiled `CNRB` Query
 
-When querying a precompiled `CNRB` v1 binary rule blob without raw source profile bytes (`cn rules explain --cnrb <file>` or `cn_cnrb_query_json`), the response is the bare decision object (`{"status":"matched","rule_index":...,"kind":...,"target":...}`, `{"status":"needs_address","rule_index":...}`, or `{"status":"no_match"}`) after verifying the `CNRB` header and SHA-256 payload digest.
+When querying a [precompiled `CNRB` file](ARCHITECTURE.md#3-binary-format-cnrb-clashnext-rule-blob) without raw source profile bytes (`cn rules explain --cnrb <file>` or `cn_cnrb_query_json`), the response is the bare decision object (`{"status":"matched","rule_index":...,"kind":...,"target":...}`, `{"status":"needs_address","rule_index":...}`, or `{"status":"no_match"}`) after verifying the `CNRB` header and SHA-256 payload digest.
 
 ## 3.1 Teaching Sample Profile
 

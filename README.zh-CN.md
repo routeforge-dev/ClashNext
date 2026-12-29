@@ -5,7 +5,7 @@
 [![main 的 Rust 持续集成](https://github.com/routeforge-dev/ClashNext/actions/workflows/cn-ir.yml/badge.svg?branch=main)](https://github.com/routeforge-dev/ClashNext/actions/workflows/cn-ir.yml)
 [![main 的 Apple 持续集成](https://github.com/routeforge-dev/ClashNext/actions/workflows/apple.yml/badge.svg?branch=main)](https://github.com/routeforge-dev/ClashNext/actions/workflows/apple.yml)
 
-ClashNext 的 macOS、Windows、Linux、iOS、Android 和 HarmonyOS NEXT 原生客户端共用 Rust 路由核心。目前可以检查与互转静态 Clash/Surge/Sing-box 配置、编译并内存映射 `CNRB` v1 二进制规则索引、解释规则命中原因、运行分流 DNS 解析器（支持 `tls://` DoT 加密上游）、通过 `CNS1` 零知识加密容器同步配置，以及在回环 Mixed（`SOCKS5` + `SOCKS5 UDP ASSOCIATE` + `HTTP CONNECT` + 明文 HTTP）同端口监听器上通过 `SOCKS5`（TCP/UDP）、`HTTP(S) CONNECT`、`Trojan`（TLS/WSS TCP 与 UDP）、`Shadowsocks AEAD`（TCP/UDP，`aes-128-gcm` / `aes-256-gcm` / `chacha20-ietf-poly1305`）、`VLESS`（TCP/TLS/WS/HTTPUpgrade）出站、`dialer-proxy`（`detour`）多跳代理链及 `Select` / `Fallback` / `UrlTest` 策略组转发会话，具备 Fake-IP 域名还原、逐跳实时遥测、不断流原子热重载与回环 Clash 兼容 HTTP REST 控制面。Apple 宿主可运行回环 Mixed 监听器，并通过内嵌的分组隧道扩展将 IPv4 和 IPv6 流量交给 `UserspaceTunEngine`。**尚未在已签名的 Mac 或 iPhone 上验证系统 VPN 转发。** 能导入某种未实现协议或传输层的节点，不等于已经能用该节点转发流量。
+ClashNext 的 macOS、Windows、Linux、iOS、Android 和 HarmonyOS NEXT 原生客户端共用 Rust 路由核心。目前可以检查与互转静态 Clash/Surge/Sing-box 配置、编译并内存映射 `CNRB` 二进制规则索引、解释规则命中原因、运行分流 DNS 解析器（支持 `tls://` DoT 加密上游）、通过 `CNS1` 零知识加密容器同步配置，以及在回环 Mixed（`SOCKS5` + `SOCKS5 UDP ASSOCIATE` + `HTTP CONNECT` + 明文 HTTP）同端口监听器上通过 `SOCKS5`（TCP/UDP）、`HTTP(S) CONNECT`、`Trojan`（TLS/WSS TCP 与 UDP）、`Shadowsocks AEAD`（TCP/UDP，`aes-128-gcm` / `aes-256-gcm` / `chacha20-ietf-poly1305`）、`VLESS`（TCP/TLS/WS/HTTPUpgrade）出站、`dialer-proxy`（`detour`）多跳代理链及 `Select` / `Fallback` / `UrlTest` 策略组转发会话，具备 Fake-IP 域名还原、逐跳实时遥测、不断流原子热重载与回环 Clash 兼容 HTTP REST 控制面。Apple 宿主可运行回环 Mixed 监听器，并通过内嵌的分组隧道扩展将 IPv4 和 IPv6 流量交给 `UserspaceTunEngine`。**尚未在已签名的 Mac 或 iPhone 上验证系统 VPN 转发。** 能导入某种未实现协议或传输层的节点，不等于已经能用该节点转发流量。
 
 ## Endfield v6 · 原生客户端
 
@@ -104,17 +104,17 @@ Android 三张图来自不同操作时刻。桌面小组件显示切换前的「
 
 </details>
 
-[排版与模式说明](docs/INFORMATION-ARCHITECTURE.md#endfield-v6-text-and-readings) · 截图来源：[iPhone 与 iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52243980104/job/161567114724) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564631/job/161523565295) · [Windows](https://github.com/routeforge-dev/ClashNext/actions/runs/52258746788/job/161607152971) · [Linux](https://github.com/routeforge-dev/ClashNext/actions/runs/52250786492/job/161581338517) · [macOS](https://github.com/routeforge-dev/ClashNext/actions/runs/52250785372/job/161581337045) · [VTE 终端](https://github.com/routeforge-dev/ClashNext/actions/runs/52221901038)。HarmonyOS NEXT 已有[未签名调试包](https://github.com/routeforge-dev/ClashNext/actions/runs/52249858727/job/161578365733)，暂无经核验的真机截图。
+[排版与模式说明](docs/INFORMATION-ARCHITECTURE.md#endfield-v6-text-and-readings) · 截图来源：[iPhone 与 iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52243980104/job/161567114724) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564631/job/161523565295) · [Windows](https://github.com/routeforge-dev/ClashNext/actions/runs/52258746788/job/161607152971) · [Linux](https://github.com/routeforge-dev/ClashNext/actions/runs/52250786492/job/161581338517) · [macOS](https://github.com/routeforge-dev/ClashNext/actions/runs/52250785372/job/161581337045) · [VTE 终端](https://github.com/routeforge-dev/ClashNext/actions/runs/52221901038)。节点搜索截图：[iPhone 与 iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52605056442/job/162780525198) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52605056496/job/162780525032)。HarmonyOS NEXT 已有[未签名调试包](https://github.com/routeforge-dev/ClashNext/actions/runs/52249858727/job/161578365733)，暂无经核验的真机截图。
 
 ## 配置诊断与签名规则更新
 
-运行 `cn doctor --profile profile.yaml --cnrb rules.cnrb` 解析配置并校验规则文件。若代理启动时指定了 `--control 127.0.0.1:9091`，给 `doctor` 传入相同地址即可读取 Fake-IP 池使用量与当前激活的执行引擎。`--dns-name` 向分流选定的解析器查询，`--probe-url` 通过 `--node` 指定的出站测量完整 HTTP(S) 请求耗时。直连版默认使用 `--engine rust-native`，并支持在 `cn proxy serve` 与 `cn doctor` 中通过 `--engine <mihomo|sing-box|xray> --engine-bin /path/to/engine` 显式指定可信外部引擎程序。
+运行 `cn doctor --profile profile.yaml --cnrb rules.cnrb` 解析配置并校验规则文件。若代理启动时指定了 `--control 127.0.0.1:9091`，给 `doctor` 传入相同地址即可读取 Fake-IP 池使用量与当前激活的执行引擎。`--dns-name` 向分流选定的解析器查询，`--probe-url` 通过 `--node` 指定的出站测量完整 HTTP(S) 请求耗时。直装版默认使用 `--engine rust-native`，并支持在 `cn proxy serve` 与 `cn doctor` 中通过 `--engine <mihomo|sing-box|xray> --engine-bin /path/to/engine` 显式指定可信外部引擎程序。
 
 使用 `cn rules update --manifest manifest.json --public-key "$PUBLIC_KEY_HEX" --state-dir rules-state` 安装签名规则。通过独立渠道获取发布者的 32 字节 Ed25519 公钥。远程 HTTPS 清单使用 `--manifest-url`。请使用仅允许可信进程写入的应用私有目录 `rules-state`。更新器验证签名，随后对已安装的规则槽进行十秒的磁盘健康检查，再提交更新。
 
 首次安装成功后，运行 `cn proxy serve --profile profile.yaml --rule-state-dir rules-state`。后续 `rules update` 命令继续使用同一目录。代理每秒轮询一次，校验已提交规则的 CNRB 摘要，并逐条检查目标是否存在于配置编译出的出站表中。通过检查后，新连接使用新规则，已建立的 TCP 连接继续沿原路径传输。更新失败时，代理保留内存中最后一份可用规则，并将加载错误写入标准错误。若激活中断，事务日志指向上一次已提交的规则槽，下次运行更新器时会修复活动槽标记。启动代理时必须有可读且与配置兼容的已提交规则，且能获取更新锁。
 
-热更新模式支持通过控制器查看状态和选择策略组。为保留签名规则来源，运行时拒绝配置重载请求。`--rule-state-dir` 与 `--cnrb` 以及直连版的桥接或 `--tail-control` 辅助程序互斥。`--cnrb` 适用于独立的只读规则文件；更新器会循环使用两个规则槽。
+热更新模式支持通过控制器查看状态和选择策略组。为保留签名规则来源，运行时拒绝配置重载请求。`--rule-state-dir` 与 `--cnrb` 以及直装版的桥接或 `--tail-control` 辅助程序互斥。`--cnrb` 适用于独立的只读规则文件；更新器会循环使用两个规则槽。
 
 使用独立 `--cnrb` 时，JSON `reload` 和 HTTP `PUT /configs` 沿用启动时的规则映射，并检查新配置是否包含规则所需的出站目标。缺少目标时保留原策略。更换规则文件需重启，不要原地覆盖正在映射的文件。
 
@@ -163,11 +163,13 @@ cn sync webdav push --profile work.yaml --username alice --target https://dav.ex
 cn sync webdav pull --profile laptop.yaml --username alice --target https://dav.example.org/backups/work.cns
 ```
 
-`proxy serve` 仅监听回环地址，同端口自动识别 `SOCKS5`（TCP/UDP）、`HTTP CONNECT` 与明文 HTTP 代理请求，并使用配置规则或 `--cnrb` 内存映射规则路由流量。当前支持 `socks5`（TCP/UDP）、`http`（明文或 TLS）、`trojan`（TLS 或 `ws` 下的 TCP/UDP）、`ss`（TCP/UDP `aes-128-gcm` / `aes-256-gcm` / `chacha20-ietf-poly1305`）、`vless`（TCP、TLS、`ws` 或 `httpupgrade`）节点、`dialer-proxy`（`detour`）无环多跳代理链、`select` / `fallback` / `url-test` 策略组、回环 `DIRECT` 与 `REJECT`。`--http-controller` 在回环地址提供常量时间 Bearer `secret` 鉴权的 Clash 兼容 REST 接口（`/version`、`/proxies`、`/rules`、`/traffic`、`/configs`、`/memory-warning`）。`sync webdav` 和 `sync s3` 在本地加密选定文件，写入时必须核对远端版本。上传中断后先用 `status` 确认状态，再决定是否重试。
+`proxy serve` 仅监听回环地址，同端口自动识别 `SOCKS5`（TCP/UDP）、`HTTP CONNECT` 与明文 HTTP 代理请求，并使用配置规则或 `--cnrb` 内存映射规则路由流量。当前支持 `socks5`（TCP/UDP）、`http`（明文或 TLS）、`trojan`（TLS 或 `ws` 下的 TCP/UDP）、`ss`（TCP/UDP `aes-128-gcm` / `aes-256-gcm` / `chacha20-ietf-poly1305`）、`vless`（TCP、TLS、`ws` 或 `httpupgrade`）节点、`dialer-proxy`（`detour`）无环多跳代理链、`select` / `fallback` / `url-test` 策略组、`DIRECT` 与 `REJECT`。监听地址在回环上，不代表 `DIRECT` 只能访问回环。隔离测试可用 `--sandbox-loopback` 将 `DIRECT` 限于回环，并禁止引导解析回退到系统 DNS。显式配置的代理上游不受这一回环限制。`--http-controller` 在回环地址提供常量时间 Bearer `secret` 鉴权的 Clash 兼容 REST 接口（`/version`、`/proxies`、`/rules`、`/traffic`、`/configs`、`/memory-warning`）。
+
+`sync webdav` 和 `sync s3` 在本地加密选定文件，写入时必须核对远端版本。上传中断后先用 `status` 确认状态，再决定是否重试。
 
 ## 代码仓库与验证
 
-[Rust 工作区](Cargo.toml)包括 `cn-ir`（Clash/Surge/Sing-box 导入、双向互转及覆写）、`cn-rules`（有序规则匹配与 `CNRB` v1 `memmap2` 索引）、`cn-dns`（支持内存压力回收的 Fake-IP 与 UDP/TCP/DoT/DoH 分流解析）、`cn-mesh`（WireGuard、AmneziaWG 1.5、WARP 与 Tailscale）、`cn-dataplane`（回环 Mixed TCP/UDP 监听、`UserspaceTunEngine` 用户态 L3 TCP/UDP 栈、`dialer-proxy` 多跳链、策略组、遥测、热重载、HTTP REST 控制器、全代际原生出站与 `direct_edition` 进程外兼容桥）、`cn-updater`（Ed25519 验签双槽规则热更新与自动回滚）、`cn-client`（跨端共享[客户端契约 v1](docs/CLIENT-CONTRACT.md)）、`cn-ffi`（跨平台 JSON/运行时/TUN C ABI）、`cn-sync`（`CNS1` 零知识加密、原子 CAS 存储与 HTTPS 同步）和 [`bins/cn`](bins/cn)。原生工程：[Apple](apps/apple)、[Windows](apps/windows)、[Linux](apps/linux)、[Android](apps/android)、[HarmonyOS NEXT](apps/harmonyos)。
+[Rust 工作区](Cargo.toml)包括 `cn-ir`（Clash/Surge/Sing-box 导入、双向互转及覆写）、`cn-rules`（有序规则匹配与内存映射的 `CNRB` 索引）、`cn-dns`（支持内存压力回收的 Fake-IP 与 UDP/TCP/DoT/DoH 分流解析）、`cn-mesh`（WireGuard、AmneziaWG 1.5、WARP 与 Tailscale）、`cn-dataplane`（回环 Mixed TCP/UDP 监听、`UserspaceTunEngine` 用户态 L3 TCP/UDP 栈、`dialer-proxy` 多跳链、策略组、遥测、热重载、HTTP REST 控制器、全代际原生出站与 `direct_edition` 进程外兼容桥）、`cn-updater`（Ed25519 验签双槽规则热更新与自动回滚）、`cn-client`（跨端共享[客户端契约](docs/CLIENT-CONTRACT.md)：离线检查 v1、运行时 v3）、`cn-ffi`（跨平台 JSON/运行时/TUN C ABI）、`cn-sync`（`CNS1` 零知识加密、原子 CAS 存储与 HTTPS 同步）和 [`bins/cn`](bins/cn)。原生工程：[Apple](apps/apple)、[Windows](apps/windows)、[Linux](apps/linux)、[Android](apps/android)、[HarmonyOS NEXT](apps/harmonyos)。
 
 | 工作流 | 验证内容 | 运行记录 |
 |---|---|---|
@@ -182,4 +184,6 @@ cn sync webdav pull --profile laptop.yaml --username alice --target https://dav.
 
 编译、测试和打包均在 GitHub Actions 上执行。截图不代表已发布可安装的正式版本。[路线图](docs/ROADMAP.md)区分已验证功能、协议和界面规划，以及最终发布条件。
 
-采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 双许可。
+[Apple 发行工作流](.github/workflows/apple-distribution.yml)与日常验证分开。手动运行默认同时启用 macOS 签名、公证和 iOS 归档、验证，不会默认上传 TestFlight。macOS 默认并行使用两种策略，其中一种可能注册运行器设备。推送 `v*` 标签还会触发 TestFlight 上传。请先核对[云签名要求与设备名额](apps/apple/DEVELOPER-ID.md)，不要把发行工作流当作普通构建检查。
+
+ClashNext 代码采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 双许可。第三方依赖和随包字体遵循各自的许可。
