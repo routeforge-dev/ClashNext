@@ -59,10 +59,6 @@ impl NodeFilter {
     }
 }
 
-fn timed_out(node: &RuntimeNodeSnapshotV2) -> bool {
-    node.last_error.as_deref() == Some("timed_out")
-}
-
 fn matches_search(node: &RuntimeNodeSnapshotV2, query: &str, now: u64) -> bool {
     if query.is_empty() || node.name.to_lowercase().contains(query) || node.protocol.contains(query) { return true; }
     let label = series::protocol_label(&node.protocol);
@@ -71,29 +67,25 @@ fn matches_search(node: &RuntimeNodeSnapshotV2, query: &str, now: u64) -> bool {
         || Exit::of(node, now).country().is_some_and(|code| code.eq_ignore_ascii_case(query) || region(&code).contains(query))
 }
 
-fn latency_order(node: &RuntimeNodeSnapshotV2) -> (bool, u64) {
-    let reading = node.probe_rtt_ms.filter(|_| !timed_out(node));
-    (reading.is_none(), reading.unwrap_or_default())
-}
-
-fn cell<'a>(node: &'a RuntimeNodeSnapshotV2, selected: bool, view: NodeView, now: u64) -> Element<'a, Message> {
+fn cell<'a>(node: &'a RuntimeNodeSnapshotV2, selected: bool, view: NodeView, now: u64,
+            narrow: bool, height: u16) -> Element<'a, Message> {
     let state = Exit::of(node, now);
     let current = state.country();
     let nominal = claim(node);
     let code = if view == NodeView::Map { current.as_deref() } else { nominal };
     let conflict = nominal.zip(current.as_deref()).is_some_and(|(a, b)| a != b);
     let slot = code.map_or(series::SLATE, region_slot);
-    let key = container(Space::new(Length::Fill, 5)).style(move |theme| container::Style {
+    let key = container(Space::new(Length::Fill, 6)).style(move |theme| container::Style {
         background: Some(ui::palette(theme).data[slot].into()), ..Default::default()
     });
     let output = match view {
-        NodeView::List => format!("握手 {} │ 端到端 {} │ {}\n{}", ms(node.handshake_rtt_ms),
-            ms(node.probe_rtt_ms), reliability(node), exit_label(node, now)),
-        NodeView::Grid if NodeFilter::Timeout.matches(node, now) => "超时".into(),
-        NodeView::Grid => ms(node.probe_rtt_ms),
+        NodeView::List => format!("握手 RTT {} │ 端到端 RTT {} │ {}\n{}", ms(node.handshake_rtt_ms),
+            probe_reading(node), reliability(node), exit_label(node, now)),
+        NodeView::Grid => probe_reading(node),
         NodeView::Map => code.map_or_else(|| state.map_label().to_owned(), |cc| format!("实测 {}", region(cc))),
     };
-    let mut label = column![title(node.name.as_str(), 14)].spacing(4);
+    let name_size = if view == NodeView::List { 14 } else if narrow { 12 } else { 13 };
+    let mut label = column![title(node.name.as_str(), name_size)].spacing(4);
     if view == NodeView::List {
         label = label.push(node_tags(node, now));
     } else {
@@ -101,13 +93,22 @@ fn cell<'a>(node: &'a RuntimeNodeSnapshotV2, selected: bool, view: NodeView, now
         else if code.is_none() { label = label.push(hatch()); }
         else { label = label.push(protocol_tag(&node.protocol)); }
         if view == NodeView::Grid {
-            label = label.push(text(format!("标称 {}", nominal.map(region).unwrap_or("未确认"))).size(12));
+            let health = match node.observed_health() {
+                Some(true) => "可用性：可用", Some(false) => "可用性：不可用", None => "可用性：未采样",
+            };
+            label = label.push(caption(format!("标称 {}", nominal.map(region).unwrap_or("未确认"))).size(12))
+                .push(caption(health).size(12));
         }
     }
-    label = label.push(if view == NodeView::Grid { display(output, 13) } else { text(output).size(13) });
+    label = if view == NodeView::List {
+        label.push(text(output).size(13))
+    } else {
+        let size = if view == NodeView::Grid { 18 } else { 13 };
+        label.push(container(display(output, size)).width(Length::Fill).align_x(iced::alignment::Horizontal::Right))
+    };
     let tint = (view == NodeView::Map).then_some(slot);
     column![key, ui::press(label, Tone::Node { selected, tint },
-        Some(Message::NodeSelect(node.name.clone())), Length::Fill, if view == NodeView::List { 90 } else { 112 })]
+        Some(Message::NodeSelect(node.name.clone())), Length::Fill, height - 6)]
         .width(Length::Fill).into()
 }
 
@@ -173,13 +174,25 @@ impl Dashboard {
         } else { "没有符合条件的节点。" })); };
         let selected = self.selected_node.as_ref().and_then(|name| self.sample.nodes.get(name))
             .filter(|node| visible(node)).unwrap_or(first);
-        let width = self.main_width() - if self.wide() { 360.0 } else { 40.0 };
-        let columns = if self.node_view == NodeView::List { 1 } else { (width / 142.0).floor().max(1.0) as usize };
+        let narrow = self.main_width() <= 1000.0;
+        let content = self.main_width() - if self.wide() { 48.0 } else { 32.0 };
+        let reader = (content * 0.26).max(280.0);
+        let width = if self.wide() { content - reader - 20.0 } else { content };
+        let minimum = if narrow { 102.0 } else { 116.0 };
+        let columns = if self.node_view == NodeView::List { 1 } else {
+            ((width + 12.0) / (minimum + 12.0)).floor().max(1.0) as usize
+        };
+        let height = match self.node_view {
+            NodeView::List => 96,
+            NodeView::Map => 112,
+            NodeView::Grid if narrow => 108,
+            NodeView::Grid => ((width + 12.0) / columns as f32 - 12.0).round() as u16,
+        };
         let mut grid = column![].spacing(12);
         let mut line = row![].spacing(12);
         let mut col = 0;
         for node in nodes {
-            line = line.push(cell(node, node.name == selected.name, self.node_view, now));
+            line = line.push(cell(node, node.name == selected.name, self.node_view, now, narrow, height));
             col += 1;
             if col == columns { grid = grid.push(line); line = row![].spacing(12); col = 0; }
         }
@@ -188,7 +201,7 @@ impl Dashboard {
             grid = grid.push(line);
         }
         let groups: Vec<_> = self.sample.groups.values().filter(|g| g.all.contains(&selected.name)).map(|g| g.name.as_str()).collect();
-        let reading = if NodeFilter::Timeout.matches(selected, now) { "超时".into() } else { ms(selected.probe_rtt_ms) };
+        let reading = probe_reading(selected);
         let dial = stack![instruments::rtt_ticks(), container(column![caption("端到端"), display(reading, 21)]
             .align_x(Center)).center_x(148).center_y(148)];
         let mut readout = column![title(selected.name.as_str(), 20), node_tags(selected, now),
@@ -210,7 +223,7 @@ impl Dashboard {
         if self.wide() {
             let height = (self.viewport.height - 350.0).max(200.0);
             page = page.push(row![scrollable(grid).width(Length::Fill).height(height).id(scrollable::Id::new("inventory")),
-                scrollable(panel(readout)).width(300).height(height).id(scrollable::Id::new("node-reader"))].spacing(16));
+                scrollable(panel(readout)).width(reader).height(height).id(scrollable::Id::new("node-reader"))].spacing(20));
         } else { page = page.push(grid).push(panel(readout)); }
         page
     }
@@ -234,6 +247,12 @@ mod tests {
         let mut rows = [node("缺测", None), node("甲", Some(20)), expired, node("零", Some(0)), node("乙", Some(20))];
         rows.sort_by_key(latency_order);
         assert_eq!(rows.each_ref().map(|n| n.name.as_str()), ["零", "甲", "乙", "缺测", "旧读数"]);
+        assert_eq!(probe_reading(&rows[0]), "0 ms");
+        assert_eq!(probe_reading(&rows[3]), "未采样");
+        assert_eq!(probe_reading(&rows[4]), "超时");
+        rows[4].last_error = None;
+        rows[4].exit_failed_unix_ms = Some(123);
+        assert_eq!(probe_reading(&rows[4]), "1 ms");
     }
 
     #[test]

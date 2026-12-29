@@ -2977,7 +2977,7 @@ impl Dashboard {
                 node.name.to_lowercase().contains(&query) || node.protocol.to_lowercase().contains(&query)));
         }
         if self.sort {
-            nodes.sort_by_key(|(_, node)| node.and_then(|n| n.probe_rtt_ms).unwrap_or(u64::MAX));
+            nodes.sort_by_key(|(_, node)| node.map_or((true, 0), hub::latency_order));
         }
         if nodes.is_empty() {
             measurements = measurements.push(empty(if s.nodes.is_empty() {
@@ -3011,7 +3011,7 @@ impl Dashboard {
                         caption(format!(
                             "握手 {} / 端到端 {} / EWMA RTT {}",
                             ms(node.handshake_rtt_ms),
-                            ms(node.probe_rtt_ms),
+                            hub::probe_reading(node),
                             ms(node.ewma_rtt_ms)
                         )),
                         hub::reliability_label(node),

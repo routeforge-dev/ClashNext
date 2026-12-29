@@ -79,6 +79,21 @@ pub(super) fn inventory_top() -> Task<Message> {
     scrollable::snap_to(scrollable::Id::new("inventory"), scrollable::RelativeOffset::START)
 }
 
+// A timed-out probe can leave a previous successful RTT in the snapshot.
+// Handshake and passive EWMA have separate lifetimes.
+fn timed_out(node: &RuntimeNodeSnapshotV2) -> bool {
+    node.last_error.as_deref() == Some("timed_out")
+}
+
+pub(super) fn latency_order(node: &RuntimeNodeSnapshotV2) -> (bool, u64) {
+    let reading = node.probe_rtt_ms.filter(|_| !timed_out(node));
+    (reading.is_none(), reading.unwrap_or_default())
+}
+
+pub(super) fn probe_reading(node: &RuntimeNodeSnapshotV2) -> String {
+    if timed_out(node) { "超时".into() } else { ms(node.probe_rtt_ms) }
+}
+
 fn display<'a>(value: impl Into<Cow<'a, str>>, size: u16) -> iced::widget::Text<'a> {
     figure(value).size(size)
 }

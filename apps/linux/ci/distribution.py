@@ -168,7 +168,7 @@ def exercise(binary, out, theme):
         origins = [stack.enter_context(listen()) for _ in POLICIES]
         profile = Path(root) / 'loopback.yaml'
         # Rule mode retains only reachable nodes. Keep DIRECT selected on every route.
-        claims = ('日本 01', '新加坡 02', '日本 / 香港')
+        claims = ('日本 01', '新加坡 02', '日本 / 香港 · 双地区中转线路')
         groups = ''.join(f'  - {{name: "{p}", type: select, proxies: [DIRECT, REJECT, "{claims[i % len(claims)]}"]}}\n'
                          for i, p in enumerate(POLICIES))
         rules = ''.join(f'  - "DST-PORT,{sock.getsockname()[1]},{p}"\n' for sock, p in zip(origins, POLICIES))
@@ -226,6 +226,7 @@ def exercise(binary, out, theme):
                              ready=lambda frame: pixels(frame, (x - 10, 89, x + 10, 136), signal) > 400)
                 assert pixels(im, (x - 10, 90, x + 10, 113), '161616', 48) > 18, f'{theme}: missing node icon at {x}'
                 assert pixels(im, (x - 12, 115, x + 12, 133), '161616', 64) > 12, f'{theme}: missing node label at {x}'
+                return im
             node_view('node-grid', 216, lambda p: min(p[4], p[5], p[7]) > 400 and p[2] < 100, 438)
             def select_view(x):
                 subprocess.run(['xdotool', 'mousemove', '--window', window, str(x), '105', 'click', '1',
@@ -250,16 +251,34 @@ def exercise(binary, out, theme):
             else:
                 raise AssertionError(f'{theme}: node grid keyboard focus not visible')
             subprocess.run(['xdotool', 'key', 'Return'], check=True)
-            node_view('node-grid-return', 216, lambda p: 400 < min(p[4], p[5], p[7]) < 1000)
+            grid = node_view('node-grid-return', 216, lambda p: 400 < min(p[4], p[5], p[7]) < 1000)
             print(f'{theme}: node grid, map and list switched with intact icons, labels and keyboard return', flush=True)
-            # Keep the real window at the minimum supported size. A padded,
-            # mixed-case code matches the one unambiguous declared location.
-            subprocess.run(['xdotool', 'windowsize', '--sync', window, '720', '520'], check=True, timeout=5)
-            capture(window, out, theme, 'node-minimum', lambda p: min(p[4], p[5], p[7]) > 400,
-                    ready=lambda im: im.size == (720, 520))
+            # Select the wrapped relay, not the already selected first tile. The
+            # corner marks must move and the heading in the second pane must change.
             def click_at(x, y):
                 subprocess.run(['xdotool', 'mousemove', '--window', window, str(x), str(y), 'click', '1',
                                 'mousemove', '--window', window, '125', '50'], check=True, timeout=4)
+            reader = (870, 283, 1108, 315)
+            old_title = grid.crop(reader).tobytes()
+            click_at(345, 334)
+            def selected_relay(im):
+                return (pixels(im, (280, 270, 296, 286), ink, 20) > 22
+                        and pixels(im, (140, 270, 155, 286), ink, 20) < 10
+                        and pixels(im, reader, ink, 65) > 100 and im.crop(reader).tobytes() != old_title)
+            capture(window, out, theme, 'node-selected', lambda p: min(p[4], p[5], p[7]) > 400, ready=selected_relay)
+            print(f'{theme}: selected the wrapped relay and read a new heading in the right pane', flush=True)
+            # Keep the real window at the minimum supported size. A padded,
+            # mixed-case code matches the one unambiguous declared location.
+            subprocess.run(['xdotool', 'windowsize', '--sync', window, '720', '520'], check=True, timeout=5)
+            # Resizing X11 may crop a still-wide frame before the application reflows.
+            # Check the dock, the second toolbar row and the five-column grid together.
+            command = '33353d' if theme == 'light' else '2c2f3b'
+            violet = PALETTES[theme].split()[5]
+            def minimum_view(im):
+                return (im.size == (720, 520) and pixels(im, (708, 510, 720, 520), command, 3) > 80
+                        and pixels(im, (540, 142, 625, 183), ink, 55) > 25
+                        and pixels(im, (365, 308, 470, 319), violet, 3) > 490)
+            capture(window, out, theme, 'node-minimum', lambda p: min(p[4], p[5], p[7]) > 400, ready=minimum_view)
             click_at(575, 162)
             signal = 'e5df19' if theme == 'light' else 'd6d119'
             def sorted_view(im):
