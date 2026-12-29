@@ -151,7 +151,7 @@ internal fun exitSummary(nodes: JSONObject, sample: Long?): List<String> {
         if (grid && exit?.mismatch == true) SeriesTag(Series.Orange, "出口不符", Modifier.align(Alignment.Start))
         else if (flag != null) Text(flag, Modifier.align(Alignment.Start).background(Signal).border(1.5.dp, CommandInk)
             .padding(horizontal = 6.dp), fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold, color = CommandInk)
-        Spacer(Modifier.weight(1f))
+        if (grid) Spacer(Modifier.weight(1f))
         Column(Modifier.padding(6.dp), horizontalAlignment = if (grid) Alignment.End else Alignment.Start) {
             Text(name, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold,
                 textAlign = if (grid) TextAlign.End else TextAlign.Start)
@@ -184,15 +184,19 @@ internal fun exitSummary(nodes: JSONObject, sample: Long?): List<String> {
 private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, grid: Boolean, cellHeight: Dp,
                                 nameAt: (Int) -> String, current: String? = null,
                                 pick: ((String) -> Unit)? = null, details: ((String) -> Unit)? = null) {
+    // Only sibling tiles need equal heights. FlowRow's intrinsic height can be
+    // shorter than its wrapped readings, so let a list item measure its content.
+    val rowSize = if (columns > 1) Modifier.fillMaxWidth().height(IntrinsicSize.Min) else Modifier.fillMaxWidth()
+    val cellSize = if (columns > 1) Modifier.heightIn(min = cellHeight).fillMaxHeight() else Modifier.heightIn(min = cellHeight)
     items((count + columns - 1) / columns) { row ->
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(rowSize, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             repeat(columns) { column ->
                 val index = row * columns + column
                 if (index >= count) Spacer(Modifier.weight(1f)) else {
                     val name = nameAt(index)
                     val node = snapshot.resolvedNode(name)
                     PolicyCell(name, node, name == current, grid,
-                        Modifier.weight(1f).heightIn(min = cellHeight).fillMaxHeight(),
+                        Modifier.weight(1f).then(cellSize),
                         snapshot.countValue("sampled_unix_ms"),
                         pick?.let { { it(name) } }, details?.let { { it(name) } })
                 }

@@ -1055,6 +1055,16 @@ def exercise_node_search(dark, *, large=False):
     fixture.click('列表')
     fixture.app('匹配 1 / 1')
     fixture.app('HTTP(S) 探测 未采样')
+    # The whole result must be reachable, including the two lines after the
+    # wrapped readings. A clipped FlowRow can otherwise hide the last fields.
+    if large:
+        pane = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and n.get('scrollable') == 'true'
+                            and any(fixture.label(child) == 'edge' for child in n.iter('node')), 'node list')
+        left, top, right, bottom = map(int, re.findall(r'\d+', pane.get('bounds')))
+        x, middle = str((left + right) // 2), (top + bottom) // 2
+        step = (bottom - top) // 3
+        fixture.adb('shell', 'input', 'swipe', x, str(middle), x, str(middle - step), '450')
+    fixture.app('路径 / 未探测')
     capture('node-search-' + theme, dark, output=SYSTEM_CONTROLS)
     if large:
         check_metric_rows('HTTP(S) 探测')
@@ -1065,6 +1075,8 @@ def exercise_node_search(dark, *, large=False):
         check_metric_rows('端到端 RTT')
         fixture.click('关闭')
         fixture.app('匹配 1 / 1')
+        fixture.adb('shell', 'input', 'swipe', x, str(middle), x, str(middle + step), '450')
+        fixture.app('清空节点搜索')
         print('Large node metrics: six complete readings in list and detail, filtered result restored', flush=True)
     with Image.open(SYSTEM_CONTROLS / f'node-search-{theme}.png') as shot:
         title = shot.convert('RGB').crop((x0, y0, x1, y1))
