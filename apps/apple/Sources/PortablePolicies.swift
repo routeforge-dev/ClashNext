@@ -111,12 +111,13 @@ struct PortablePolicies: View {
     }
 
     @ViewBuilder private func nodes(_ snapshot: RuntimeSnapshotV2) -> some View {
-        TextField("搜索节点名、地区或协议", text: $query).instrumentField().autocorrectionDisabled().textInputAutocapitalization(.never)
+        RoutingSearch(title: "搜索节点名、地区或协议", text: $query)
         Toggle("按探测延迟排序", isOn: $sortByRTT).toggleStyle(InstrumentToggleStyle())
         InstrumentActionRow {
             ForEach(NodeFilter.allCases, id: \.self) { option in
                 Button(option.rawValue) { filter = option }
                     .buttonStyle(InstrumentButtonStyle(selected: filter == option, horizontalPadding: 8))
+                    .accessibilityIdentifier("node-filter-" + option.rawValue)
                     .accessibilityAddTraits(filter == option ? .isSelected : [])
             }
         }
@@ -124,7 +125,12 @@ struct PortablePolicies: View {
         let nodes = routingSortedNodes(snapshot, byRTT: sortByRTT) { node in
             node.routingMatches(needle, at: snapshot.sampled_unix_ms) && filter.includes(node, at: snapshot.sampled_unix_ms)
         }
-        Text("格子顶边按名称标注地区。点按查看实测出口和逐跳路径，不会切换节点。")
+        if !needle.isEmpty || filter != .all {
+            Text("匹配 \(nodes.count) / \(snapshot.nodes.count)")
+                .instrumentReading(.subheadline, weight: 700)
+                .accessibilityIdentifier("node-result-count")
+        }
+        Text(grid && !typeSize.isAccessibilitySize ? "格子顶边为名称标注地区，不代表实测出口。点按查看详情。" : "点按查看实测出口和逐跳路径，不会切换节点。")
             .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
         if nodes.isEmpty { InstrumentEmpty(message: "没有匹配的节点。请调整筛选条件。") }
         else {
@@ -135,6 +141,7 @@ struct PortablePolicies: View {
                     Button { selectedNode = RoutingNodeSelection(name: node.name) } label: {
                         PortableMember(name: node.name, node: node, flag: nil, grid: tiles, snapshot: snapshot)
                     }.buttonStyle(PortablePress()).accessibilityHint("查看节点详情")
+                        .accessibilityIdentifier("node-result")
                 }
             }
         }
@@ -167,7 +174,7 @@ private struct PortableGroup: View {
                 HStack(spacing: 12) {
                     VStack(alignment: .trailing, spacing: 3) {
                         Text(group.now).font(InstrumentType.text(.subheadline).bold())
-                        Text(current?.probe_rtt_ms.map { "\($0) ms" } ?? (group.now == "DIRECT" ? "直连" : "未采样"))
+                        Text(current?.routingRTT ?? (group.now == "DIRECT" ? "直连" : "未采样"))
                             .instrumentReading(.caption).foregroundStyle(.secondary)
                     }
                     Image(systemName: visible ? "minus" : "plus").font(.footnote.bold())

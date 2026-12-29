@@ -87,7 +87,8 @@ struct RoutingSearch: View {
             TextField(title, text: $text)
                 .textFieldStyle(.plain).autocorrectionDisabled().focused($focused)
                 #if os(iOS)
-                .textInputAutocapitalization(.never)
+                .textInputAutocapitalization(.never).submitLabel(.search)
+                .onSubmit { focused = false }
                 #endif
             if !text.isEmpty {
                 Button { text = ""; focused = true } label: {

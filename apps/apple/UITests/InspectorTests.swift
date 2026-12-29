@@ -506,6 +506,46 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testNodeRegionQuerySurvivesLayoutAndClearKeepsFilter() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--load-sample", "--start-local-runtime", "-client.takeover", "localPort"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["local-runtime-active-badge"].firstMatch.waitForExistence(timeout: 15))
+        tapMakingVisible(app.buttons["home-节点"].firstMatch, in: app)
+        let query = app.textFields["搜索节点名、地区或协议"].firstMatch
+        XCTAssertTrue(query.waitForExistence(timeout: 10))
+        query.tap()
+        query.typeText(" hK \n")
+        let count = app.staticTexts["node-result-count"].firstMatch
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "匹配 1 / 5", timeout: 8))
+        let matches = app.buttons.matching(identifier: "node-result")
+        XCTAssertEqual(matches.count, 1)
+        XCTAssertTrue(matches.firstMatch.label.contains("香港 SOCKS5"))
+        app.buttons["列表"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["列表"].firstMatch.isSelected)
+        XCTAssertEqual(count.label, "匹配 1 / 5")
+        XCTAssertTrue(matches.firstMatch.label.contains("香港 SOCKS5"))
+        capture("Nodes-region", app: app)
+        let timeout = app.buttons["node-filter-超时"].firstMatch
+        timeout.tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "匹配 0 / 5", timeout: 5))
+        let clear = app.buttons["清除搜索"].firstMatch
+        XCTAssertGreaterThanOrEqual(clear.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(clear.frame.height, 44)
+        clear.tap()
+        XCTAssertTrue(clear.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(timeout.isSelected)
+        XCTAssertEqual(matches.count, 0)
+        XCTAssertEqual(count.label, "匹配 0 / 5")
+        app.buttons["node-filter-全部"].firstMatch.tap()
+        XCTAssertTrue(count.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(matches.firstMatch.waitForExistence(timeout: 5))
+        print("Node search: unique HK result, layout change, timeout filter, clear and reset passed")
+    }
+
+    @MainActor
     func testTrafficChartShowsSampleWindowAndTouchTargets() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
