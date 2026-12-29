@@ -70,7 +70,16 @@ def app(text, scroll=False):
 
 
 def click(text, scroll=False):
-    tap(wait(lambda n: n.get('package') == PACKAGE and label(n) == text, text, scroll))
+    def visible(n):
+        if n.get('package') != PACKAGE or label(n) != text:
+            return False
+        if not scroll:
+            return True
+        # UI Automator returns clipped text bounds at the IME edge before
+        # a button is usable. Keep scrolling until its label is in view.
+        left, top, right, bottom = map(int, re.findall(r'\d+', n.attrib['bounds']))
+        return right > left and bottom - top >= 24
+    tap(wait(visible, text, scroll))
 
 
 def publish(content, candidate):
