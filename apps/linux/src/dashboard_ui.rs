@@ -372,7 +372,10 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
         }
     }
     fn size(&self) -> Size<Length> {
-        Size::new(self.width, Length::Fixed(f32::from(self.height)))
+        // A wrapped node name may need more than the nominal tile height.
+        let height = if matches!(self.tone, Tone::Node { .. }) { Length::Shrink }
+            else { Length::Fixed(f32::from(self.height)) };
+        Size::new(self.width, height)
     }
 
     fn layout(
@@ -381,7 +384,7 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        let height = Length::Fixed(f32::from(self.height));
+        let height = self.size().height;
         let limits = limits.width(self.width).height(height);
         let inset = match self.tone {
             Tone::Bank(_) => 19.0,
@@ -404,7 +407,7 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
             height,
             Size::new(
                 child.size().width + padding.width,
-                child.size().height + padding.height,
+                (child.size().height + padding.height).max(f32::from(self.height)),
             ),
         );
         let top = (size.height - child.size().height) / 2.0;
@@ -530,8 +533,16 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
                 plate(renderer, bounds, fill, 0.0, focus, edge);
             }
             Tone::Node { selected, .. } => {
-                let edge = if focused { 3.0 } else if selected || cursor.is_over(bounds) { 2.0 } else { 0.0 };
+                let edge = if focused { 3.0 } else if cursor.is_over(bounds) { 2.0 } else { 0.0 };
                 plate(renderer, bounds, fill, 0.0, focus, edge);
+                if selected {
+                    for (x, dx) in [(bounds.x, 0.0), (bounds.x + bounds.width - 12.0, 10.0)] {
+                        for (y, dy) in [(bounds.y, 0.0), (bounds.y + bounds.height - 12.0, 10.0)] {
+                            plate(renderer, Rectangle { x, y: y + dy, width: 12.0, height: 2.0 }, focus, 0.0, focus, 0.0);
+                            plate(renderer, Rectangle { x: x + dx, y, width: 2.0, height: 12.0 }, focus, 0.0, focus, 0.0);
+                        }
+                    }
+                }
             }
             Tone::Flat => plate(renderer, bounds, fill, 0.0, focus, if focused { 3.0 } else if highlighted { 1.5 } else { 0.0 }),
             _ if focused || matches!(self.tone, Tone::Range(true)) => {
