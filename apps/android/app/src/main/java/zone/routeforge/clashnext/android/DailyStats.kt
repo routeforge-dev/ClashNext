@@ -12,6 +12,13 @@ internal fun localTime(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.system
 internal fun clock(ms: Long) = timeFormat.format(localTime(ms))
 internal fun percent(n: Long, total: Long) = String.format(Locale.ROOT, "%.1f%%", 100.0 * n / total)
 
+internal fun regionName(code: String) = when (code) {
+    "HK" -> "香港"
+    "TW" -> "台湾"
+    "CN" -> "中国大陆"
+    else -> Locale("", code).getDisplayCountry(Locale.SIMPLIFIED_CHINESE)
+}
+
 internal fun regionSeries(country: String?) = when (country?.uppercase(Locale.ROOT)) {
     "HK" -> Series.Orange; "JP" -> Series.Violet; "SG" -> Series.Mint
     "TW" -> Series.Teal; "US" -> Series.Steel; "KR" -> Series.Magenta
@@ -176,12 +183,7 @@ internal class DailyTraffic private constructor(
                 policies.map { (label, n) -> Share(label ?: "其他策略", n, policySeries(label)) }.sortedByDescending { it.value },
                 nodes.map { (label, n) -> Share(label ?: "节点未确认", n, if (label == "DIRECT") Series.Sand else regionSeries(nominalRegion(label))) }.sortedByDescending { it.value },
                 exits.map { (code, n) ->
-                    val label = when (code) {
-                        null -> "出口未确认"
-                        "HK" -> "香港"
-                        "TW" -> "台湾"
-                        else -> Locale("", code).getDisplayCountry(Locale.SIMPLIFIED_CHINESE)
-                    }
+                    val label = code?.let(::regionName) ?: "出口未确认"
                     Share(label, n, regionSeries(code), code == null)
                 }.sortedByDescending { it.value })
         }
