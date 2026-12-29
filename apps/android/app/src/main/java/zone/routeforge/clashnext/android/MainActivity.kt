@@ -48,6 +48,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
@@ -326,7 +327,7 @@ internal val Phase.label: String get() = when (this) {
     inspector.modePreview?.let { ModeConfirmation(it, vpn, inspector) }
     inspector.selectionPreview?.let { SelectionConfirmation(it, inspector) }
     var section by policySection
-    var grid by rememberSaveable { mutableStateOf(true) }
+    var preferredGrid by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var showSubscriptions by rememberSaveable { mutableStateOf(false) }
     var moreFrom by rememberSaveable { mutableStateOf(Page.Profile) }
     var tools by rememberSaveable { mutableStateOf(false) }
@@ -394,7 +395,8 @@ internal val Phase.label: String get() = when (this) {
                             tools = { settings(true) }, wide = maxWidth >= 900.dp)
                     }
                 } else if (page == Page.Policy) {
-                    Policies(viewport, inspector, vpn, command, section, { section = it }, grid, { grid = it }, modeExpanded,
+                    val grid = preferredGrid ?: (LocalDensity.current.fontScale <= 1.2f)
+                    Policies(viewport, inspector, vpn, command, section, { section = it }, grid, { preferredGrid = it }, modeExpanded,
                         openProfile = { navigate(Page.Profile) }, showRequests = { requestRule = it; page = Page.Connections })
                 } else Column(viewport.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(
                     // Closing the credential sheet returns to the sync outcome and active profile,

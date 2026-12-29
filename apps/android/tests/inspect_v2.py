@@ -1001,25 +1001,39 @@ def exercise_node_search(dark, *, large=False):
     action = fixture.app('自动组测速')
     x0, y0, x1, y1 = map(int, re.findall(r'\d+', heading.get('bounds')))
     left, top, right, bottom = map(int, re.findall(r'\d+', action.get('bounds')))
+    # Selected Compose radio buttons may omit the click action.
+    def target(label, selected=False):
+        def matches(node):
+            if node.get('package') != fixture.PACKAGE or node.get('enabled') != 'true':
+                return False
+            if selected:
+                if node.get('checked') != 'true' and node.get('selected') != 'true':
+                    return False
+            elif node.get('clickable') != 'true':
+                return False
+            return any(fixture.label(child) == label for child in node.iter('node'))
+        return fixture.wait(matches, f'node control {label}, selected={selected}')
+
+    if not dark and not large:
+        # No layout choice has been made. Change the system font size in both
+        # directions before testing the user's explicit, saved selection.
+        target('格子', selected=True)
+        previous = fixture.adb('shell', 'settings', 'get', 'system', 'font_scale').strip()
+        try:
+            fixture.adb('shell', 'settings', 'put', 'system', 'font_scale', '1.5')
+            target('列表', selected=True)
+            fixture.app('HTTP(S) 探测 未采样')
+        finally:
+            if previous == 'null':
+                fixture.adb('shell', 'settings', 'delete', 'system', 'font_scale')
+            else:
+                fixture.adb('shell', 'settings', 'put', 'system', 'font_scale', previous)
+        target('格子', selected=True)
+        print('Node layout: default grid, enlarged list, restored grid before explicit selection', flush=True)
     if large:
         if not (y1 <= top and x0 <= left < right <= 720):
             raise RuntimeError(f'Large policy action must wrap below title: {heading.get("bounds")}, {action.get("bounds")}')
-        # A selected Compose radio button need not expose a click action. Measure
-        # each target while it is the alternative, then verify the selection moves.
-        def target(label, selected=False):
-            def matches(node):
-                if node.get('package') != fixture.PACKAGE or node.get('enabled') != 'true':
-                    return False
-                if selected:
-                    if node.get('checked') != 'true' and node.get('selected') != 'true':
-                        return False
-                elif node.get('clickable') != 'true':
-                    return False
-                return any(fixture.label(child) == label for child in node.iter('node'))
-            return fixture.wait(matches, f'large node control {label}, selected={selected}')
-
         action_box = touch_bounds(target('自动组测速'))
-        fixture.click('列表')
         target('列表', selected=True)
         grid_button = target('格子')
         grid = touch_bounds(grid_button)
@@ -1055,8 +1069,29 @@ def exercise_node_search(dark, *, large=False):
     enter(' hTtP ')
     fixture.app('匹配 1 / 1')
     fixture.click('格子')
+    target('格子', selected=True)
     fixture.app('edge')
+    fixture.app('可用性：未采样')
+    if large:
+        capture('node-grid-' + theme, dark, output=SYSTEM_CONTROLS)
+        tile = target('edge')
+        box = touch_bounds(tile)
+        if box[0] != 16 * density or box[2] != 720 - 16 * density:
+            raise RuntimeError(f'Large single result did not fill the reading column: {box}')
+        for label in ['EWMA 未采样', '可用性：未采样', '端到端 RTT 未采样']:
+            text = next(n for n in tile.iter('node') if fixture.label(n) == label)
+            left, top, right, bottom = map(int, re.findall(r'\d+', text.get('bounds')))
+            if not (box[0] <= left < right <= box[2] and box[1] <= top < bottom <= box[3]
+                    and 16 * density <= bottom - top <= 40 * density):
+                raise RuntimeError(f'Large tile reading clipped or wrapped: {label} {text.get("bounds")}')
+        fixture.tap(tile)
+        fixture.app('出口 IP / ASN · 未观测')
+        fixture.click('关闭')
+        target('格子', selected=True)
+        fixture.app('匹配 1 / 1')
+        print(f'Large node grid: single tile {box}, labelled RTT, EWMA, availability and detail return verified', flush=True)
     fixture.click('列表')
+    target('列表', selected=True)
     fixture.app('匹配 1 / 1')
     fixture.app('HTTP(S) 探测 未采样')
     # The whole result must be reachable, including the two lines after the
