@@ -157,6 +157,8 @@ After the first successful install, run `cn proxy serve --profile profile.yaml -
 
 Both controllers support diagnostics and group selection with live rules. Profile reload requests are rejected to preserve the signed rule source. Live rules are exclusive with `--cnrb` and direct-edition bridge or tail-control helpers. Reserve `--cnrb` for immutable standalone files. Updater slots are reused.
 
+With standalone `--cnrb`, a JSON `reload` or HTTP `PUT /configs` keeps the original mapping and checks its targets against the new profile. A missing target leaves the previous policy active. Restart to change the rule file; never overwrite a mapped file in place.
+
 
 ## Repository and verification
 

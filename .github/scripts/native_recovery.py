@@ -81,7 +81,7 @@ def wait_for_active(control, expected):
         time.sleep(0.05)
 
 
-def soak(process, control, port, initial):
+def soak(process, control, port, initial, profile):
     peer = runpy.run_path(str(Path(__file__).with_name('vmess_singbox_peer.py')))
     loopback = peer['LOOPBACK']
     assert initial['active_connections'] == 0, initial
@@ -100,6 +100,8 @@ def soak(process, control, port, initial):
     report(f"native warmup: pid={process.pid} cold_resources={cold} idle_resources={idle_before} "
            f"active={baseline['active_connections']} direct={baseline['direct_connections']}")
     samples, counts = [], []
+    original = profile.read_bytes()
+    reloads = 0
     with socket.create_server((loopback, 0)) as echo, socket.create_connection((loopback, port), timeout=5) as client:
         echo.settimeout(5)
         reply, _, _ = peer['socks_request'](client, 1, peer['target'](echo.getsockname()[1]))
@@ -110,6 +112,15 @@ def soak(process, control, port, initial):
             started = time.monotonic()
             for i in range(SOAK_SECONDS // 2 + 1):
                 time.sleep(max(0, started + 2 * i - time.monotonic()))
+                if i and i % 30 == 0:
+                    # Only the profile changes. Never overwrite a live memory mapping.
+                    profile.write_bytes(b'allow-lan: true\n' + original)
+                    assert control(op='reload')['ok'] is False, 'unsafe reload accepted'
+                    check_rules(control)
+                    profile.write_bytes(original)
+                    assert control(op='set_mode', mode='direct')['ok']
+                    assert control(op='reload')['ok'] and stats(control)['mode'] == 'rule'
+                    reloads += 1
                 # Keep one flow alive while cycling a second through the same proxy.
                 payload = i.to_bytes(8, 'big')
                 client.sendall(payload)
@@ -139,7 +150,8 @@ def soak(process, control, port, initial):
     delta = {key: final[key] - baseline[key] for key in
              ('total_connections', 'direct_connections', 'bytes_uploaded', 'bytes_downloaded')}
     report(f"native soak: pid={process.pid} requested_s={SOAK_SECONDS} active_elapsed_s={elapsed:.3f} "
-           f"samples={n} traces={4 * n} direct={delta['direct_connections']} "
+           f"samples={n} traces={4 * n + 3 * reloads} reloads={reloads} rejected_reloads={reloads} "
+           f"direct={delta['direct_connections']} "
            f"active={baseline['active_connections']}/{state['active_connections']}/{final['active_connections']} "
            f"upload_bytes={delta['bytes_uploaded']} download_bytes={delta['bytes_downloaded']} "
            f"max_rss_bytes={max(samples)} peak_rss_bytes={peak} "
@@ -193,7 +205,7 @@ with tempfile.TemporaryDirectory(prefix='cn-native-restart-') as temp:
                    f"resource_kind={'handles' if os.name == 'nt' else 'fds'} "
                    f"peak_source={'peak_wset' if os.name == 'nt' else 'VmHWM'} sha={os.environ['GITHUB_SHA']}\n")
             if SOAK_SECONDS:
-                soak(process, control, int(ready['listening'].rsplit(':', 1)[1]), initial['stats'])
+                soak(process, control, int(ready['listening'].rsplit(':', 1)[1]), initial['stats'], profile)
             else:
                 short_check(process, control)
         finally:

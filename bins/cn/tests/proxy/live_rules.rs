@@ -48,6 +48,43 @@ fn exchange(client: &mut TcpStream, peer: &mut TcpStream, value: u8) {
 }
 
 #[test]
+fn controller_reload_keeps_standalone_rules_and_established_streams() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("standalone.cnrb");
+    let table = compile_cnrb_bytes(&[RuleSpec {
+        sub_rules: Vec::new(), rule_type: RuleType::Match, payload: String::new(),
+        target: "route".into(), no_resolve: false,
+    }]).unwrap();
+    fs::write(&path, table).unwrap();
+    let source = |member: &str| format!(
+        "mixed-port: 0\nproxy-groups: [{{name: route, type: select, proxies: [{member}]}}]\nrules: ['MATCH,REJECT']\n"
+    );
+    let cfg = profile("pinned-rules", &source("DIRECT"));
+    let (_server, ready) = spawn_proxy_with_status(&cfg, &[
+        "--cnrb", path.to_str().unwrap(), "--control", "127.0.0.1:0",
+    ]);
+    let proxy = ready["listening"].as_str().unwrap().parse().unwrap();
+    let control = ready["control"].as_str().unwrap().parse().unwrap();
+    let origin = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = origin.local_addr().unwrap().port();
+    let connect = || socks5_connect(proxy, &[1, 127, 0, 0, 1], port);
+    let reload = || control_call(control, json!({"op":"reload"}));
+    let (mut held, code) = connect();
+    assert_eq!(code, 0);
+    let (mut peer, _) = accept_until(&origin).unwrap();
+    for (step, member, expected) in [(1, "REJECT", 2), (2, "DIRECT", 0)] {
+        fs::write(&cfg.0, source(member)).unwrap();
+        assert_eq!(reload()["ok"], true);
+        assert_eq!(connect().1, expected);
+        exchange(&mut held, &mut peer, step);
+    }
+    fs::write(&cfg.0, "mixed-port: 0\nrules: ['MATCH,REJECT']").unwrap();
+    assert_eq!(reload()["ok"], false);
+    assert_eq!(connect().1, 0);
+    exchange(&mut held, &mut peer, 3);
+}
+
+#[test]
 fn signed_updates_change_new_sessions_and_preserve_existing_stream() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path().join("state");

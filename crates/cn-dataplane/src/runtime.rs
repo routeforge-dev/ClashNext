@@ -345,6 +345,7 @@ pub struct ProxyRuntime {
     telemetry: Arc<Telemetry>,
     listener_addr: RwLock<Option<SocketAddr>>,
     profile_listener_port: std::sync::OnceLock<u16>,
+    pinned_rules: std::sync::OnceLock<Arc<RuleTable>>,
     host_takeover: RwLock<(bool, bool, bool)>,
     mode: AtomicU8,
     engine: AtomicU8,
@@ -390,6 +391,7 @@ impl ProxyRuntime {
             telemetry,
             listener_addr: RwLock::new(None),
             profile_listener_port: std::sync::OnceLock::new(),
+            pinned_rules: std::sync::OnceLock::new(),
             host_takeover: RwLock::default(),
             mode: AtomicU8::new(encode_routing_mode(RoutingMode::Rule)),
             engine: AtomicU8::new(encode_engine_backend(EngineBackend::RustNative)),
@@ -705,6 +707,11 @@ impl ProxyRuntime {
         self.dns.read().clone()
     }
 
+    /// A CLI host with an immutable --cnrb keeps the verified mapping across controller reloads.
+    pub fn pin_profile_rules(&self) -> io::Result<()> {
+        self.pinned_rules.set(self.rules()).map_err(|_| io::Error::other("profile rules already pinned"))
+    }
+
     /// Hosts that bind from the profile cannot change ports through a policy reload.
     /// Remember the requested port, including zero, not the OS-assigned address.
     pub fn pin_profile_listener_port(&self, port: u16) -> io::Result<()> {
@@ -738,6 +745,10 @@ impl ProxyRuntime {
     /// active TCP sessions or dropping Fake-IP mappings. If validation fails,
     /// the previous snapshot and group selections remain untouched.
     pub fn reload_profile(&self, profile: &IrProfile) -> Result<(), RuntimeError> {
+        if let Some(rules) = self.pinned_rules.get() {
+            self.allow_profile_reload()?;
+            return self.reload_with_mapped_rules(profile, Arc::clone(rules));
+        }
         let (rs_dir, geoip, geosite) = self.rule_assets.read().clone();
         let catalog = RuleCatalog::from_profile(
             profile,
@@ -776,13 +787,17 @@ impl ProxyRuntime {
         verify_sha256: bool,
     ) -> Result<(), RuntimeError> {
         self.allow_profile_reload()?;
-        if profile.allow_lan {
-            return Err(RuntimeError::Outbound(ConfigError::new(
-                "profile.allow-lan",
-                "allow-lan is not supported; proxy listener must be loopback",
-            )));
+        if self.pinned_rules.get().is_some() {
+            return Err(ConfigError::new("rules", "restart required to replace --cnrb").into());
         }
         let rules = Arc::new(RuleTable::mmap_cnrb(cnrb_path, verify_sha256)?);
+        self.reload_with_mapped_rules(profile, rules)
+    }
+
+    fn reload_with_mapped_rules(&self, profile: &IrProfile, rules: Arc<RuleTable>) -> Result<(), RuntimeError> {
+        if profile.allow_lan {
+            return Err(ConfigError::new("profile.allow-lan", "allow-lan is not supported; proxy listener must be loopback").into());
+        }
         let outbounds = {
             let roots = self.tls_roots.read();
             Arc::new(OutboundTable::from_all_outbounds_with_roots(
