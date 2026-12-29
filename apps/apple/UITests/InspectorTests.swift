@@ -354,16 +354,19 @@ final class InspectorTests: XCTestCase {
         let savedMode = app.staticTexts["saved-mode-readout"].firstMatch
         XCTAssertTrue(savedMode.waitForExistence(timeout: 5))
         let savedLabel = savedMode.label
-        let modeReadout = app.staticTexts["active-mode-readout"].firstMatch
         for (mode, title) in [("global", "全局"), ("direct", "直连"), ("rule", "规则")] {
             let button = app.buttons["mode-\(mode)"].firstMatch
             let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: button)
             XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
             XCTAssertEqual(button.label, "临时切换为" + title)
             tapMakingVisible(button, in: app)
-            let updated = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "label == %@", "当前模式 / " + title), object: modeReadout)
-            XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 10), .completed)
+            // Resolve the identifier and the committed label in the same AX snapshot.
+            let updated = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                "active-mode-readout", "当前模式 / " + title)).firstMatch
+            guard updated.waitForExistence(timeout: 10), button.isSelected else {
+                capture("Mode-\(mode)-readback-failed", app: app)
+                return XCTFail("Temporary mode did not update both the segment and the readout: \(title)")
+            }
             XCTAssertEqual(savedMode.label, savedLabel)
             let policy = app.buttons["home-current-policy"].firstMatch
             XCTAssertTrue(policy.waitForExistence(timeout: 5))
@@ -395,13 +398,26 @@ final class InspectorTests: XCTestCase {
         try selectTab("请求", in: app)
         XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))
         try selectTab("配置", in: app)
-        let tools = app.buttons["更多"].firstMatch
-        let toolsReady = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "exists == true AND hittable == true AND enabled == true"), object: tools)
-        if !tools.isHittable { app.swipeDown() }
-        guard XCTWaiter.wait(for: [toolsReady], timeout: 10) == .completed else {
-            XCTFail("Tools action unavailable on the profile page\n\(app.debugDescription)")
-            return
+        // The compact header is outside the scroll view. During a tab change AX
+        // can briefly expose a zero-sized window; querying hittability then fails.
+        let tools = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@ AND enabled == true",
+            "更多", "工具与设置")).firstMatch
+        let deadline = Date().addingTimeInterval(10)
+        var readyToTap = false
+        repeat {
+            if tools.exists {
+                let frame = tools.frame
+                if frame.minX.isFinite && frame.minY.isFinite && min(frame.width, frame.height) >= minimumTouchExtent
+                    && app.frame.contains(frame) && tools.isHittable {
+                    readyToTap = true
+                    break
+                }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        } while Date() < deadline
+        guard readyToTap else {
+            capture("Profile-tools-unavailable", app: app)
+            return XCTFail("No interactive tools button in the compact profile header")
         }
         tools.tap()
 
