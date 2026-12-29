@@ -519,6 +519,24 @@ final class InspectorTests: XCTestCase {
         let summary = app.staticTexts["node-exit-summary"].firstMatch
         XCTAssertTrue(summary.waitForExistence(timeout: 5))
         XCTAssertTrue(summary.label.contains("暂无可比较地区"))
+        let grid = app.buttons["格子"].firstMatch
+        let list = app.buttons["列表"].firstMatch
+        XCTAssertTrue(grid.isHittable && list.isHittable)
+        for choice in [grid, list] {
+            XCTAssertGreaterThanOrEqual(choice.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(choice.frame.height, 44)
+            XCTAssertFalse(choice.frame.intersects(summary.frame))
+            XCTAssertTrue(app.frame.contains(choice.frame))
+        }
+        // Right-align within the reading column, not the tablet screen.
+        let rightEdge = app.buttons["policy-DNS"].firstMatch.frame.maxX
+        if rightEdge - summary.frame.minX >= summary.frame.width + list.frame.maxX - grid.frame.minX + 10 {
+            XCTAssertEqual(list.frame.maxX, rightEdge, accuracy: 4)
+            XCTAssertEqual(list.frame.midY, summary.frame.midY, accuracy: 2)
+        } else {
+            XCTAssertGreaterThanOrEqual(grid.frame.minY, summary.frame.maxY)
+            XCTAssertEqual(grid.frame.minX, summary.frame.minX, accuracy: 4)
+        }
         let action = app.buttons["自动组测速"].firstMatch
         XCTAssertTrue(action.waitForExistence(timeout: 5))
         XCTAssertGreaterThan(action.frame.minX, app.frame.midX)
@@ -530,8 +548,8 @@ final class InspectorTests: XCTestCase {
         let matches = app.buttons.matching(identifier: "node-result")
         XCTAssertEqual(matches.count, 1)
         XCTAssertTrue(matches.firstMatch.label.contains("香港 SOCKS5"))
-        app.buttons["列表"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["列表"].firstMatch.isSelected)
+        list.tap()
+        XCTAssertTrue(list.isSelected)
         XCTAssertEqual(count.label, "匹配 1 / 5")
         XCTAssertTrue(matches.firstMatch.label.contains("香港 SOCKS5"))
         capture("Nodes-region", app: app)
