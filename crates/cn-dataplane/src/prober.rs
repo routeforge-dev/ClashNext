@@ -284,6 +284,7 @@ impl SessionProbes {
         if targets.is_empty() || targets.values().any(|url| ParsedHttpTarget::parse(url).is_err()) {
             return None;
         }
+        let stop = runtime.probe_guard();
         let runtime = Arc::downgrade(runtime);
         let grant = Arc::new(());
         let current = Arc::downgrade(&grant);
@@ -294,7 +295,7 @@ impl SessionProbes {
                     // Load policy first: revocation precedes publishing a replacement.
                     let policy = rt.policy_arc();
                     if current.strong_count() == 0 { return; }
-                    let _ = rt.probe_with_policy(policy, name, url, None, Duration::from_secs(5)).await;
+                    let _ = rt.probe_with_policy(policy, name, url, None, Duration::from_secs(5), stop.clone()).await;
                 }
                 tokio::time::sleep(Duration::from_secs(300)).await;
             }
@@ -337,8 +338,8 @@ impl ProxyRuntime {
         exit_check_url: Option<&str>,
         timeout_dur: Duration,
     ) -> Result<DetailedProbeReport, ProbeError> {
-        self.probe_with_policy(self.policy_arc(), target_name, url_str, exit_check_url, timeout_dur)
-            .await
+        let stop = self.probe_guard();
+        self.probe_with_policy(self.policy_arc(), target_name, url_str, exit_check_url, timeout_dur, stop).await
     }
 
     async fn probe_with_policy(
@@ -348,6 +349,7 @@ impl ProxyRuntime {
         url_str: &str,
         exit_check_url: Option<&str>,
         timeout_dur: Duration,
+        stop: tokio::sync::watch::Receiver<()>,
     ) -> Result<DetailedProbeReport, ProbeError> {
         if timeout_dur.is_zero() {
             return Err(ProbeError::InvalidUrl("timeout must be positive"));
@@ -479,7 +481,8 @@ impl ProxyRuntime {
             })
         });
 
-        ACTIVE_PROBE.scope((), async {
+        // The exit lookup belongs to the same operation, even after the RTT is known.
+        self.run_guarded_probe(stop, ACTIVE_PROBE.scope((), async {
             let started = tokio::time::Instant::now();
             let mut report = match timeout(timeout_dur, probe_fut).await {
                 Ok(result) => result?,
@@ -510,7 +513,7 @@ impl ProxyRuntime {
             }
             report.exit_observation = result.map_err(|_| ProbeError::TimedOut)?;
             Ok(report)
-        }).await
+        })).await.ok_or(ProbeError::Rejected)?
     }
 
     async fn fetch_exit_observation(
@@ -606,6 +609,7 @@ impl ProxyRuntime {
         exit_check_url: Option<&str>,
         timeout_dur: Duration,
     ) -> Value {
+        let stop = self.probe_guard();
         let targets: Vec<String> = match target {
             Some(t) => vec![t.to_owned()],
             None => {
@@ -622,10 +626,13 @@ impl ProxyRuntime {
 
         let mut results = serde_json::Map::new();
         for name in targets {
-            match self
-                .probe_target_detailed(&name, url_str, exit_check_url, timeout_dur)
-                .await
-            {
+            // A reset permits new requests, not queued targets of the interrupted batch.
+            let result = if stop.has_changed().unwrap_or(true) {
+                Err(ProbeError::Rejected)
+            } else {
+                self.probe_with_policy(self.policy_arc(), &name, url_str, exit_check_url, timeout_dur, stop.clone()).await
+            };
+            match result {
                 Ok(report) => {
                     results.insert(
                         name.clone(),
@@ -662,12 +669,13 @@ impl ProxyRuntime {
     }
 
     async fn probe_health_round(&self, override_url: Option<&str>) {
+        let stop = self.probe_guard();
         let policy = self.policy_arc();
         for (name, group_url) in policy.outbounds.auto_probe_targets() {
             // A replacement can reuse the name with a different server. Both the
             // URL and the dial must refer to the policy that created this queue.
             let current = self.policy_arc();
-            if !Arc::ptr_eq(&policy, &current) {
+            if stop.has_changed().unwrap_or(true) || !Arc::ptr_eq(&policy, &current) {
                 break;
             }
             let _ = self
@@ -677,6 +685,7 @@ impl ProxyRuntime {
                     override_url.unwrap_or(&group_url),
                     None,
                     Duration::from_secs(5),
+                    stop.clone(),
                 )
                 .await;
         }
@@ -737,8 +746,95 @@ mod tests {
             assert_eq!(timeout(Duration::from_secs(3), peer.read(&mut greeting)).await.unwrap().unwrap(), 0);
         }
         assert!(set(true));
+        rt.set_kill_switch(true);
+        rt.trip_kill_switch("lost interface");
+        assert!(!active());
+        assert!(!set(true));
+        rt.reset_kill_switch();
+        assert!(!active());
+        assert!(set(true));
+        rt.voluntary_disconnect();
+        assert!(!rt.kill_switch_tripped() && !active());
+        assert!(set(true));
         drop(server);
         assert!(!active());
+    }
+
+    #[tokio::test]
+    async fn fault_cancels_pending_probe_even_if_reset_precedes_the_next_poll() {
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/check", origin.local_addr().unwrap());
+        let profile = cn_ir::clash::import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
+        let rt = ProxyRuntime::from_profile(&profile).unwrap();
+        rt.set_kill_switch(true);
+        let pending = rt.probe_delay("DIRECT", &url, Duration::from_secs(5));
+        tokio::pin!(pending);
+        let (mut peer, _) = tokio::select! {
+            result = origin.accept() => result.unwrap(),
+            result = &mut pending => panic!("unexpected probe result: {result:?}"),
+        };
+        rt.trip_kill_switch("network lost");
+        rt.reset_kill_switch();
+        assert_eq!(pending.await, Err(ProbeError::Rejected));
+        let mut bytes = Vec::new();
+        timeout(Duration::from_secs(2), peer.read_to_end(&mut bytes)).await.unwrap().unwrap();
+        assert!(!rt.kill_switch_tripped());
+    }
+
+    #[tokio::test]
+    async fn trip_and_reset_cancel_the_exit_lookup_after_a_successful_delay() {
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/check", origin.local_addr().unwrap());
+        let profile = cn_ir::clash::import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
+        let rt = ProxyRuntime::from_profile(&profile).unwrap();
+        rt.set_kill_switch(true);
+        let prepare_exit = async {
+            let (mut first, _) = origin.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(first.read_u8().await.unwrap());
+            }
+            first.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await.unwrap();
+            origin.accept().await.unwrap().0
+        };
+        let pending = rt.probe_target_detailed("DIRECT", &url, Some(&url), Duration::from_secs(5));
+        tokio::pin!(pending);
+        let mut peer = tokio::select! {
+            stream = prepare_exit => stream,
+            result = &mut pending => panic!("exit request never started: {result:?}"),
+        };
+        rt.trip_kill_switch("interface lost");
+        rt.reset_kill_switch();
+        assert_eq!(pending.await, Err(ProbeError::Rejected));
+        let mut bytes = Vec::new();
+        timeout(Duration::from_secs(2), peer.read_to_end(&mut bytes)).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn interrupted_batch_does_not_contact_queued_nodes_after_reset() {
+        let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let queued = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let profile = cn_ir::clash::import_clash_yaml(&format!(
+            "proxies:\n  - {{name: a, type: socks5, server: 127.0.0.1, port: {}}}\n  - {{name: b, type: socks5, server: 127.0.0.1, port: {}}}\nrules: ['MATCH,a']\n",
+            first.local_addr().unwrap().port(), queued.local_addr().unwrap().port()
+        )).unwrap();
+        let rt = ProxyRuntime::from_profile(&profile).unwrap();
+        rt.set_kill_switch(true);
+        let batch = rt.probe_targets_v2(None, "http://127.0.0.1/check", None, Duration::from_secs(5));
+        tokio::pin!(batch);
+        let _peer = tokio::select! {
+            peer = first.accept() => peer.unwrap(),
+            result = &mut batch => panic!("first probe never started: {result:?}"),
+        };
+        rt.trip_kill_switch("interface lost");
+        rt.reset_kill_switch();
+        let report = tokio::select! {
+            result = &mut batch => result,
+            _ = queued.accept() => panic!("interrupted batch dialed the next proxy"),
+        };
+        for name in ["a", "b"] {
+            assert_eq!(report["results"][name]["error"], ProbeError::Rejected.to_string());
+        }
     }
 
     #[tokio::test]
