@@ -117,6 +117,26 @@ export function matchingMembers(group: Group, query: string, sort: boolean, filt
   return rows;
 }
 
+// A node can appear in several groups. Group names and built-in actions are not nodes.
+export function matchingNodes(view: View, query: string, sort: boolean, filter: string, exitMap: boolean): Member[] {
+  const names = new Set<string>();
+  const nodes: Member[] = [];
+  for (const group of view.groups) {
+    for (const member of group.members) {
+      if (member.protocol && !names.has(member.name)) {
+        names.add(member.name);
+        nodes.push(member);
+      }
+    }
+  }
+  if (view.ungrouped) {
+    for (const member of view.ungrouped) nodes.push(member);
+  }
+  const visible = matchingMembers({ name: '', kind: '', now: '', members: nodes }, query, sort, filter);
+  if (exitMap) visible.sort((a: Member, b: Member): number => Number(!!b.mismatch) - Number(!!a.mismatch));
+  return visible;
+}
+
 function memberReading(name: string, sampled: number, node?: RawNode): Member {
   const reading: Member = { name: name, protocol: node?.protocol ?? '', probe: node?.probe_rtt_ms ?? null,
     handshake: node?.handshake_rtt_ms ?? null, ewma: node?.ewma_rtt_ms ?? null };

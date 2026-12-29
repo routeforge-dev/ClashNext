@@ -4,7 +4,7 @@ import { KeyCode } from '@kit.InputKit';
 import bundleManager from '@ohos.bundle.bundleManager';
 import picker from '@ohos.file.picker';
 import util from '@ohos.util';
-import { classifiedTotal, COMMAND, Command, ConnectionRow, Group, homePolicyGroup, LIVE, matchingMembers, Member, Snapshot, TUN_V4, TUN_V6, View } from '../Live';
+import { classifiedTotal, COMMAND, Command, ConnectionRow, Group, homePolicyGroup, LIVE, matchingMembers, matchingNodes, Member, Snapshot, TUN_V4, TUN_V6, View } from '../Live';
 import { EMPTY, fresh, MAX_AGE, publicationPhase, VpnPublication, vpnReply } from '../ConnectionState';
 import { CardPublisher } from '../form/CardPublisher';
 import { Bar, DailyWindow, Day, DnsMatrix, PathHop, PathSpan, PathSummary, ResultRow, Ring, RuleHit, Slice, TrafficChart,
@@ -576,6 +576,7 @@ struct Index {
   @State requests: RequestInspector = new RequestInspector();
   @State probes: ProbeConsent = new ProbeConsent();
   @State query: string = '';
+  @State searchFocused: boolean = false;
   @State sortRtt: boolean = false;
   @State pending: string = '';
   @State reply: string = '';
@@ -2000,6 +2001,7 @@ struct Index {
       if (this.view?.session !== view.session) {
         this.ruleFilter = -1;
         this.hitOffset = 0;
+        this.query = '';
         this.nodeFilter = '';
         this.selectedNode = '';
         this.showNode = false;
@@ -2125,26 +2127,6 @@ struct Index {
 
   private members(group: Group): Member[] {
     return matchingMembers(group, this.query, this.sortRtt);
-  }
-
-  private policyNodes(): Member[] {
-    const names = new Set<string>();
-    const nodes: Member[] = [];
-    if (!this.view) return nodes;
-    for (const group of this.view.groups) {
-      for (const member of group.members) {
-        if (member.protocol && !names.has(member.name)) {
-          names.add(member.name);
-          nodes.push(member);
-        }
-      }
-    }
-    if (this.view.ungrouped) {
-      for (const member of this.view.ungrouped) nodes.push(member);
-    }
-    const visible = matchingMembers({ name: '', kind: '', now: '', members: nodes }, this.query, this.sortRtt, this.nodeFilter);
-    if (this.exitMap) visible.sort((a: Member, b: Member): number => Number(!!b.mismatch) - Number(!!a.mismatch));
-    return visible;
   }
 
   private readRuleRows(start: number): void {
@@ -3140,9 +3122,9 @@ struct Index {
 
   @Builder
   policyLayout() {
-    Row({ space: 8 }) {
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
       Text(this.policyPage === 'groups' ? '已选策略 · 端到端 RTT' : `${quantity(this.view?.nodeCount)} 节点`)
-        .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.ink')).layoutWeight(1)
+        .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.ink')).margin({ right: 8 })
       Row() {
         this.layoutButton(true, '格子', false)
         if (this.policyPage === 'nodes') { this.layoutButton(true, '出口图', true) }
@@ -3157,7 +3139,7 @@ struct Index {
         this.segment('未确认', () => this.nodeFilter === 'unknown', () => { this.nodeFilter = 'unknown'; })
       }.width('100%').border({ width: 1, color: $r('app.color.ink') })
       Detail({ value: `IP 已核验 ${quantity(this.view?.verifiedCount)} / ${quantity(this.view?.nodeCount)} │ ` +
-        (this.view?.comparedCount ? `地区可比 ${quantity(this.view.comparedCount)} │ 出口不符 ${quantity(this.view.mismatchCount)}` : '暂无可比地区') })
+        (this.view?.comparedCount ? `地区可比 ${quantity(this.view.comparedCount)} │ 出口不符 ${quantity(this.view.mismatchCount)}` : '暂无可比较地区') })
       Detail({ value: (this.exitMap ? '底色和顶边按当前实测地区着色，斜纹表示实测地区未知。' : '顶边按标称地区着色，不代表实测出口。') +
         '橙色方标表示出口不符。未确认表示没有当前实测地区。' })
     }
@@ -3167,13 +3149,30 @@ struct Index {
 
   @Builder
   memberTools() {
-    Row({ space: 8 }) {
-      TextInput({ placeholder: this.policyPage === 'nodes' ? '搜索节点名、地区或协议' : '搜索策略组或节点', text: this.query }).fieldStyle().layoutWeight(1)
-        .accessibilityText(this.policyPage === 'nodes' ? '搜索节点名、地区或协议' : '搜索策略组或节点').onChange((value: string) => { this.query = value; })
-      Button(this.sortRtt ? '延迟顺序' : '配置顺序', { type: ButtonType.Normal }).fontFamily(BODY).fontSize(13)
-        .backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink')).constraintSize({ minHeight: 48 })
-        .onClick(() => { this.sortRtt = !this.sortRtt; })
-    }.width('100%')
+    Row() {
+      Text('//').fontFamily(DISPLAY).fontSize(14).fontColor($r('app.color.secondary')).accessibilityLevel('no')
+      TextInput({ placeholder: this.policyPage === 'nodes' ? '搜索节点名、地区或协议' : '搜索策略组或节点', text: this.query })
+        .fieldStyle().borderWidth(0).layoutWeight(1).id('policy-search').enableAutoFill(false)
+        .accessibilityText(this.policyPage === 'nodes' ? '搜索节点名、地区或协议' : '搜索策略组或节点')
+        .onFocus(() => { this.searchFocused = true; }).onBlur(() => { this.searchFocused = false; })
+        .onChange((value: string) => { this.query = value; })
+      if (this.query.length > 0) {
+        Button('清空', { type: ButtonType.Normal }).fontFamily(BODY).fontSize(14).padding({ left: 8, right: 8 })
+          .constraintSize({ minWidth: 48, minHeight: 48 }).fontColor($r('app.color.policies_text')).backgroundColor(Color.Transparent)
+          .accessibilityText(this.policyPage === 'nodes' ? '清空节点搜索' : '清空策略组搜索')
+          .onClick(() => {
+            this.query = '';
+            focusControl.requestFocus('policy-search');
+          })
+      }
+    }.width('100%').padding({ left: 12 }).backgroundColor($r('app.color.surface'))
+      .border({ width: 1, color: $r('app.color.outline') })
+      .borderColor({ bottom: this.searchFocused ? $r('app.color.ink') : $r('app.color.outline'),
+        left: $r('app.color.outline'), top: $r('app.color.outline'), right: $r('app.color.outline') })
+    Button(this.sortRtt ? '延迟顺序' : '配置顺序', { type: ButtonType.Normal }).fontFamily(BODY).fontSize(13)
+      .backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink')).constraintSize({ minHeight: 48 })
+      .accessibilityText(this.sortRtt ? '当前按延迟排序，切换为配置顺序' : '当前按配置排序，切换为延迟顺序')
+      .onClick(() => { this.sortRtt = !this.sortRtt; })
   }
 
   private toggleGroup(name: string): void {
@@ -3597,7 +3596,7 @@ struct Index {
         this.rulesList()
       } else if (this.view) {
         if (this.policyPage === 'nodes') {
-          this.nodeList(this.policyNodes())
+          this.nodeList(matchingNodes(this.view, this.query, this.sortRtt, this.nodeFilter, this.exitMap))
         } else if (!this.view.groups.length) {
           this.emptyState('当前运行配置没有策略组。')
         } else {
@@ -3625,6 +3624,9 @@ struct Index {
 
   @Builder
   nodeList(nodes: Member[]) {
+    Text(`匹配 ${quantity(nodes.length)} / ${quantity(this.view?.nodeCount)}`)
+      .fontFamily(DISPLAY).fontSize(14).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      .accessibilityText(`匹配 ${quantity(nodes.length)} 个节点，共 ${quantity(this.view?.nodeCount)} 个节点`)
     if (nodes.length) {
       if (this.view?.paths && this.view.nodeCount) {
         SectionTitle({ title: '全部节点线路分布', label: 'NETWORK PATHS', category: 'TRACE' })
@@ -3641,7 +3643,7 @@ struct Index {
       }
       this.memberSet(nodes, null)
     } else {
-      this.emptyState(this.query || this.nodeFilter ? '没有匹配的节点。' : '当前策略组没有可展示的节点。')
+      this.emptyState(this.query.trim() || this.nodeFilter ? '没有匹配的节点，请调整筛选或搜索词。' : '当前运行配置没有可展示的节点。')
     }
   }
 
@@ -3661,13 +3663,15 @@ struct Index {
             Column({ space: 12 }) { this.policyPreferences() }.width('100%')
           }.layoutWeight(1).width('100%').align(Alignment.Top)
         }.layoutWeight(1).height('100%')
-        Column({ space: 12 }) {
-          if (this.view && (this.policyPage === 'groups' || this.policyPage === 'nodes')) {
-            this.policyLayout()
-            this.memberTools()
-          }
-          Scroll(this.memberScroller) { this.policyContents() }.layoutWeight(1).width('100%').align(Alignment.Top)
-        }.layoutWeight(1).height('100%')
+        Scroll(this.memberScroller) {
+          Column({ space: 12 }) {
+            if (this.view && (this.policyPage === 'groups' || this.policyPage === 'nodes')) {
+              this.policyLayout()
+              this.memberTools()
+            }
+            this.policyContents()
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }.layoutWeight(1).height('100%').align(Alignment.Top)
       }.width('100%').height('100%').padding(16).constraintSize({ maxWidth: 1440 })
     } else {
       Scroll(this.policyScroller) {

@@ -393,7 +393,7 @@ async function loadLive() {
   });
   try { return await import(live.href); } finally { hooks.deregister(); }
 }
-const { project, describeRoute, homePolicyGroup, matchingMembers } = await loadLive();
+const { project, describeRoute, homePolicyGroup, matchingMembers, matchingNodes } = await loadLive();
 
 test('Home and the card follow rule groups, never a synthetic GLOBAL or a stale group from another mode', () => {
   const group = name => ({ name, kind: 'select', all: ['DIRECT'], now: 'DIRECT' });
@@ -455,6 +455,24 @@ test('node search separates declared and current regions and sorts zero before t
   assert.deepEqual(names('办公'), ['中转', '新加坡 04', '日本 / 香港']);
   assert.deepEqual(members.map(m => m.probe), [20, 0, null]);
 });
+test('node results count shared members once and clearing a search retains timeout and RTT order', () => {
+  const group = name => ({ name, kind: 'select', all: ['中转', '新加坡 04', 'DIRECT'], now: '中转' });
+  const view = published({
+    '新加坡 04': { ...exitNode('jp'), probe_rtt_ms: 20 },
+    '中转': { ...exitNode('hk'), probe_rtt_ms: 0 },
+    '备用': { ...exitNode('de', sampledAt - 86400000), protocol: 'http', last_error: 'timed_out' }
+  }, { GLOBAL: group('GLOBAL'), Office: group('Office') });
+  const results = (q, filter = '', map = false) => matchingNodes(view, q, true, filter, map).map(m => m.name);
+  assert.equal(view.nodeCount, 3);
+  assert.deepEqual(results('Office'), []);
+  assert.deepEqual(results('  jP '), ['新加坡 04']);
+  assert.deepEqual(results('jP', 'timeout'), []);
+  assert.deepEqual(results('', 'timeout'), ['备用']);
+  assert.deepEqual(results(' hTtP ', 'unknown'), ['备用']);
+  assert.deepEqual(results(' ', '', true), ['新加坡 04', '中转', '备用']);
+  assert.deepEqual(results(''), ['中转', '新加坡 04', '备用']);
+});
+
 test('node publication discards future evidence before deciding failures, expiry and the measured color', () => {
   const day = 86400000;
   for (const [observed, failed, expected] of [
