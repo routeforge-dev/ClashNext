@@ -4,7 +4,7 @@ import { KeyCode } from '@kit.InputKit';
 import bundleManager from '@ohos.bundle.bundleManager';
 import picker from '@ohos.file.picker';
 import util from '@ohos.util';
-import { classifiedTotal, COMMAND, Command, ConnectionRow, Group, homePolicyGroup, LIVE, Member, Snapshot, TUN_V4, TUN_V6, View } from '../Live';
+import { classifiedTotal, COMMAND, Command, ConnectionRow, Group, homePolicyGroup, LIVE, matchingMembers, Member, Snapshot, TUN_V4, TUN_V6, View } from '../Live';
 import { EMPTY, fresh, MAX_AGE, publicationPhase, VpnPublication, vpnReply } from '../ConnectionState';
 import { CardPublisher } from '../form/CardPublisher';
 import { Bar, DailyWindow, Day, DnsMatrix, PathHop, PathSpan, PathSummary, ResultRow, Ring, RuleHit, Slice, TrafficChart,
@@ -2124,14 +2124,7 @@ struct Index {
   }
 
   private members(group: Group): Member[] {
-    const q = this.query.trim().toLowerCase();
-    const filter = q && !group.name.toLowerCase().includes(q);
-    if (!filter && !this.sortRtt) return group.members;
-    const rows = filter ? group.members.filter((m: Member) => m.name.toLowerCase().includes(q) ||
-      m.protocol.toLowerCase().includes(q) || (!!m.measured && (m.measured.toLowerCase().includes(q) || region(m.measured).includes(q)))) :
-      group.members.slice();
-    if (this.sortRtt) rows.sort((a: Member, b: Member) => (a.probe ?? Number.MAX_VALUE) - (b.probe ?? Number.MAX_VALUE));
-    return rows;
+    return matchingMembers(group, this.query, this.sortRtt);
   }
 
   private policyNodes(): Member[] {
@@ -2149,11 +2142,8 @@ struct Index {
     if (this.view.ungrouped) {
       for (const member of this.view.ungrouped) nodes.push(member);
     }
-    const visible = this.members({ name: '', kind: '', now: '', members: nodes });
+    const visible = matchingMembers({ name: '', kind: '', now: '', members: nodes }, this.query, this.sortRtt, this.nodeFilter);
     if (this.exitMap) visible.sort((a: Member, b: Member): number => Number(!!b.mismatch) - Number(!!a.mismatch));
-    if (this.nodeFilter === 'timeout') return visible.filter((m: Member): boolean => m.timeout === true);
-    if (this.nodeFilter === 'mismatch') return visible.filter((m: Member): boolean => m.mismatch === true);
-    if (this.nodeFilter === 'unknown') return visible.filter((m: Member): boolean => m.mismatch === undefined);
     return visible;
   }
 
@@ -2177,6 +2167,10 @@ struct Index {
     } catch (_) {
       this.ruleNotice = '当前配置不支持逐条预览，请在「配置」中查看原文。';
     }
+  }
+
+  private probeLabel(member?: Member): string {
+    return member?.timeout ? '超时' : this.latency(member?.probe ?? null);
   }
 
   private latency(value: number | null): string {
@@ -2902,7 +2896,7 @@ struct Index {
             .border({ width: 1, color: $r('app.color.outline'), style: member.verified === '已核验' ? BorderStyle.Solid : BorderStyle.Dashed })
         }
       }.width('100%')
-      Text(`握手 ${this.latency(member.handshake)} │ 端到端 ${this.latency(member.probe)} │ EWMA RTT ${this.latency(member.ewma)}`)
+      Text(`握手 ${this.latency(member.handshake)} │ 端到端 ${this.probeLabel(member)} │ EWMA RTT ${this.latency(member.ewma)}`)
         .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.secondary'))
       Text(`EWMA 成功率 ${successRate(member.success)} │ 掉线 ${this.count(member.disconnects, ' 次')}`)
         .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.secondary'))
@@ -3165,7 +3159,7 @@ struct Index {
       Detail({ value: `IP 已核验 ${quantity(this.view?.verifiedCount)} / ${quantity(this.view?.nodeCount)} │ ` +
         (this.view?.comparedCount ? `地区可比 ${quantity(this.view.comparedCount)} │ 出口不符 ${quantity(this.view.mismatchCount)}` : '暂无可比地区') })
       Detail({ value: (this.exitMap ? '底色和顶边按当前实测地区着色，斜纹表示实测地区未知。' : '顶边按标称地区着色，不代表实测出口。') +
-        '橙色方标表示出口不符。未确认包括标称不明或没有当前实测地区的节点。' })
+        '橙色方标表示出口不符。未确认表示没有当前实测地区。' })
     }
     if (!this.inspecting && this.reply) { Detail({ value: this.reply }) }
     if (this.probes.message) { Detail({ value: this.probes.message }) }
@@ -3174,8 +3168,8 @@ struct Index {
   @Builder
   memberTools() {
     Row({ space: 8 }) {
-      TextInput({ placeholder: '搜索策略组或节点', text: this.query }).fieldStyle().layoutWeight(1)
-        .accessibilityText('搜索策略组或节点').onChange((value: string) => { this.query = value; })
+      TextInput({ placeholder: this.policyPage === 'nodes' ? '搜索节点名、地区或协议' : '搜索策略组或节点', text: this.query }).fieldStyle().layoutWeight(1)
+        .accessibilityText(this.policyPage === 'nodes' ? '搜索节点名、地区或协议' : '搜索策略组或节点').onChange((value: string) => { this.query = value; })
       Button(this.sortRtt ? '延迟顺序' : '配置顺序', { type: ButtonType.Normal }).fontFamily(BODY).fontSize(13)
         .backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink')).constraintSize({ minHeight: 48 })
         .onClick(() => { this.sortRtt = !this.sortRtt; })
@@ -3205,7 +3199,7 @@ struct Index {
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         Column({ space: 2 }) {
           Text(group.now || EMPTY).fontFamily(BODY).fontSize(14).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
-          Text(this.latency(this.selectedMember(group)?.probe ?? null)).fontFamily(DISPLAY).fontSize(12).fontColor($r('app.color.secondary'))
+          Text(this.probeLabel(this.selectedMember(group))).fontFamily(DISPLAY).fontSize(12).fontColor($r('app.color.secondary'))
         }.alignItems(HorizontalAlign.End).constraintSize({ maxWidth: '42%' })
         Text(this.expanded.includes(group.name) ? '−' : '+').fontFamily(BODY).fontSize(18).fontColor($r('app.color.ink'))
       }.width('100%')
@@ -3239,7 +3233,7 @@ struct Index {
       return member.name + (action || '，查看策略组');
     }
     const claimed = member.claimed ? '，名称地区 ' + region(member.claimed) : '';
-    return `${member.name}，${protocolLabel(member.protocol)}${claimed}，握手 ${this.latency(member.handshake)}，端到端 ${this.latency(member.probe)}，` +
+    return `${member.name}，${protocolLabel(member.protocol)}${claimed}，握手 ${this.latency(member.handshake)}，端到端 ${this.probeLabel(member)}，` +
       `EWMA 成功率 ${successRate(member.success)}，掉线 ${this.count(member.disconnects, ' 次')}，${this.exitReading(member)}` +
       (action || '，查看详情');
   }
@@ -3268,7 +3262,7 @@ struct Index {
             Text(this.measuredLabel(member)).fontFamily(BODY).fontSize(12).fontColor($r('app.color.ink')).textAlign(TextAlign.End)
             seriesTag(protocolLabel(member.protocol), protocolColor(member.protocol))
             Text(`EWMA ${successRate(member.success)}`).fontFamily(DISPLAY).fontSize(11).fontColor($r('app.color.secondary')).textAlign(TextAlign.End)
-            Text(this.latency(member.probe)).fontFamily(DISPLAY).fontWeight(FontWeight.Bolder).fontSize(17)
+            Text(this.probeLabel(member)).fontFamily(DISPLAY).fontWeight(FontWeight.Bolder).fontSize(17)
               .fontColor($r('app.color.ink'))
           }
         } else if (member.name === 'DIRECT' || member.name === 'REJECT' || member.name === 'REJECT-DROP') {

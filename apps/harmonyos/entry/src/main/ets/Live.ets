@@ -101,6 +101,22 @@ function exitLabel(obs: ExitObservation, location: string = region(country(obs.c
   return `${location} │ ${obs.exit_ip} │ ${obs.asn ?? 'ASN 未知'} │ ${new Date(obs.observed_unix_ms).toISOString()}`;
 }
 
+export function matchingMembers(group: Group, query: string, sort: boolean, filter: string = ''): Member[] {
+  const q = query.trim().toLowerCase();
+  const search = q.length > 0 && !group.name.toLowerCase().includes(q);
+  if (!search && !sort && !filter) return group.members;
+  const rows = group.members.filter((m: Member): boolean => {
+    if (filter === 'unknown' && m.measured) return false;
+    if (filter === 'mismatch' && !m.mismatch) return false;
+    if (filter === 'timeout' && !m.timeout) return false;
+    return !search || m.name.toLowerCase().includes(q) || m.protocol.toLowerCase().includes(q) ||
+      protocolLabel(m.protocol).toLowerCase().includes(q) || m.claimed?.toLowerCase() === q ||
+      (!!m.measured && (m.measured.toLowerCase() === q || region(m.measured).includes(q)));
+  });
+  if (sort) rows.sort((a: Member, b: Member): number => (a.probe ?? Number.MAX_VALUE) - (b.probe ?? Number.MAX_VALUE));
+  return rows;
+}
+
 function memberReading(name: string, sampled: number, node?: RawNode): Member {
   const reading: Member = { name: name, protocol: node?.protocol ?? '', probe: node?.probe_rtt_ms ?? null,
     handshake: node?.handshake_rtt_ms ?? null, ewma: node?.ewma_rtt_ms ?? null };
@@ -110,6 +126,7 @@ function memberReading(name: string, sampled: number, node?: RawNode): Member {
   reading.active = node.active_connections;
   reading.samples = node.success_count + node.failure_count || undefined;
   reading.timeout = node.last_error === 'timed_out';
+  if (reading.timeout) reading.probe = null;
   reading.claimed = claimedRegion(name);
   const obs = node.exit_observation;
   reading.verified = exitState(obs, node.exit_failed_unix_ms, sampled);
