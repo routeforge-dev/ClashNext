@@ -122,16 +122,24 @@ internal fun Instrumentation.exerciseProfileSync() {
     val second = yaml.replace("mode: rule", "mode: global").encodeToByteArray()
     val third = "# new remote\n$yaml".encodeToByteArray()
     try {
-        // The real JNI entry must reject an inline credential before any GET, not just
-        // leave it out of a summary. Use literal loopback even on a regression.
+        // Exercise the real JNI entry. Even a regression can only reach loopback.
         val unsafe = File(root, "unsafe")
         check(unsafe.mkdir())
-        File(unsafe, "profile.yaml").writeText("password: $MARKER\n$yaml")
+        val file = File(unsafe, "profile.yaml")
         val input = syncRequest(false).put("action", "push").put("endpoint", "https://127.0.0.1:1/profile.cns")
             .toString().encodeToByteArray()
-        val rejection = checkNotNull(NativeProfile.syncProfile(unsafe.path.encodeToByteArray(), input)).decodeToString()
-        check(JSONObject(rejection).getString("error").contains("invalid profile") && MARKER !in rejection)
-        check(!File(unsafe, CHECKPOINT).exists() && unsafe.deleteRecursively())
+        for (field in listOf(
+            "password: $MARKER",
+            "proxies: [{name: edge, type: http, server: edge.test, port: 80, interface-name: $MARKER}]",
+            "proxies: [{name: edge, type: snell, server: edge.test, port: 443, psk: $MARKER}]"
+        )) {
+            val original = "$field\n$yaml"
+            file.writeText(original)
+            val rejection = checkNotNull(NativeProfile.syncProfile(unsafe.path.encodeToByteArray(), input)).decodeToString()
+            check(JSONObject(rejection).getString("error").contains("invalid profile") && MARKER !in rejection)
+            check(file.readText() == original && !File(unsafe, CHECKPOINT).exists())
+        }
+        check(unsafe.deleteRecursively())
 
         for (s3 in listOf(false, true)) {
             val v1 = checkpoint(s3, 1, first)

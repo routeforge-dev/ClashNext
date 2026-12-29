@@ -58,6 +58,11 @@ are uploaded. The provider can observe the object name, size and access times.
 Sync credentials are never injected into YAML. Profiles with inline passwords,
 proxy UUIDs, authentication lists, tokens, cookies, private or pre-shared keys,
 and URLs with credentials or queries are rejected, including on download.
+This includes Snell PSKs, Tailscale auth keys, SSH private-key passphrases
+and Hysteria 1 XPlus keys. Nodes with `interface-name` or `routing-mark` bind
+to one device. Sync rejects the whole file rather than silently removing a
+binding or creating a plaintext conflict copy of an unsafe remote profile.
+Use a separate portable file. `tun.auto-detect-interface` does not name a device.
 Use a credential-free profile: comments and arbitrary strings are not a secret
 store and are included verbatim. The profile's local `work.yaml.sync.json`
 sidecar holds provider, path, enabled flag, credential reference, strong ETag

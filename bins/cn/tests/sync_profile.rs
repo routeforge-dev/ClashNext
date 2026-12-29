@@ -231,7 +231,7 @@ async fn s3_two_devices_recover_after_offline_and_keep_independent_baselines() {
     let left = a.path().join("selected.yaml");
     let right = b.path().join("selected.yaml");
     let state = b.path().join("selected.yaml.sync.json");
-    let first = b"mixed-port: 7301\n";
+    let first = b"mixed-port: 7301\ntun: {auto-detect-interface: true}\nproxies: [{name: interface-name, type: http, server: edge.test, port: 80}]\nrules: ['MATCH,interface-name']\n";
     let second = b"mixed-port: 7302\n";
     let edits = b"mixed-port: 7303\n";
     fs::write(&left, first).unwrap();
@@ -241,6 +241,11 @@ async fn s3_two_devices_recover_after_offline_and_keep_independent_baselines() {
     assert_eq!(fs::read(&right).unwrap(), first);
     assert!(!b.path().join("local-settings.json").exists());
     let v1 = fs::read(&state).unwrap();
+    let bound = b"proxies: [{name: edge, type: http, server: edge.test, port: 80, routing-mark: 42}]\n";
+    fs::write(&right, bound).unwrap();
+    assert!(run(&b, "push", false).contains("invalid profile"));
+    assert_eq!(fs::read(&right).unwrap(), bound);
+    assert_eq!(fs::read(&state).unwrap(), v1);
     fs::write(&left, second).unwrap();
     fs::write(&right, edits).unwrap();
     assert_eq!(run(&a, "push", true), "pushed");
