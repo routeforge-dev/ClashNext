@@ -45,7 +45,11 @@ struct PortablePolicies: View {
             }
         }
     }
-    @State private var grid = true
+    @State private var preferredGrid: Bool?
+    private var grid: Bool { preferredGrid ?? !typeSize.isAccessibilitySize }
+    private var gridColumns: [GridItem] {
+        typeSize.isAccessibilitySize ? [GridItem(.adaptive(minimum: 220), spacing: 8)] : PortableMember.columns
+    }
     @State private var query = ""
     @State private var sortByRTT = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -82,7 +86,7 @@ struct PortablePolicies: View {
                     InstrumentRule()
                     ForEach(groups) { group in
                         PortableGroup(store: store, snapshot: snapshot, group: group,
-                                      initiallyOpen: group.id == initialGroup, grid: grid)
+                                      initiallyOpen: group.id == initialGroup, columns: grid ? gridColumns : nil)
                         InstrumentRule()
                     }
                 }
@@ -115,7 +119,7 @@ struct PortablePolicies: View {
     }
 
     private func layoutButton(_ value: Bool, _ title: String) -> some View {
-        Button { grid = value } label: {
+        Button { preferredGrid = value } label: {
             Text(title).font(InstrumentType.text(.subheadline).bold()).padding(.horizontal, 14)
                 .frame(minWidth: 56, minHeight: 44)
                 .foregroundStyle(grid == value ? InstrumentPalette.onSignal : .white)
@@ -143,16 +147,16 @@ struct PortablePolicies: View {
                 .instrumentReading(.subheadline, weight: 700)
                 .accessibilityIdentifier("node-result-count")
         }
-        Text(grid && !typeSize.isAccessibilitySize ? "格子顶边为名称标注地区，不代表实测出口。点按查看详情。" : "点按查看实测出口和逐跳路径，不会切换节点。")
+        Text(grid ? "格子顶边为名称标注地区，不代表实测出口。点按查看详情。" : "点按查看实测出口和逐跳路径，不会切换节点。")
             .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+            .accessibilityIdentifier("node-layout-guidance")
         if nodes.isEmpty { InstrumentEmpty(message: "没有匹配的节点。请调整筛选条件。") }
         else {
-            let tiles = grid && !typeSize.isAccessibilitySize
-            let columns = tiles ? PortableMember.columns : [GridItem(.flexible())]
+            let columns = grid ? gridColumns : [GridItem(.flexible())]
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(nodes) { node in
                     Button { selectedNode = RoutingNodeSelection(name: node.name) } label: {
-                        PortableMember(name: node.name, node: node, flag: nil, grid: tiles, snapshot: snapshot)
+                        PortableMember(name: node.name, node: node, flag: nil, grid: grid, snapshot: snapshot)
                     }.buttonStyle(PortablePress()).accessibilityHint("查看节点详情")
                         .accessibilityIdentifier("node-result")
                 }
@@ -166,15 +170,13 @@ private struct PortableGroup: View {
     let snapshot: RuntimeSnapshotV2
     let group: GroupSnapshotV2
     let initiallyOpen: Bool
-    let grid: Bool
+    let columns: [GridItem]?
     @State private var opened: Bool?
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let visible = opened ?? initiallyOpen
         let current = snapshot.routingLeaf(group.now).flatMap { snapshot.nodes[$0] }
-        let tiles = grid && !typeSize.isAccessibilitySize
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 PortableEyebrow(text: group.kind.uppercased(), slash: false, section: .policies,
@@ -196,8 +198,8 @@ private struct PortableGroup: View {
                 .accessibilityValue(visible ? "已展开" : "已收起")
         }.padding(.horizontal, 4).padding(.vertical, 8).frame(minHeight: 60)
         if visible {
-            if tiles {
-                LazyVGrid(columns: PortableMember.columns, spacing: 8) { members(grid: true) }
+            if let columns {
+                LazyVGrid(columns: columns, spacing: 8) { members(grid: true) }
                     .padding(.horizontal, 2).padding(.top, 6).padding(.bottom, 12)
             } else { members(grid: false) }
             if group.isSelectable { SaveGroupSelectionRow(store: store, group: group).padding(.bottom, 8) }
@@ -259,6 +261,8 @@ private struct PortableMember: View {
     let grid: Bool
     let snapshot: RuntimeSnapshotV2
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption2) private var badgeSpace: CGFloat = 16
     private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
 
     var body: some View {
@@ -268,7 +272,7 @@ private struct PortableMember: View {
         let result = name == "DIRECT" ? "直连" : (node?.routingRTT ?? "未采样")
         if grid {
             ZStack(alignment: .bottomTrailing) {
-                Color.clear.aspectRatio(1, contentMode: .fit)
+                if !typeSize.isAccessibilitySize { Color.clear.aspectRatio(1, contentMode: .fit) }
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(name).font(InstrumentType.text(.footnote).bold()).multilineTextAlignment(.trailing)
                     if let node {
@@ -279,7 +283,8 @@ private struct PortableMember: View {
                     }
                     Text(result).instrumentReading(.headline, weight: 700)
                         .accessibilityLabel(node == nil ? result : "端到端 RTT：\(result)")
-                }.padding(6).padding(.top, 16)
+                }.frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(6).padding(.top, badge == nil ? 16 : badgeSpace)
             }
             .background {
                 palette.plane
