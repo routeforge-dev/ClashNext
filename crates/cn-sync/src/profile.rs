@@ -3,6 +3,7 @@ use crate::{
     backend::{Etag, RemoteVault, SyncError},
     decrypt, encrypt, MAX_PLAINTEXT_LEN,
 };
+use cn_ir::model::OutboundSettings;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -130,7 +131,26 @@ fn validate(data: &[u8]) -> Result<(), SyncError> {
     if sensitive(&value) {
         return Err(SyncError::InvalidProfile);
     }
-    cn_ir::clash::import_clash_yaml(text).map_err(|_| SyncError::InvalidProfile)?;
+    drop(value);
+    let profile = cn_ir::clash::import_clash_yaml(text).map_err(|_| SyncError::InvalidProfile)?;
+    // These fields depend on the node type. A name, DNS host or rule provider
+    // with the same spelling is not a binding or a credential.
+    for node in &profile.nodes {
+        if node.interface_name.is_some() || node.routing_mark.is_some() {
+            return Err(SyncError::InvalidProfile);
+        }
+        match &node.settings {
+            OutboundSettings::Snell { .. }
+            | OutboundSettings::Tailscale { auth_key: Some(_), .. }
+            | OutboundSettings::Ssh { private_key_passphrase: Some(_), .. } => {
+                return Err(SyncError::InvalidProfile);
+            }
+            OutboundSettings::Hysteria { obfs: Some(key), .. } if !key.is_empty() => {
+                return Err(SyncError::InvalidProfile);
+            }
+            _ => {}
+        }
+    }
     Ok(())
 }
 
@@ -718,6 +738,52 @@ mod tests {
             let text = format!("mixed-port: 4321\nproxies: [{{{key}: secret}}]\n");
             let value = serde_yaml::from_str(&text).unwrap();
             assert!(sensitive(&value));
+        }
+    }
+
+    #[test]
+    fn local_bindings_and_protocol_keys_never_reach_the_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("device.yaml");
+        let remote = Race { changed: Cell::new(false), winner: Vec::new() };
+        for node in [
+            "type: http, server: edge.test, port: 80, interface-name: private-adapter",
+            "type: socks5, server: edge.test, port: 1080, routing-mark: 0",
+            "type: snell, server: edge.test, port: 443, psk: private-fixture",
+            "type: tailscale, auth-key: private-fixture",
+            "type: ssh, server: edge.test, port: 22, username: test, private-key-passphrase: private-fixture",
+            "type: hysteria, server: edge.test, port: 443, obfs: private-fixture",
+        ] {
+            let yaml = format!("proxies: [{{name: edge, {node}}}]\nrules: ['MATCH,edge']\n");
+            cn_ir::clash::import_clash_yaml(&yaml).unwrap();
+            std::fs::write(&file, &yaml).unwrap();
+            let err = sync(&remote, &file, settings(), b"pw", Action::Push).unwrap_err();
+            assert!(matches!(err, SyncError::InvalidProfile));
+            assert!(!format!("{err:?} {err}").contains("private-"));
+            assert!(!remote.changed.get());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), yaml);
+        }
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn unportable_remote_is_not_published_even_after_a_racing_put() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("device.yaml");
+        let local = b"mixed-port: 1234\n";
+        std::fs::write(&file, local).unwrap();
+        let remote = Race {
+            changed: Cell::new(false),
+            winner: encrypt(b"proxies: [{name: edge, type: http, server: edge.test, port: 80, interface-name: private-adapter}]", b"pw").unwrap(),
+        };
+        for action in [Action::Push, Action::Pull, Action::Status, Action::Inspect] {
+            assert!(matches!(
+                sync(&remote, &file, settings(), b"pw", action),
+                Err(SyncError::InvalidProfile)
+            ));
+            assert!(remote.changed.get());
+            assert_eq!(std::fs::read(&file).unwrap(), local);
+            assert_eq!(dir.path().read_dir().unwrap().count(), 1);
         }
     }
 
