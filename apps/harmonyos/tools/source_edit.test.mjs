@@ -393,7 +393,7 @@ async function loadLive() {
   });
   try { return await import(live.href); } finally { hooks.deregister(); }
 }
-const { project, describeRoute, homePolicyGroup } = await loadLive();
+const { project, describeRoute, homePolicyGroup, matchingMembers } = await loadLive();
 
 test('Home and the card follow rule groups, never a synthetic GLOBAL or a stale group from another mode', () => {
   const group = name => ({ name, kind: 'select', all: ['DIRECT'], now: 'DIRECT' });
@@ -438,6 +438,23 @@ function published(nodes, groups = {}, connections = []) {
   return JSON.parse(JSON.stringify(view));
 }
 
+test('node search separates declared and current regions and sorts zero before timed out readings', () => {
+  const members = published({
+    '新加坡 04': { ...exitNode('jp'), probe_rtt_ms: 20 },
+    '中转': { ...exitNode('hk'), probe_rtt_ms: 0 },
+    '日本 / 香港': { ...exitNode('de', sampledAt - 86400000), protocol: 'naive', probe_rtt_ms: 1, last_error: 'timed_out' }
+  }).ungrouped;
+  const group = { name: '办公', kind: 'select', now: '中转', members };
+  const names = (q, filter = '') => matchingMembers(group, q, true, filter).map(m => m.name);
+  assert.deepEqual(names('  jP ', 'mismatch'), ['新加坡 04']);
+  assert.deepEqual(names('sg'), ['新加坡 04']);
+  assert.deepEqual(names('香港', 'unknown'), ['日本 / 香港']);
+  assert.deepEqual(names('hk', 'unknown'), []);
+  assert.deepEqual(names('de'), []);
+  assert.deepEqual(names('NaïveProxy', 'timeout'), ['日本 / 香港']);
+  assert.deepEqual(names('办公'), ['中转', '新加坡 04', '日本 / 香港']);
+  assert.deepEqual(members.map(m => m.probe), [20, 0, null]);
+});
 test('node publication discards future evidence before deciding failures, expiry and the measured color', () => {
   const day = 86400000;
   for (const [observed, failed, expected] of [
