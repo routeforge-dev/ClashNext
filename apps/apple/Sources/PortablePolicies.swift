@@ -47,8 +47,10 @@ struct PortablePolicies: View {
     }
     @State private var preferredGrid: Bool?
     private var grid: Bool { preferredGrid ?? !typeSize.isAccessibilitySize }
+    private static let largeColumns = [GridItem(.adaptive(minimum: 260), spacing: 8)]
+    private static let singleColumn = [GridItem(.flexible())]
     private var gridColumns: [GridItem] {
-        typeSize.isAccessibilitySize ? [GridItem(.adaptive(minimum: 220), spacing: 8)] : PortableMember.columns
+        typeSize.isAccessibilitySize ? Self.largeColumns : PortableMember.columns
     }
     @State private var query = ""
     @State private var sortByRTT = false
@@ -152,7 +154,7 @@ struct PortablePolicies: View {
             .accessibilityIdentifier("node-layout-guidance")
         if nodes.isEmpty { InstrumentEmpty(message: "没有匹配的节点。请调整筛选条件。") }
         else {
-            let columns = grid ? gridColumns : [GridItem(.flexible())]
+            let columns = grid && !(typeSize.isAccessibilitySize && nodes.count == 1) ? gridColumns : Self.singleColumn
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(nodes) { node in
                     Button { selectedNode = RoutingNodeSelection(name: node.name) } label: {
@@ -278,11 +280,14 @@ private struct PortableMember: View {
                     if let node {
                         if node.name != name { Text("› \(node.name)").font(InstrumentType.text(.caption2)) }
                         Text("EWMA \(node.portableSuccess)").instrumentReading(.caption2).foregroundStyle(palette.inkSecondary)
-                        Text(node.routingHealthLabel).font(InstrumentType.text(.caption))
-                            .accessibilityLabel("可用性：\(node.routingHealthLabel)")
+                        Text("可用性：\(node.routingHealthLabel)").font(InstrumentType.text(.caption))
                     }
-                    Text(result).instrumentReading(.headline, weight: 700)
-                        .accessibilityLabel(node == nil ? result : "端到端 RTT：\(result)")
+                    if typeSize.isAccessibilitySize && node != nil {
+                        Text("端到端 RTT：\(result)").instrumentReading(.subheadline, weight: 700)
+                    } else {
+                        Text(result).instrumentReading(.headline, weight: 700)
+                            .accessibilityLabel(node == nil ? result : "端到端 RTT：\(result)")
+                    }
                 }.frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(6).padding(.top, badge == nil ? 16 : badgeSpace)
             }
