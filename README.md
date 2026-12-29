@@ -40,7 +40,14 @@ These are running applications on GitHub Actions desktops, simulators and an And
     <td width="33%" align="center"><b>Android</b><br><a href="docs/screenshots/native-android.png"><img src="docs/screenshots/native-android.png" alt="Android VPN session with live counters and the current policy" width="100%"></a></td>
     <td width="40%" align="center"><b>iPad</b><br><a href="docs/screenshots/native-ipad.png"><img src="docs/screenshots/native-ipad.png" alt="iPad overview showing policy traffic, shortcuts and routing mode" width="100%"></a></td>
   </tr>
+  <tr>
+    <td align="center"><b>iPhone · Region search</b><br><a href="docs/screenshots/native-ios-nodes.png"><img src="docs/screenshots/native-ios-nodes.png" alt="One of five nodes matches HK. The grid and list controls wrap below the summary." width="100%"></a></td>
+    <td align="center"><b>Android · Protocol search</b><br><a href="docs/screenshots/native-android-nodes.png"><img src="docs/screenshots/native-android-nodes.png" alt="Dark mode: the HTTP search matches one node with no verified exit or latency sample" width="100%"></a></td>
+    <td align="center"><b>iPad · Region search</b><br><a href="docs/screenshots/native-ipad-nodes.png"><img src="docs/screenshots/native-ipad-nodes.png" alt="The Hong Kong SOCKS5 node matches HK, with the layout controls at the right edge of the reading column" width="100%"></a></td>
+  </tr>
 </table>
+
+The [iPhone and iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52470581345) search matches the sample node’s declared region. [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52454683332) matches its test node by protocol. Neither result verifies the exit location.
 
 ### Terminal
 

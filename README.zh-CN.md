@@ -40,7 +40,14 @@ ClashNext 的 macOS、Windows、Linux、iOS、Android 和 HarmonyOS NEXT 原生�
     <td width="33%" align="center"><b>Android</b><br><a href="docs/screenshots/native-android.png"><img src="docs/screenshots/native-android.png" alt="Android VPN 连接中的实时计数与当前策略" width="100%"></a></td>
     <td width="40%" align="center"><b>iPad</b><br><a href="docs/screenshots/native-ipad.png"><img src="docs/screenshots/native-ipad.png" alt="iPad 总览中的策略流量、快捷入口与路由模式" width="100%"></a></td>
   </tr>
+  <tr>
+    <td align="center"><b>iPhone · 按地区搜索</b><br><a href="docs/screenshots/native-ios-nodes.png"><img src="docs/screenshots/native-ios-nodes.png" alt="输入 HK 后匹配 5 个节点中的 1 个，格子和列表切换按钮在摘要下方换行" width="100%"></a></td>
+    <td align="center"><b>Android · 按协议搜索</b><br><a href="docs/screenshots/native-android-nodes.png"><img src="docs/screenshots/native-android-nodes.png" alt="深色模式下按 HTTP 匹配到 1 个节点，出口未核验、延迟未采样" width="100%"></a></td>
+    <td align="center"><b>iPad · 按地区搜索</b><br><a href="docs/screenshots/native-ipad-nodes.png"><img src="docs/screenshots/native-ipad-nodes.png" alt="输入 HK 匹配到香港 SOCKS5 节点，布局切换按钮靠阅读列右侧显示" width="100%"></a></td>
+  </tr>
 </table>
+
+[iPhone 和 iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52470581345) 按示例节点的标称地区匹配，[Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52454683332) 按测试节点的协议匹配。两种搜索结果都不代表已核验出口地区。
 
 ### 终端
 
