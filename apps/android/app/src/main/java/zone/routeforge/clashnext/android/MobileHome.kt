@@ -329,8 +329,7 @@ internal fun JSONObject.homePolicyGroup(mode: String?): String? {
         }
         Reading("路由模式 / $modeLabel")
         if (group != null && snapshot != null) snapshot.resolvedNode(group)?.let { node ->
-            Reading("握手 ${node.latency("handshake_rtt_ms")} │ 端到端探测 ${node.latency("probe_rtt_ms")} │ RTT EWMA ${node.latency("ewma_rtt_ms")}")
-            Reading(node.reliability())
+            NodeMetrics(node)
             val exit = NodeExit(node, snapshot.countValue("sampled_unix_ms"))
             NodeTags(exit)
             Reading(node.pathSummary())
