@@ -26,33 +26,35 @@ The workspace license (`MIT OR Apache-2.0`) applies to ClashNext code. Dependenc
 | Component | Responsibility |
 |---|---|
 | `crates/cn-ir` | Canonical Intermediate Representation (`IrProfile`, `OutboundNode`, `OutboundGroup`, `RuleSpec`, `DnsConfig`, `MeshConfig`), Clash YAML / Sing-box JSON / Surge `.conf` / share-URI parsers, 3-layer non-destructive Override Pipeline, and bidirectional Clash YAML ⇄ Sing-box JSON compilers. |
-| `crates/cn-rules` | Compiles `RuleSpec` lists into deterministic `CNRB` v1 binary blobs (`magic = b"CNRB"`, version `1`, SHA-256 header digest, indexed domain/suffix/port/IPv4/IPv6 CIDR tables) and evaluates queries via zero-copy `memmap2::Mmap`. |
+| `crates/cn-rules` | Compiles ordered rules into deterministic `CNRB` indexes and evaluates queries against a memory-mapped or in-memory table. |
 | `crates/cn-dns` | Bidirectional Fake-IPv4 (`198.18.0.0/15`) & Fake-IPv6 (`fc00::/18`) bounded LRU allocator with `on_memory_warning` eviction, raw DNS wire responder (`hickory-proto`), and Split DNS router (`*.ts.net` MagicDNS ➔ Direct ➔ Verified `tls://` DoT & `https://` RFC 8484 DoH). |
 | `crates/cn-mesh` | Userspace WireGuard (`boringtun`), **AmneziaWG 1.5** packet obfuscator (`Jc/Jmin/Jmax`, `S1/S2`, `H1–H4` header rewiring), Cloudflare WARP `reserved` header support, and Tailscale TS2021 control/MagicDNS/route coordinator. |
 | `crates/cn-dataplane` | Unified mixed HTTP/SOCKS5/UDP inbound listener, userspace L3 TUN packet engine (`smoltcp` TCP + port-53 DNS intercept + stateful UDP NAT), TLS SNI & HTTP Host sniffer, native Rust outbound connectors with acyclic `dialer-proxy` chaining, `Select`/`Fallback`/`UrlTest`/`LoadBalance`/`SmartEwma` policy groups, active prober, 60s traffic ring buffer, live connection table, loopback HTTP REST & JSON-line controllers, and `#[cfg(feature = "direct_edition")]` `BridgeSupervisor`. |
 | `crates/cn-updater` | Ed25519 manifest signature verifier (`ring::signature::ED25519`), SHA-256 payload verification, atomic Slot A / Slot B `CNRB` rule installation, 10-second health observation window, and automatic corruption rollback. |
 | `crates/cn-sync` | Client-encrypted `CNS1` vaults, local compare-and-swap storage, a loopback vault server, and [manual WebDAV/S3 profile sync](SYNC.md) with conditional writes and conflict copies. |
-| `crates/cn-client` | Shared versioned JSON contract ([`CLIENT-CONTRACT.md`](CLIENT-CONTRACT.md)) unifying profile inspection, SHA-256 `profile_id`, untruncated rule decisions, redacted error categories, and (Stage S3) live runtime snapshots across CLI and native apps. |
-| `crates/cn-ffi` | Cross-platform C ABI (`cn_profile_inspect_json`, `cn_cnrb_query_json`, `cn_compile_cnrb_file`, `cn_runtime_*`, `cn_tun_*`) shared across macOS, iOS, Android NDK, Windows, and Linux with explicit `on_memory_warning` hooks. |
+| `crates/cn-client` | Shared [JSON contracts](CLIENT-CONTRACT.md): offline profile inspection (v1), live snapshots, route traces and profile diffs (v3). |
+| `crates/cn-ffi` | [C ABI](../crates/cn-ffi/include/cn_profile.h) for inspection, `cn_profile_sync_json`, rule compilation and queries, and `cn_runtime_*` / `cn_tun_*` sessions. |
 | `bins/cn` | Task-first CLI (`rules`, `profile`, `latency`, `dns`, `proxy`, `doctor`, `sync`), interactive node selector (`cn cui`), and full-screen terminal console (`cn tui`). |
 
 ---
 
-## 3. Binary Format: `CNRB` v1 (ClashNext Rule Blob)
+## 3. Binary Format: `CNRB` (ClashNext Rule Blob)
+
+The [reader](../crates/cn-rules/src/cnrb.rs) accepts versions 1–3. The compiler writes v2 unless a rule uses `PROTOCOL`, `URL-REGEX`, `USER-AGENT` or `SUBNET`, including inside a logical expression. Those predicates require v3. The file version is independent of the client JSON schema.
 
 ```text
 Offset  Size   Field
 0       4      Magic: b"CNRB"
-4       2      Version: u16 LE (1)
-6       2      Flags: u16 LE
+4       2      Version: u16 LE
+6       2      Flags: u16 LE (0)
 8       4      Rule Count: u32 LE
 12      4      Payload Byte Length: u32 LE
 16      32     SHA-256 Digest of Payload Bytes
-48      N      Indexed Domain/Suffix/CIDR/Port Tables + String Arena
+48      N      Rule directory, predicate indexes and string arena
 ```
 
-- Validated on open via header and full SHA-256 payload verification.
-- Loaded in `NEPacketTunnelProvider` and `ProxyRuntime` via `memmap2::MmapOptions::new().map(&file)`, keeping rule tables backed by clean file pages rather than dirty heap allocations.
+- The digest covers the payload, not the header. The reader checks lengths, flags, version and predicate compatibility separately.
+- Keep a mapped file immutable. With standalone `--cnrb`, reloading a profile rechecks the rule targets without switching mappings. Signed rule updates use a separate slot-based workflow.
 
 ---
 
