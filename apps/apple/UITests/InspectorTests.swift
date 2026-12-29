@@ -510,6 +510,58 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testLargeTextLayoutChoiceMatchesTheVisibleNodeReading() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--load-sample", "--start-local-runtime", "-client.takeover", "localPort",
+                               "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityLarge.rawValue]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["local-runtime-active-badge"].firstMatch.waitForExistence(timeout: 15))
+        try selectTab("策略", in: app)
+        let list = app.buttons["列表"].firstMatch
+        let grid = app.buttons["格子"].firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        XCTAssertTrue(list.isSelected)
+        try tapEnabled("policy-节点", in: app)
+        let field = app.textFields["搜索节点名、地区或协议"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        XCTAssertTrue(list.isSelected && !grid.isSelected)
+        let summary = app.staticTexts["node-exit-summary"].firstMatch
+        XCTAssertTrue(summary.label.contains("暂无可比较地区"))
+        for choice in [grid, list] {
+            XCTAssertGreaterThanOrEqual(choice.frame.height, minimumTouchExtent)
+            XCTAssertFalse(choice.frame.intersects(summary.frame))
+        }
+        field.tap()
+        field.typeText("hk\n")
+        let count = app.staticTexts["node-result-count"].firstMatch
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "匹配 1 / 5", timeout: 10))
+        let guidance = app.staticTexts["node-layout-guidance"].firstMatch
+        let node = app.buttons["node-result"].firstMatch
+        for tiles in [true, false] {
+            let choice = tiles ? grid : list
+            if !choice.isHittable { app.swipeDown() }
+            choice.tap()
+            XCTAssertTrue(choice.isSelected)
+            XCTAssertEqual(count.label, "匹配 1 / 5")
+            XCTAssertEqual(guidance.label.contains("格子顶边"), tiles)
+            if !node.isHittable { app.swipeUp() }
+            XCTAssertTrue(node.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            XCTAssertTrue(node.label.contains("香港 SOCKS5"))
+            XCTAssertEqual(node.label.contains("握手 RTT"), !tiles)
+            XCTAssertGreaterThanOrEqual(node.frame.minX, app.frame.minX)
+            XCTAssertLessThanOrEqual(node.frame.maxX, app.frame.maxX)
+            capture(tiles ? "Nodes-large-grid" : "Nodes-large-list", app: app)
+        }
+        let clear = app.buttons["清除搜索"].firstMatch
+        if !clear.isHittable { app.swipeDown() }
+        clear.tap()
+        XCTAssertTrue(count.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(list.isSelected)
+    }
+
+    @MainActor
     func testNodeRegionQuerySurvivesLayoutAndClearKeepsFilter() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
