@@ -71,6 +71,10 @@ struct NodeExitCounts {
     private(set) var verified = 0, stale = 0, failed = 0, missing = 0, unconfirmed = 0, comparable = 0
     private var conflicts = 0
     var mismatches: Int? { comparable == 0 ? nil : conflicts }
+    var comparisonSummary: String {
+        guard let mismatches else { return "暂无可比较地区" }
+        return "出口不符 \(mismatches) / 可比 \(comparable)"
+    }
 
     init(_ nodes: some Sequence<RuntimeNodeSnapshotV2>, at time: UInt64) {
         for node in nodes {

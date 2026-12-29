@@ -238,8 +238,8 @@ private enum class Transfer(val label: String, val series: Series) {
     }
 }
 
-internal enum class PolicySection(val title: String, val icon: MobileIcon) {
-    Groups("策略组", MobileIcon.Policies), Nodes("节点", MobileIcon.Nodes), Rules("规则", MobileIcon.Rules), Dns("DNS", MobileIcon.Dns)
+internal enum class PolicySection(val title: String) {
+    Groups("策略组"), Nodes("节点"), Rules("规则"), Dns("DNS")
 }
 
 @Composable private fun HomeMode(inspector: ProfileInspector, vpn: VpnState, command: (Command) -> Unit,

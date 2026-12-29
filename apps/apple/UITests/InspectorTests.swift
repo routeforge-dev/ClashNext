@@ -516,6 +516,13 @@ final class InspectorTests: XCTestCase {
         tapMakingVisible(app.buttons["home-节点"].firstMatch, in: app)
         let query = app.textFields["搜索节点名、地区或协议"].firstMatch
         XCTAssertTrue(query.waitForExistence(timeout: 10))
+        let summary = app.staticTexts["node-exit-summary"].firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        XCTAssertTrue(summary.label.contains("暂无可比较地区"))
+        let action = app.buttons["自动组测速"].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(action.frame.minX, app.frame.midX)
+        XCTAssertGreaterThanOrEqual(action.frame.height, 44)
         query.tap()
         query.typeText(" hK \n")
         let count = app.staticTexts["node-result-count"].firstMatch

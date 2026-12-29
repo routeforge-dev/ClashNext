@@ -975,6 +975,13 @@ def exercise_node_search(dark):
         fixture.tap(button)
 
     theme = 'dark' if dark else 'light'
+    heading = fixture.app('路由策略')
+    action = fixture.app('自动组测速')
+    x0, y0, x1, y1 = map(int, re.findall(r'\d+', heading.get('bounds')))
+    left, top, right, bottom = map(int, re.findall(r'\d+', action.get('bounds')))
+    if not (x1 < left and left > 540 and min(y1, bottom) > max(y0, top)):
+        raise RuntimeError(f'Policy toolbar overlaps or lost its trailing action: {heading.get("bounds")}, {action.get("bounds")}')
+    fixture.app('暂无可比较地区')
     enter('jP')
     fixture.app('匹配 0 / 1')
     fixture.app('没有匹配的节点，请调整筛选或搜索词。')
@@ -989,6 +996,11 @@ def exercise_node_search(dark):
     fixture.app('匹配 1 / 1')
     fixture.app('HTTP(S) 探测 未采样')
     capture('node-search-' + theme, dark, output=SYSTEM_CONTROLS)
+    with Image.open(SYSTEM_CONTROLS / f'node-search-{theme}.png') as shot:
+        title = shot.convert('RGB').crop((x0, y0, x1, y1))
+        expected = tuple(bytes.fromhex('90B5FF' if dark else '2256AE'))
+        if not any(rgb == expected and amount >= 20 for amount, rgb in title.getcolors(title.width * title.height)):
+            raise RuntimeError('The node section lost the Policies heading ink')
     fixture.click('超时')
     fixture.app('匹配 0 / 1')
     clear()

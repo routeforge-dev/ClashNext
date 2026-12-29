@@ -56,9 +56,10 @@ struct PortablePolicies: View {
         if page == .groups || page == .nodes {
             InstrumentActionRow {
                 if page == .nodes, let snapshot = store.snapshot {
-                    let mismatched = snapshot.nodes.values.lazy.filter { NodeFilter.mismatch.includes($0, at: snapshot.sampled_unix_ms) }.count
+                    let exits = NodeExitCounts(snapshot.nodes.values, at: snapshot.sampled_unix_ms)
                     let health = RoutingAvailability(snapshot.nodes.values)
-                    Text("\(health.total) 节点 │ \(health.summary) │ \(mismatched) 出口不符").font(InstrumentType.text(.footnote))
+                    Text("\(health.total) 节点 │ \(health.summary) │ \(exits.comparisonSummary)")
+                        .font(InstrumentType.text(.footnote)).accessibilityIdentifier("node-exit-summary")
                 } else { Text(page == .groups ? "已选策略 · 端到端 RTT" : "节点 · 端到端 RTT").font(InstrumentType.text(.footnote)) }
                 HStack(spacing: 0) {
                     layoutButton(true, "格子")

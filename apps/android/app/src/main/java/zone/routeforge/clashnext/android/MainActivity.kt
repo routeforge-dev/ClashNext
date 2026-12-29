@@ -368,8 +368,7 @@ internal val Phase.label: String get() = when (this) {
                         Text("该功能在当前设备不可用", Modifier.weight(1f).padding(start = 16.dp))
                         TextButton(onClick = { unavailable = false }) { Text("关闭") }
                     }
-                } else PageHeader(if (page == Page.Policy) section.icon else page.icon,
-                    if (page == Page.Policy && section != PolicySection.Groups) section.title else page.tab, page.title) {
+                } else PageHeader(page.icon, page.tab, page.title) {
                     when (page) {
                         Page.Profile -> Pill("工具与设置", small = true) { settings(false) }
                         Page.Policy -> vpn.probes?.let { probes -> ProbeButton(probes) }
@@ -571,7 +570,7 @@ private fun enhancementNames(caps: RuntimeCapabilities) = buildList {
 
 @Composable private fun ProbeButton(probes: HealthProbes) {
     var open by remember(probes.session) { mutableStateOf(false) }
-    Pill("测速", small = true) { open = true }
+    Pill("自动组测速", small = true) { open = true }
     if (open) Dialog(onDismissRequest = { open = false }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Panel("定期测速", "SPEED TEST", TitleInk.Nodes) {
