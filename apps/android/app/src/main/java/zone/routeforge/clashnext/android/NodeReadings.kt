@@ -83,7 +83,7 @@ internal class NodeExit(val node: JSONObject, sample: Long?) {
 internal fun JSONObject.successRate(): String = countValue("success_ewma_ppm")?.takeIf { it <= 1_000_000L }
     ?.let { percent(it, 1_000_000L) } ?: "未采样"
 
-internal fun JSONObject.reliability() = "成功率 EWMA ${successRate()} │ 掉线 ${countValue("disconnect_count")?.let { "$it 次" } ?: "未采样"}"
+internal fun JSONObject.disconnectCount() = countValue("disconnect_count")?.let { "$it 次" } ?: "未采样"
 
 internal fun JSONObject.connectionRecord(): String {
     val success = countValue("success_count")
@@ -132,15 +132,29 @@ private fun lineSeries(kind: String?) = when (kind) {
     else -> Series.Slate
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun NodeMetrics(node: JSONObject, showProbe: Boolean = true) {
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Reading("握手 RTT ${node.latency("handshake_rtt_ms")}")
+        if (showProbe) Reading("端到端 RTT ${node.latency("probe_rtt_ms")}")
+        Reading("RTT EWMA ${node.latency("ewma_rtt_ms")}")
+        Reading("最近 RTT ${node.latency("last_rtt_ms")}")
+        Reading("成功率 EWMA ${node.successRate()}")
+        Reading("掉线 ${node.disconnectCount()}")
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun NodeDetails(node: JSONObject, sample: Long?) {
     val exit = NodeExit(node, sample)
     PairedLabel("01", "节点", TitleInk.Nodes)
     NodeTags(exit)
-    Reading("活动连接 ${node.countValue("active_connections") ?: "未采样"} │ UDP ${if (node.optBoolean("udp")) "支持" else "不支持"}")
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Reading("活动连接 ${node.countValue("active_connections") ?: "未采样"}")
+        Reading("UDP ${if (node.optBoolean("udp")) "支持" else "不支持"}")
+    }
     PairedLabel("02", "延迟与稳定性", TitleInk.Nodes)
-    Reading("握手 RTT ${node.latency("handshake_rtt_ms")} │ 端到端 RTT ${node.latency("probe_rtt_ms")}")
-    Reading("最近 ${node.latency("last_rtt_ms")} │ RTT EWMA ${node.latency("ewma_rtt_ms")}")
-    Reading(node.reliability())
+    NodeMetrics(node)
     Reading("成功率按实际连接加权，掉线按意外断开的次数计。")
     PairedLabel("03", "最近记录", TitleInk.Nodes)
     Reading(node.connectionRecord())

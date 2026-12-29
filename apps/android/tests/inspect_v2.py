@@ -980,6 +980,18 @@ def exercise_node_search(dark, *, large=False):
         touch_bounds(button)
         fixture.tap(button)
 
+    def check_metric_rows(probe):
+        labels = (probe, '握手 RTT', 'RTT EWMA', '最近 RTT', '成功率 EWMA', '掉线')
+        boxes = {fixture.label(n): tuple(map(int, re.findall(r'-?\d+', n.get('bounds')))) for n in fixture.tree()
+                 if n.get('package') == fixture.PACKAGE and fixture.label(n).endswith(' 未采样')}
+        for label in labels:
+            box = boxes.get(label + ' 未采样')
+            if not box:
+                raise RuntimeError(f'Missing node metric and value: {label}')
+            left, top, right, bottom = box
+            if not (0 <= left < right <= 720 and 20 * density <= bottom - top <= 36 * density):
+                raise RuntimeError(f'Large node metric wrapped or clipped: {label} {box}')
+
     theme = ('large-' if large else '') + ('dark' if dark else 'light')
     heading = fixture.app('路由策略')
     action = fixture.app('自动组测速')
@@ -1044,6 +1056,16 @@ def exercise_node_search(dark, *, large=False):
     fixture.app('匹配 1 / 1')
     fixture.app('HTTP(S) 探测 未采样')
     capture('node-search-' + theme, dark, output=SYSTEM_CONTROLS)
+    if large:
+        check_metric_rows('HTTP(S) 探测')
+        fixture.click('edge')
+        fixture.app('端到端 RTT 未采样')
+        (SYSTEM_CONTROLS / f'node-detail-{theme}.png').write_bytes(subprocess.check_output(
+            ['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
+        check_metric_rows('端到端 RTT')
+        fixture.click('关闭')
+        fixture.app('匹配 1 / 1')
+        print('Large node metrics: six complete readings in list and detail, filtered result restored', flush=True)
     with Image.open(SYSTEM_CONTROLS / f'node-search-{theme}.png') as shot:
         title = shot.convert('RGB').crop((x0, y0, x1, y1))
         expected = tuple(bytes.fromhex('90B5FF' if dark else '2256AE'))
@@ -1583,7 +1605,8 @@ def main():
         app('节点观测 / 1')
         exercise_node_search(dark)
         app('HTTP(S) 探测 未采样', scroll=True)
-        app('成功率 EWMA 未采样 │ 掉线 未采样', scroll=True)
+        app('成功率 EWMA 未采样', scroll=True)
+        app('掉线 未采样', scroll=True)
         app('出口 IP / ASN · 未观测', scroll=True)
         capture('metrics-' + ('dark' if dark else 'light'), dark)
     open_tools()

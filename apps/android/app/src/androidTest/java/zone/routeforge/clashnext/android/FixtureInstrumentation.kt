@@ -549,7 +549,8 @@ class FixtureInstrumentation : Instrumentation() {
         check(dns.results.single { it.label == "本地" }.series == Series.Steel)
         check(dns.results.single { it.label == "Fake-IP" }.value == 2L)
         val node = org.json.JSONObject("""{"name":"新加坡 04","ewma_rtt_ms":32}""")
-        check(node.successRate() == "未采样" && node.exitState(10) == ExitState.Unknown && NodeExit(node, 10).mismatch == null)
+        check(node.successRate() == "未采样" && node.disconnectCount() == "未采样")
+        check(node.exitState(10) == ExitState.Unknown && NodeExit(node, 10).mismatch == null)
         node.put("healthy", true).put("success_count", 0).put("failure_count", 0)
             .put("last_sample_unix_ms", 1).put("handshake_rtt_ms", 0)
         check(node.connectionRecord() == "未采样")
@@ -562,7 +563,7 @@ class FixtureInstrumentation : Instrumentation() {
         node.put("success_count", 0).put("failure_count", 1).remove("last_sample_unix_ms")
         check(node.connectionRecord() == "成功 0 │ 失败 1")
         node.put("success_ewma_ppm", 0).put("disconnect_count", 0).put("exit_failed_unix_ms", 2)
-        check(node.successRate() == "0.0%" && "掉线 0 次" in node.reliability() && node.exitState(10) == ExitState.Failed)
+        check(node.successRate() == "0.0%" && node.disconnectCount() == "0 次" && node.exitState(10) == ExitState.Failed)
         node.put("exit_observation", org.json.JSONObject("""{"observed_unix_ms":3,"country_code":"HK"}"""))
         check(NodeExit(node, 10).mismatch == true && node.exitState(10) == ExitState.Verified && node.exitState(86_400_004) == ExitState.Expired)
     }

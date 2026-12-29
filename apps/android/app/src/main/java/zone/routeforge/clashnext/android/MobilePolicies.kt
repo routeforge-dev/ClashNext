@@ -28,9 +28,11 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -161,21 +163,22 @@ internal fun exitSummary(nodes: JSONObject, sample: Long?): List<String> {
                     Text("EWMA ${exit.node.successRate()}", fontSize = 11.sp, lineHeight = 15.sp, color = colors.onSurfaceVariant)
                 }
             }
-            Text(latency, style = if (latency.endsWith(" ms")) FigureStyle.copy(fontSize = 17.sp)
-                else MaterialTheme.typography.titleMedium)
-            if (!grid && exit != null) NodeFacts(exit)
+            val latencyStyle = if (latency.endsWith(" ms")) FigureStyle.copy(fontSize = 17.sp)
+                else MaterialTheme.typography.titleMedium
+            if (!grid && exit != null) {
+                NodeTags(exit)
+                Text(buildAnnotatedString {
+                    append("HTTP(S) 探测 ")
+                    withStyle(latencyStyle.toSpanStyle()) { append(latency) }
+                }, style = MaterialTheme.typography.titleMedium)
+                NodeMetrics(exit.node, showProbe = false)
+                Reading(exit.label)
+                Reading(exit.node.pathSummary())
+            } else {
+                Text(latency, style = latencyStyle)
+            }
         }
     }
-}
-
-@Composable private fun NodeFacts(exit: NodeExit) {
-    val node = exit.node
-    NodeTags(exit)
-    Text("HTTP(S) 探测 ${node.latency("probe_rtt_ms")}")
-    Reading("握手 RTT ${node.latency("handshake_rtt_ms")} │ RTT EWMA ${node.latency("ewma_rtt_ms")} │ 最近 ${node.latency("last_rtt_ms")}")
-    Reading(node.reliability())
-    Reading(exit.label)
-    Reading(node.pathSummary())
 }
 
 private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, grid: Boolean, cellHeight: Dp,
