@@ -988,17 +988,34 @@ def exercise_node_search(dark, *, large=False):
     if large:
         if not (y1 <= top and x0 <= left < right <= 720):
             raise RuntimeError(f'Large policy action must wrap below title: {heading.get("bounds")}, {action.get("bounds")}')
-        controls = {}
-        for node in fixture.tree():
-            if node.get('package') == fixture.PACKAGE and node.get('clickable') == 'true':
-                for child in node.iter('node'):
-                    label = fixture.label(child)
-                    if label in ('格子', '列表', '自动组测速'):
-                        controls[label] = touch_bounds(node)
-        grid, rows = controls['格子'], controls['列表']
-        if not (controls['自动组测速'][3] <= grid[1] and grid[2] <= rows[0] and rows[2] <= 720
+        # A selected Compose radio button need not expose a click action. Measure
+        # each target while it is the alternative, then verify the selection moves.
+        def target(label, selected=False):
+            def matches(node):
+                if node.get('package') != fixture.PACKAGE or node.get('enabled') != 'true':
+                    return False
+                if selected:
+                    if node.get('checked') != 'true' and node.get('selected') != 'true':
+                        return False
+                elif node.get('clickable') != 'true':
+                    return False
+                return any(fixture.label(child) == label for child in node.iter('node'))
+            return fixture.wait(matches, f'large node control {label}, selected={selected}')
+
+        action_box = touch_bounds(target('自动组测速'))
+        fixture.click('列表')
+        target('列表', selected=True)
+        grid_button = target('格子')
+        grid = touch_bounds(grid_button)
+        fixture.tap(grid_button)
+        target('格子', selected=True)
+        list_button = target('列表')
+        rows = touch_bounds(list_button)
+        if not (action_box[3] <= grid[1] and grid[2] <= rows[0] and rows[2] <= 720
                 and grid[1] == rows[1] and grid[3] == rows[3]):
-            raise RuntimeError(f'Large layout controls clipped or overlapping: {controls}')
+            raise RuntimeError(f'Large controls clipped or overlapping: {action_box}, {grid}, {rows}')
+        fixture.tap(list_button)
+        target('列表', selected=True)
     elif not (x1 < left and left > 540 and min(y1, bottom) > max(y0, top)):
         raise RuntimeError(f'Policy toolbar overlaps or lost its trailing action: {heading.get("bounds")}, {action.get("bounds")}')
     fixture.app('暂无可比较地区')
