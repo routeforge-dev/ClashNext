@@ -1016,6 +1016,17 @@ def exercise_node_search(dark, *, large=False):
             raise RuntimeError(f'Large controls clipped or overlapping: {action_box}, {grid}, {rows}')
         fixture.tap(list_button)
         target('列表', selected=True)
+        # Measure the text itself, not the equal-height radio button parents.
+        labels = ('IP 已核验 0', '已过期 0', '核验失败 0', '未核验 1', '地区未确认 1', '暂无可比较地区',
+                  '全部', '超时', '出口不符', '未确认')
+        boxes = {fixture.label(n): tuple(map(int, re.findall(r'\d+', n.get('bounds')))) for n in fixture.tree()
+                 if n.get('package') == fixture.PACKAGE and fixture.label(n) in labels}
+        for label in labels:
+            x, y, end, base = boxes[label]
+            if not (0 <= x < end <= 720 and 0 < base - y <= 36 * density):
+                raise RuntimeError(f'Large node label wrapped or clipped: {label} {boxes[label]}')
+        for label in labels[-4:]:
+            touch_bounds(target(label, selected=label == '全部'))
     elif not (x1 < left and left > 540 and min(y1, bottom) > max(y0, top)):
         raise RuntimeError(f'Policy toolbar overlaps or lost its trailing action: {heading.get("bounds")}, {action.get("bounds")}')
     fixture.app('暂无可比较地区')
