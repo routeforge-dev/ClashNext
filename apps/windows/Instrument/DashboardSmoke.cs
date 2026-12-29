@@ -346,18 +346,30 @@ public sealed partial class MainWindow
             distribution.Count != 1 || !distribution.TryGetValue("", out var unknown) || unknown != measuredBytes ||
             DialArcs.Children.Count != 1 || TotalBytes.Text != HumanBytes(unknown))
             throw new InvalidDataException("Closed DIRECT traffic must survive with an unconfirmed exit");
+        // Do not use the automation helper's ScrollTo until keyboard focus
+        // alone has brought the entire shortcut and its live value on screen.
         if (!HubTotal.Focus(FocusState.Keyboard)) throw new InvalidDataException("Cannot focus the traffic shortcut");
-        // Exercise actual keyboard activation from the visible shortcut. Also
-        // request alignment in ActivateReading to cover a late outgoing scroll.
+        bool FocusVisible()
+        {
+            double y = HubTotal.TransformToVisual(Scroller).TransformPoint(default).Y;
+            return HubTotal.FocusState == FocusState.Keyboard && HubTotal.ActualHeight > 0 &&
+                y >= -0.5 && y + HubTotal.ActualHeight <= Scroller.ViewportHeight + 0.5;
+        }
         using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
         {
-            while (true)
+            while (!FocusVisible())
             {
-                double y = HubTotal.TransformToVisual(Scroller).TransformPoint(default).Y;
-                if (y >= -0.5 && y + HubTotal.ActualHeight <= Scroller.ViewportHeight + 0.5) break;
-                await Task.Delay(16, deadline.Token);
+                if (deadline.IsCancellationRequested)
+                {
+                    double y = HubTotal.TransformToVisual(Scroller).TransformPoint(default).Y;
+                    await Capture(Surface, "traffic-focus-failed", theme, commit, output);
+                    throw new InvalidDataException($"Traffic shortcut not visible: focus={HubTotal.FocusState}, top={y}, height={HubTotal.ActualHeight}, viewport={Scroller.ViewportHeight}, scroll={Scroller.VerticalOffset}");
+                }
+                await Task.Delay(16);
             }
         }
+        await Capture(Surface, "traffic-focus", theme, commit, output, ready: (frame, pixels) =>
+            FocusVisible() && PaintedRows(Surface, TotalBytes, TotalBytes.Foreground, TotalBytes.FontSize * .45, frame, pixels));
         Console.WriteLine($"traffic-shortcut/{theme}: keyboard focus has brought today's total into view at scroll={Scroller.VerticalOffset}");
         await ActivateReading(HubTotal);
         if (currentPage != "traffic" || PeriodBars.Children.Count != 24 || !NodeBytes.Text.Contains("DIRECT") ||
