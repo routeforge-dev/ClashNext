@@ -32,7 +32,26 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal fun JSONObject.latency(key: String) = countValue(key)?.let { "$it ms" } ?: "未采样"
+internal fun JSONObject.latency(key: String) = if (key == "probe_rtt_ms" && opt("last_error") == "timed_out") "超时"
+    else countValue(key)?.let { "$it ms" } ?: "未采样"
+
+internal fun matchingNodes(nodes: JSONObject, sample: Long?, query: String, filter: NodeFilter, sort: Boolean): List<String> {
+    val needle = query.trim()
+    val names = nodes.keys().asSequence().filter { name ->
+        val node = nodes.getJSONObject(name)
+        if (!filter.matches(node, sample)) return@filter false
+        if (needle.isEmpty() || name.contains(needle, true)) return@filter true
+        val protocol = node.optString("protocol")
+        if (protocol.contains(needle, true) || protocolLabel(protocol).contains(needle, true)) return@filter true
+        val exit = NodeExit(node, sample)
+        exit.nominal.equals(needle, true) || exit.measured?.let { it.equals(needle, true) || regionName(it).contains(needle) } == true
+    }.toMutableList()
+    if (sort) names.sortWith(compareBy({ name ->
+        val node = nodes.getJSONObject(name)
+        if (node.opt("last_error") == "timed_out") Long.MAX_VALUE else node.countValue("probe_rtt_ms") ?: Long.MAX_VALUE
+    }, { it })) else names.sort()
+    return names
+}
 
 // Resolve only the snapshot's selection, not an inferred fastest member or region from a name.
 internal fun JSONObject.resolvedNode(name: String): JSONObject? {
@@ -189,14 +208,7 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
     val order = s?.optJSONArray("group_order")
     val initialGroup = if (nodesOnly) null else s?.homePolicyGroup(vpn.liveMode)
     val matches = remember(nodesOnly, nodes, sample, query, sort, filter) {
-        if (!nodesOnly || nodes == null) emptyList() else {
-            val names = nodes.keys().asSequence().filter { name ->
-                val node = nodes.getJSONObject(name)
-                (name.contains(query, true) || node.field("protocol").contains(query, true)) && filter.matches(node, sample)
-            }.toMutableList()
-            if (sort) names.sortWith(compareBy({ nodes.getJSONObject(it).optLong("probe_rtt_ms", Long.MAX_VALUE) }, { it })) else names.sort()
-            names
-        }
+        if (!nodesOnly || nodes == null) emptyList() else matchingNodes(nodes, sample, query, filter, sort)
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (s != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -217,7 +229,7 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
                         EmptyState(if (nodes == null) "启动本地端口或连接 VPN 后显示节点样本。" else "当前配置没有代理节点。")
                     } else {
                         item {
-                            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("搜索节点或协议") }, singleLine = true)
+                            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("搜索节点名、地区或协议") }, singleLine = true)
                             Reading(remember(nodes, sample) { exitSummary(nodes, sample) })
                             Segments(NodeFilter.entries.map { it.label }, filter.ordinal) { filter = NodeFilter.entries[it] }
                             Action("按探测延迟排序", selected = sort) { sort = !sort }

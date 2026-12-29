@@ -587,12 +587,25 @@ class FixtureInstrumentation : Instrumentation() {
             check(expected.label in exit.label && "出口不符" !in exit.label && "203.0.113.7" !in exit.label &&
                 "HK" !in exit.label.uppercase() && "64512" !in exit.label)
             check(NodeFilter.Pending.matches(node, sample) && !NodeFilter.Mismatch.matches(node, sample))
+            check(matchingNodes(nodes, sample, " HK ", NodeFilter.All, false).isEmpty())
+            check(matchingNodes(nodes, sample, "jP", NodeFilter.Pending, false) == listOf("日本 01"))
             check("暂无可比较地区" in exitSummary(nodes, sample))
         }
         val fresh = reading()
         check(fresh.state == ExitState.Verified && fresh.ip == "203.0.113.7" && fresh.measured == "HK")
         check(fresh.mismatch == true && "出口不符" in fresh.label && fresh.regionLabel == "实测 HK")
         check(NodeFilter.Mismatch.matches(node, 100) && !NodeFilter.Pending.matches(node, 100))
+        check(matchingNodes(nodes, 100, " 香港 ", NodeFilter.Mismatch, true) == listOf("日本 01"))
+        check(matchingNodes(nodes, 100, "hK", NodeFilter.Pending, true).isEmpty())
+        val times = org.json.JSONObject("""{
+            "A":{"name":"日本 / 香港","protocol":"naive","last_error":"timed_out","probe_rtt_ms":1},
+            "B":{"name":"B","protocol":"ss","probe_rtt_ms":20},"C":{"name":"C","protocol":"ss","probe_rtt_ms":0}
+        }""")
+        check(matchingNodes(times, 100, " ", NodeFilter.All, true) == listOf("C", "B", "A"))
+        check(matchingNodes(times, 100, "jp", NodeFilter.All, true).isEmpty())
+        check(matchingNodes(times, 100, "NaïveProxy", NodeFilter.Timeout, true) == listOf("A"))
+        check(times.getJSONObject("A").latency("probe_rtt_ms") == "超时")
+        android.util.Log.i("ClashNextVPN", "node search: declared and measured regions, zero RTT and stale timeout passed")
         check("出口不符 1 / 可比 1" in exitSummary(nodes, 100))
         snapshot.put("sampled_unix_ms", 86_400_099L)
         check(reading().mismatch == true)
