@@ -392,6 +392,17 @@ rules: []
     assert_eq!(code, 200);
     assert_eq!(proxies_doc["proxies"]["Main"]["now"], "s2");
 
+    let reload = |body: Option<&Value>| http_req(ctrl_addr, "PUT", "/configs", Some("cli-controller-secret"), body).0;
+    let rule_count = || http_req(ctrl_addr, "GET", "/rules", Some("cli-controller-secret"), None).1["rule_count"].clone();
+    assert_eq!(reload(None), 204);
+    assert_eq!(rule_count(), 2);
+    assert_eq!(reload(Some(&json!({"cnrb_path": cnrb_file.0}))), 400);
+    // Dropping a target required by the pinned table must leave the old selection and rules live.
+    assert_eq!(reload(Some(&json!({"payload": "mixed-port: 0\nrules: ['MATCH,DIRECT']"}))), 400);
+    assert_eq!(rule_count(), 2);
+    let (_, current) = http_req(ctrl_addr, "GET", "/proxies", Some("cli-controller-secret"), None);
+    assert_eq!(current["proxies"]["Main"]["now"], "s2");
+
     // Stop child before TempPath Drop removes `cnrb_file` (Windows mmap lock hygiene!)
     daemon.stop();
 }

@@ -1554,11 +1554,15 @@ fn run() -> Result<Option<Value>, String> {
                                 .set_asn_table(&fs::read(path)?)
                                 .map_err(|e| io::Error::new(e.kind(), format!("CNAS: {e}")))?;
                         }
-                        runtime.set_rule_asset_paths(
-                            rule_set_dir.map(Path::to_owned),
-                            args.geoip.clone(),
-                            args.geosite.clone(),
-                        );
+                        if args.cnrb.is_some() {
+                            runtime.pin_profile_rules()?;
+                        } else {
+                            runtime.set_rule_asset_paths(
+                                rule_set_dir.map(Path::to_owned),
+                                args.geoip.clone(),
+                                args.geosite.clone(),
+                            );
+                        }
                         if args.sandbox_loopback {
                             runtime.set_network_scope(cn_dataplane::NetworkScope::LoopbackSandbox);
                         }
