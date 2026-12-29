@@ -6,6 +6,8 @@ Shared typography (`apps/shared/fonts/`) affects all native clients. The Android
 
 The eight required check names stay unchanged. In the Android, Rust, Apple, Desktop CLI and WireGuard workflows, the lightweight `Required CI scope` job selects builds from the Git diff of the pull request (`.github/scripts/ci_scope.py`). A non-applicable build is skipped without allocating its build runner, and GitHub accepts the skipped required check. If the diff cannot be determined, every required build runs. Do not use a workflow-level path filter for a required PR check: GitHub would leave it pending. The Windows, Linux and HarmonyOS native workflows are not required checks and use workflow-level path filters on pull requests.
 
-Every push to `main` and every manual run builds all platforms, regardless of the changed paths. A skipped pull-request check is not test evidence for that platform. Use the `main` run at the merged SHA.
+Every push to `main` schedules all platforms. A skipped pull-request check is not test evidence for that platform. Use the `main` run at the merged SHA.
+
+Manual runs target the selected workflow. For Control Center and Home Screen checks, dispatch **Apple** with `widget_only` enabled. `widget_runtime` selects the latest installed iOS runtime by default. Choose `18.6` to check that version explicitly; a runner without it fails rather than silently testing a newer release. The runtime choice applies only to the system controls, not the separate iPhone and iPad settings tests.
 
 For a full test pre-release, select a single `main` SHA whose platform jobs all succeeded. Dispatch the Apple and HAP distribution workflows for that same SHA. A skipped check or an older platform package cannot complete the release; the publisher verifies the commit, source job, artifact digest, and package evidence.

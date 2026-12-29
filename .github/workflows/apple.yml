@@ -14,6 +14,11 @@ on:
         description: Test Control Center, Home Screen and override reloads on disposable iOS simulators only
         type: boolean
         default: false
+      widget_runtime:
+        description: iOS runtime for the disposable Control Center and Home Screen tests
+        type: choice
+        options: [latest, '18.6']
+        default: latest
       alternate_pool:
         description: Use macOS 15 ARM64 with Xcode 26.3 when macOS 26 runners are unavailable
         type: boolean
@@ -221,14 +226,16 @@ jobs:
           retention-days: 7
       - name: Verify Control Center and add the Home Screen widget on a disposable simulator
         if: env.APPLE_TARGET == 'aarch64-apple-ios-sim' && inputs.widget_only
+        env:
+          WIDGET_RUNTIME: ${{ inputs.widget_runtime || 'latest' }}
         run: |
-          read -r runtime device < <(xcrun simctl list devices available -j | jq -er '
+          read -r runtime device < <(xcrun simctl list devices available -j | jq -er --arg requested "$WIDGET_RUNTIME" '
             [.devices | to_entries[] | select(.key | contains(".iOS-")) | .key as $runtime
              | ($runtime | split("iOS-")[1] | split("-") | map(tonumber)) as $version
-             | select($version[0] >= 18) | .value[]
+             | select($version[0] >= 18 and ($requested == "latest" or ($version[:2] | join(".")) == $requested)) | .value[]
              | select((.name | startswith("iPhone")) and (.name | contains(" SE") | not) and .state == "Shutdown")
              | {runtime: $runtime, version: $version, udid}] | max_by(.version)
-             | select(.udid) | [.runtime, .udid] | @tsv')
+             | if .udid then [.runtime, .udid] | @tsv else error("No available iPhone for iOS " + $requested) end')
           echo "Control Center runtime: $runtime"
           xcrun simctl bootstatus "$device" -b
           trap 'xcrun simctl shutdown "$device"' EXIT
