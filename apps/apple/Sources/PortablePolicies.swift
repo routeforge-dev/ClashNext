@@ -54,18 +54,22 @@ struct PortablePolicies: View {
         PortableSegment(options: PortablePolicyPage.allCases, current: page, label: { $0.rawValue },
                         id: { "policy-" + $0.rawValue }, choose: choose)
         if page == .groups || page == .nodes {
-            InstrumentActionRow {
-                if page == .nodes, let snapshot = store.snapshot {
-                    let exits = NodeExitCounts(snapshot.nodes.values, at: snapshot.sampled_unix_ms)
-                    let health = RoutingAvailability(snapshot.nodes.values)
-                    Text("\(health.total) 节点 │ \(health.summary) │ \(exits.comparisonSummary)")
-                        .font(InstrumentType.text(.footnote)).accessibilityIdentifier("node-exit-summary")
-                } else { Text(page == .groups ? "已选策略 · 端到端 RTT" : "节点 · 端到端 RTT").font(InstrumentType.text(.footnote)) }
+            let summary = Text(verbatim: layoutSummary).font(InstrumentType.text(.footnote))
+                .accessibilityIdentifier("node-exit-summary")
+            let choices = HStack(spacing: 0) {
+                layoutButton(true, "格子")
+                layoutButton(false, "列表")
+            }.padding(2).background(Color(red: 80/255, green: 83/255, blue: 92/255), in: Capsule())
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: 0) {
-                    layoutButton(true, "格子")
-                    layoutButton(false, "列表")
+                    summary.fixedSize()
+                    Spacer(minLength: 4)
+                    choices.fixedSize()
                 }
-                .padding(2).background(Color(red: 80/255, green: 83/255, blue: 92/255), in: Capsule())
+                VStack(alignment: .leading, spacing: 4) {
+                    summary.fixedSize(horizontal: false, vertical: true)
+                    choices
+                }
             }
         }
         switch page {
@@ -100,6 +104,14 @@ struct PortablePolicies: View {
             .sheet(item: $selectedNode) { selection in
                 RoutingNodeDetail(store: store, name: selection.name).privacySensitive()
             }
+    }
+
+    private var layoutSummary: String {
+        if page == .groups { return "已选策略 · 端到端 RTT" }
+        guard let snapshot = store.snapshot else { return "节点 · 端到端 RTT" }
+        let exits = NodeExitCounts(snapshot.nodes.values, at: snapshot.sampled_unix_ms)
+        let health = RoutingAvailability(snapshot.nodes.values)
+        return "\(health.total) 节点 │ \(health.summary) │ \(exits.comparisonSummary)"
     }
 
     private func layoutButton(_ value: Bool, _ title: String) -> some View {
