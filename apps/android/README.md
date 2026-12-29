@@ -6,6 +6,8 @@
 
 **增强模式** is the system VPN takeover, not a routing choice. The tile, widget and private notification show **增强模式 · 规则** when a live VPN reports rule-based routing. **全局** and **直连** are the other routing modes. Interface details use **TUN**; actual profile keys such as `tun.mtu` and `mode: rule` stay unchanged.
 
+**节点** shows the matching count alongside the total while searching or filtering. Search by name, region or protocol. A declared region is not proof of an exit location. Clearing the search keeps the selected filter; select **全部** to remove the filter too.
+
 **配置 → 工具与设置 → 管理 VPN 通知** opens the **VPN 连接** notification channel after the first VPN start. Before the channel exists, or when notifications are disabled for the app, it opens the app’s notification settings. Muting notifications does not disconnect the VPN.
 
 **配置 → 管理订阅** manages up to 16 independent Clash YAML, Surge conf and sing-box JSON subscriptions. Add a public HTTPS URL on port 443 (up to 8192 ASCII bytes; query tokens allowed, no user information, fragment or redirects). The app uses the current network without an HTTP proxy, cookies or a VPN bypass. It accepts an uncompressed HTTP 200 response up to 8 MiB. Android Keystore protects saved addresses. If unavailable, the address is kept only until the app leaves the foreground. Re-enter the same URL and format to restore access. Profile copies may include credentials and are kept in private storage excluded from backups.
