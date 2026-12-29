@@ -67,6 +67,20 @@ public sealed partial class MainWindow
                 break;
             }
         };
+        // A focus change during tray → console activation can precede the
+        // viewport update. Only reveal the still-focused shortcut, never a
+        // pointer target or a control left behind by navigation.
+        CommandHub.GotFocus += (_, args) =>
+        {
+            if (args.OriginalSource is not Control { FocusState: FocusState.Keyboard } target) return;
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (currentPage != "overview" || !target.IsLoaded || target.FocusState != FocusState.Keyboard) return;
+                double y = target.TransformToVisual(Scroller).TransformPoint(default).Y;
+                if (y < 0 || y + target.ActualHeight > Scroller.ViewportHeight)
+                    target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+            });
+        };
         Notice.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => Notice.Visibility = Show(Notice.Text.Length != 0));
         foreach (var (id, title, english, _) in Pages)
         {
