@@ -280,6 +280,7 @@ internal fun Modifier.hatch(ink: Color) = drawBehind {
                 }
             } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 titleBlock()
+                Spacer(Modifier.weight(1f))
                 trailing()
             }
         }

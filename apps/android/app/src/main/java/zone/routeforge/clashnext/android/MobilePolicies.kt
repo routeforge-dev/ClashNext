@@ -3,6 +3,8 @@ package zone.routeforge.clashnext.android
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -22,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
@@ -239,8 +242,19 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
                         EmptyState(if (nodes == null) "启动本地端口或连接 VPN 后显示节点样本。" else "当前配置没有代理节点。")
                     } else {
                         item {
-                            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
-                                label = { Text("搜索节点名、地区或协议") }, singleLine = true,
+                            val interaction = remember { MutableInteractionSource() }
+                            val focused by interaction.collectIsFocusedAsState()
+                            val colors = MaterialTheme.colorScheme
+                            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth()
+                                .border(1.dp, colors.outlineVariant).drawBehind {
+                                    if (focused) drawLine(colors.onSurface, Offset(0f, size.height),
+                                        Offset(size.width, size.height), 4.dp.toPx())
+                                }.semantics { contentDescription = "搜索节点" },
+                                interactionSource = interaction, shape = RectangleShape,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent),
+                                leadingIcon = { Text("//", Modifier.clearAndSetSemantics {}, style = EyebrowStyle, color = colors.onSurfaceVariant) },
+                                placeholder = { Text("搜索节点名、地区或协议") }, singleLine = true,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 // Do not move keyboard focus to the toolbar between Enter down and up.
                                 keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),

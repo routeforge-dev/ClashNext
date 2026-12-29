@@ -108,6 +108,9 @@ final class RoutingPresentationTests: XCTestCase {
         let ambiguous = node("日本经新加坡", exit: observed)
         XCTAssertNil(NodeExitCounts([ambiguous], at: 7).mismatches)
         XCTAssertEqual(NodeExitCounts([match, ambiguous, relay], at: 9).mismatches, 0)
+        XCTAssertEqual(NodeExitCounts([ambiguous], at: 7).comparisonSummary, "暂无可比较地区")
+        XCTAssertEqual(NodeExitCounts([match, ambiguous, relay], at: 9).comparisonSummary, "出口不符 0 / 可比 1")
+        XCTAssertEqual(NodeExitCounts([match, ambiguous, relay], at: 7).comparisonSummary, "出口不符 1 / 可比 2")
         for code in ["XX", "zz", "A1", "USA", "ß", ""] {
             let unknown = node("日本", exit: ExitObservationV2(exit_ip: observed.exit_ip, country_code: code, asn: nil, observed_unix_ms: 7))
             let counts = NodeExitCounts([unknown], at: 7)
