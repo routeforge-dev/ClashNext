@@ -63,19 +63,28 @@ final class MacMenuTests: XCTestCase {
     func testWrappedNodeTilesKeepTheirFullNameAndSelectTheRightReadout() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        for appearance in ["浅色", "深色"] {
+        let names = ["示例 · 新加坡 Hysteria2", "示例 · 洛杉矶 Trojan", "示例 · 东京 VLESS"]
+        for (theme, appearance) in [("light", "浅色"), ("dark", "深色")] {
             app.launchArguments = ["-client.appearance", appearance, "-client.takeover", "localPort",
                                    "--load-sample", "--start-local-runtime", "--review-page", "nodes"]
             app.launch()
             defer { app.terminate() }
-            let readout = app.staticTexts["node-readout-name"].firstMatch
-            for name in ["示例 · 新加坡 Hysteria2", "示例 · 洛杉矶 Trojan", "示例 · 东京 VLESS"] {
-                let cell = app.buttons["cell-" + name].firstMatch
+            let window = app.windows.containing(.button, identifier: "cell-" + names[0]).firstMatch
+            // A SwiftUI heading is not necessarily an AXStaticText on macOS.
+            let readout = window.descendants(matching: .any)["node-readout-name"].firstMatch
+            for (index, name) in names.enumerated() {
+                let cell = window.buttons["cell-" + name].firstMatch
                 XCTAssertTrue(cell.waitForExistence(timeout: 20))
                 XCTAssertTrue(cell.isHittable, cell.debugDescription)
                 XCTAssertGreaterThanOrEqual(cell.frame.height, 108)
                 cell.click()
-                requireText(name, in: readout)
+                let matches = NSPredicate(format: "exists == true AND (value == %@ OR label == %@ OR title == %@)", name, name, name)
+                let expected = XCTNSPredicateExpectation(predicate: matches, object: readout)
+                let result = XCTWaiter.wait(for: [expected], timeout: 10)
+                capture(window.screenshot(), "node-selection-\(index)-\(theme)")
+                XCTAssertEqual(result, .completed, "\(name): \(readout.debugDescription)")
+                XCTAssertGreaterThan(readout.frame.minX, cell.frame.maxX)
+                XCTAssertTrue(window.frame.contains(readout.frame))
             }
             print("Node grid / \(appearance): selected three live tiles, complete names in readout")
         }

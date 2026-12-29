@@ -123,7 +123,7 @@ jobs:
           if (( result != 0 )); then
             # Keep named frames for diagnosis only, never XCTest's automatic attachments.
             jq -r '.[].attachments[] | .suggestedHumanReadableName as $name
-              | select($name | test("^(menu|disconnect-question|cancelled-window|stopped-menu|stopped-window|reconnected-menu|reconnected-window|traffic-week)-(light|dark)_"))
+              | select($name | test("^(menu|disconnect-question|cancelled-window|stopped-menu|stopped-window|reconnected-menu|reconnected-window|traffic-week|node-selection-[012])-(light|dark)_"))
               | [.exportedFileName, ($name | split("_")[0])] | @tsv' "$RUNNER_TEMP/menu-frames/manifest.json" |
             while IFS=$'\t' read -r file name; do
               cp "$RUNNER_TEMP/menu-frames/$file" "$RUNNER_TEMP/macos-screens/failed-$name.png"
@@ -131,7 +131,7 @@ jobs:
             exit "$result"
           fi
           for theme in light dark; do
-            for view in menu disconnect-question cancelled-window stopped-menu stopped-window reconnected-menu reconnected-window traffic-week; do
+            for view in menu disconnect-question cancelled-window stopped-menu stopped-window reconnected-menu reconnected-window traffic-week node-selection-0 node-selection-1 node-selection-2; do
               png=$(jq -er --arg prefix "$view-${theme}_" '
                 [.[].attachments[] | select(.suggestedHumanReadableName | startswith($prefix)) | .exportedFileName]
                 | if length == 1 then .[0] else error("Missing or ambiguous status menu capture: " + $prefix) end' "$RUNNER_TEMP/menu-frames/manifest.json")
