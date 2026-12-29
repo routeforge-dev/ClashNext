@@ -123,10 +123,6 @@ jobs:
             fi
           done
           python -I .github/scripts/xray_bridge_peer.py
-          if [ "$RUNNER_OS" = Linux ]; then
-            cargo +stable build --locked --release -p cn --bin cn --features direct_edition
-            CLASHNEXT_TEST_CN="$GITHUB_WORKSPACE/target/release/cn" python -I .github/scripts/native_recovery.py
-          fi
           python -I .github/scripts/singbox_bridge_peer.py
           python -I -c 'import os, subprocess; help_text = subprocess.check_output([os.environ["CLASHNEXT_TEST_CN"], "proxy", "serve", "--help"]); assert b"--tail-control" in help_text and b"--engine-bin" in help_text'
           case "$RUNNER_OS" in
@@ -155,14 +151,9 @@ jobs:
           path: ${{ runner.temp }}/terminal-frames
           if-no-files-found: error
           retention-days: 7
-      - name: Verify Windows release memory and live rule hits with native Perl
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          cargo +stable build --locked --release -p cn --bin cn --features direct_edition
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:CLASHNEXT_TEST_CN = "$env:GITHUB_WORKSPACE/target/release/cn.exe"
-          python -I .github/scripts/native_recovery.py
+      # Use the runner's native shell so OpenSSL finds native Perl on Windows.
+      - name: Check both release linker maps, engine options and native restarts
+        run: python -I .github/scripts/release_editions.py
       - name: Sample native release under sustained loopback traffic
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 35

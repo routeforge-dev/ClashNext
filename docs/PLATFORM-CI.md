@@ -8,6 +8,8 @@ The eight required check names stay unchanged. In the Android, Rust, Apple, Desk
 
 Every push to `main` schedules all platforms. A skipped pull-request check is not test evidence for that platform. Use the `main` run at the merged SHA.
 
+**Desktop CLI** checks the default and Direct builds on Windows and Ubuntu. It checks debug linker maps and exercises compatibility workers on loopback. For each release build it checks the final link map, executable markers and command options, then starts a fresh process without an engine flag and checks `rust-native` against 100,001 rules. The optional sustained run uses the Direct executable. These checks neither publish the binaries nor certify the native app packages.
+
 Manual runs target the selected workflow. For Control Center and Home Screen checks, dispatch **Apple** with `widget_only` enabled. `widget_runtime` selects the latest installed iOS runtime by default. Choose `18.6` to check that version explicitly; a runner without it fails rather than silently testing a newer release. The runtime choice applies only to the system controls, not the separate iPhone and iPad settings tests.
 
 For a full test pre-release, select a single `main` SHA whose platform jobs all succeeded. Dispatch the Apple and HAP distribution workflows for that same SHA. A skipped check or an older platform package cannot complete the release; the publisher verifies the commit, source job, artifact digest, and package evidence.
