@@ -955,11 +955,16 @@ def exercise_node_search(dark):
     # Type into the same running VPN inventory used by the metrics checks.
     # The fixture has one HTTP proxy named edge and no measured exit.
     def enter(value):
-        field = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
-                             n.get('class') == 'android.widget.EditText', 'node search')
-        fixture.tap(field)
-        fixture.adb('shell', 'input', 'text', value)
+        def field(n):
+            return n.get('package') == fixture.PACKAGE and n.get('class') == 'android.widget.EditText'
+        fixture.tap(fixture.wait(field, 'node search'))
+        fixture.wait(lambda n: field(n) and n.get('focused') == 'true', 'node input focus')
+        fixture.adb('shell', 'input', 'text', value.replace(' ', '%s'))
+        fixture.wait(lambda n: field(n) and n.get('focused') == 'true' and n.get('text') == value,
+                     'typed node query before Enter')
         fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
+        fixture.wait(lambda n: field(n) and n.get('focused') == 'true' and n.get('text') == value,
+                     'search focus after Enter')
 
     def clear():
         button = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
@@ -976,7 +981,7 @@ def exercise_node_search(dark):
     capture('node-empty-' + theme, dark, output=SYSTEM_CONTROLS)
     clear()
     fixture.app('节点观测 / 1')
-    enter('%shTtP%s')
+    enter(' hTtP ')
     fixture.app('匹配 1 / 1')
     fixture.click('格子')
     fixture.app('edge')
@@ -1517,7 +1522,6 @@ def main():
         click('节点 / 1')
         app('节点观测 / 1')
         exercise_node_search(dark)
-        click('列表')
         app('HTTP(S) 探测 未采样', scroll=True)
         app('成功率 EWMA 未采样 │ 掉线 未采样', scroll=True)
         app('出口 IP / ASN · 未观测', scroll=True)

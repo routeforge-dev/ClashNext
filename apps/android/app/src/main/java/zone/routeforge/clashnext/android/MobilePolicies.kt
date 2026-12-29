@@ -23,7 +23,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -198,7 +198,7 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
     val s = vpn.snapshot
     val source = inspector.selectionSource
     val saved = inspector.selections?.takeIf { it.profile === source }
-    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var query by remember(vpn.sessionId) { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf(NodeFilter.All) }
@@ -242,9 +242,10 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
                             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
                                 label = { Text("搜索节点名、地区或协议") }, singleLine = true,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                                // Do not move keyboard focus to the toolbar between Enter down and up.
+                                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
                                 trailingIcon = if (query.isEmpty()) null else ({
-                                    IconButton(onClick = { query = ""; focus.clearFocus() },
+                                    IconButton(onClick = { query = ""; keyboard?.hide() },
                                         modifier = Modifier.size(48.dp).semantics { contentDescription = "清空节点搜索" }) {
                                         Text("×", Modifier.clearAndSetSemantics {}, color = TitleInk.Nodes.color, fontSize = 22.sp)
                                     }
