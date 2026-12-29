@@ -12,6 +12,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -21,8 +23,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -194,7 +198,8 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
     val s = vpn.snapshot
     val source = inspector.selectionSource
     val saved = inspector.selections?.takeIf { it.profile === source }
-    var query by remember { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    var query by remember(vpn.sessionId) { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf(NodeFilter.All) }
     val sample = s?.countValue("sampled_unix_ms")
@@ -216,7 +221,12 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
                 TextButton(onClick = { showMode = !showMode }, modifier = Modifier.weight(1f)) {
                     Text("路由模式 · ${modeTitle(vpn.liveMode)}", fontSize = 13.sp)
                 }
-            } else Text("节点观测 / ${nodes?.length() ?: "未采样"}", Modifier.weight(1f), fontSize = 13.sp, color = TitleInk.Nodes.color)
+            } else {
+                val count = if (nodes != null && (query.isNotBlank() || filter != NodeFilter.All))
+                    "匹配 ${matches.size} / ${nodes.length()}" else "节点观测 / ${nodes?.length() ?: "未采样"}"
+                Text(count, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                    fontSize = 13.sp, color = TitleInk.Nodes.color)
+            }
             LayoutSwitch(grid, setGrid)
         }
         BoxWithConstraints(Modifier.weight(1f)) {
@@ -229,7 +239,16 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
                         EmptyState(if (nodes == null) "启动本地端口或连接 VPN 后显示节点样本。" else "当前配置没有代理节点。")
                     } else {
                         item {
-                            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("搜索节点名、地区或协议") }, singleLine = true)
+                            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
+                                label = { Text("搜索节点名、地区或协议") }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                                trailingIcon = if (query.isEmpty()) null else ({
+                                    IconButton(onClick = { query = ""; focus.clearFocus() },
+                                        modifier = Modifier.size(48.dp).semantics { contentDescription = "清空节点搜索" }) {
+                                        Text("×", Modifier.clearAndSetSemantics {}, color = TitleInk.Nodes.color, fontSize = 22.sp)
+                                    }
+                                }))
                             Reading(remember(nodes, sample) { exitSummary(nodes, sample) })
                             Segments(NodeFilter.entries.map { it.label }, filter.ordinal) { filter = NodeFilter.entries[it] }
                             Action("按探测延迟排序", selected = sort) { sort = !sort }

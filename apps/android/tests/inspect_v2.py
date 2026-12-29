@@ -951,6 +951,49 @@ def exercise_dns(scope):
     fixture.app('每次查询只按最后结果计一次', scroll=True)
 
 
+def exercise_node_search(dark):
+    # Type into the same running VPN inventory used by the metrics checks.
+    # The fixture has one HTTP proxy named edge and no measured exit.
+    def enter(value):
+        field = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                             n.get('class') == 'android.widget.EditText', 'node search')
+        fixture.tap(field)
+        fixture.adb('shell', 'input', 'text', value)
+        fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
+
+    def clear():
+        button = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                              n.get('content-desc') == '清空节点搜索', 'clear node search')
+        x0, y0, x1, y1 = map(int, re.findall(r'\d+', button.get('bounds')))
+        if min(x1 - x0, y1 - y0) < 108:  # 48 dp at 360 dpi
+            raise RuntimeError('Node clear target smaller than 48 dp')
+        fixture.tap(button)
+
+    theme = 'dark' if dark else 'light'
+    enter('jP')
+    fixture.app('匹配 0 / 1')
+    fixture.app('没有匹配的节点，请调整筛选或搜索词。')
+    capture('node-empty-' + theme, dark, output=SYSTEM_CONTROLS)
+    clear()
+    fixture.app('节点观测 / 1')
+    enter('%shTtP%s')
+    fixture.app('匹配 1 / 1')
+    fixture.click('格子')
+    fixture.app('edge')
+    fixture.click('列表')
+    fixture.app('匹配 1 / 1')
+    fixture.app('HTTP(S) 探测 未采样')
+    capture('node-search-' + theme, dark, output=SYSTEM_CONTROLS)
+    fixture.click('超时')
+    fixture.app('匹配 0 / 1')
+    clear()
+    fixture.app('没有匹配的节点，请调整筛选或搜索词。')
+    fixture.click('全部')
+    fixture.app('节点观测 / 1')
+    fixture.app('edge')
+    print(f'Node input / {theme}: JP miss, padded HTTP, layout switch, filter retained on clear and reset passed', flush=True)
+
+
 def exercise_daily_large_text():
     adb = fixture.adb
     previous = adb('shell', 'settings', 'get', 'system', 'font_scale').strip()
@@ -1143,7 +1186,7 @@ def main():
     fixture.publish(profile, 0)
     fixture.publish('mode: global\nallow-lan: true\n' + profile, 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
-    for marker in ('private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'session probes:',
+    for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'session probes:',
                    'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'VPN route requirements:', 'VPN preflight:', 'local certificate:',
                    'cron grants:', 'rule plans:', 'module library:', 'module remote:', 'module rewrite:', 'session rewrite:'):
@@ -1473,6 +1516,7 @@ def main():
         capture('home-' + ('dark' if dark else 'light'), dark, output=SYSTEM_CONTROLS)
         click('节点 / 1')
         app('节点观测 / 1')
+        exercise_node_search(dark)
         click('列表')
         app('HTTP(S) 探测 未采样', scroll=True)
         app('成功率 EWMA 未采样 │ 掉线 未采样', scroll=True)
