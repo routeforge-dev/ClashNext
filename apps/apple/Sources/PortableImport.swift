@@ -117,7 +117,7 @@ struct PortableImport: View {
                 .accessibilityIdentifier("profile-import-name")
             Text("名称将保存在本机，请勿包含账号或密钥。").font(InstrumentType.text(.footnote))
             Text("只接受 HTTPS。地址保存在本机钥匙串；钥匙串不可用时仅在本次前台保留。添加后在订阅页手动刷新并审阅，不会自动连接。")
-                .font(InstrumentType.text(.footnote)).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.footnote)).foregroundStyle(InstrumentSecondaryInk())
             Button("导入订阅") {
                 let text = address
                 let title = name
@@ -139,7 +139,7 @@ struct PortableImport: View {
     }
 
     @ViewBuilder private func importButton(_ bytes: Data, name: String) -> some View {
-        Text("仅导入，不会自动连接。").font(InstrumentType.text(.footnote)).foregroundStyle(.secondary)
+        Text("仅导入，不会自动连接。").font(InstrumentType.text(.footnote)).foregroundStyle(InstrumentSecondaryInk())
         if !store.canImportProfile { Text("请先完成当前操作，并断开系统隧道、关闭按需连接。") }
         Button("确认导入") {
             busy = true

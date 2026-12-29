@@ -350,7 +350,7 @@ private struct RoutingMembership: View {
 
     var body: some View {
         let groups = snapshot.orderedGroups.filter { $0.all.contains(node.name) }
-        if groups.isEmpty { Text("没有").font(InstrumentType.text(.caption)).foregroundStyle(.secondary) }
+        if groups.isEmpty { Text("没有").font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk()) }
         else {
             InstrumentActionRow {
                 ForEach(groups) { group in RoutingSwatch(name: group.name).font(InstrumentType.text(.subheadline)) }
@@ -502,7 +502,7 @@ struct DesktopNodes: View {
         let exits = NodeExitCounts(all, at: now)
         let health = RoutingAvailability(all)
         Text("\(all.count) 个节点，\(health.summary)。上次成功探测 │ \(snapshot.routingProbeTime())")
-            .font(InstrumentType.text(.subheadline).monospacedDigit()).foregroundStyle(.secondary)
+            .font(InstrumentType.text(.subheadline).monospacedDigit()).foregroundStyle(InstrumentSecondaryInk())
         RoutingSearch(title: "搜索节点名、地区或协议", text: $query).accessibilityIdentifier("node-q")
         InstrumentActionRow {
             ForEach(Filter.allCases, id: \.self) { choice in
@@ -528,11 +528,11 @@ struct DesktopNodes: View {
                 .accessibilityAddTraits(choice == mode ? .isSelected : [])
             }
             Text("全部出口 │ 已核验 \(exits.verified)　已过期 \(exits.stale)　核验失败 \(exits.failed)　未核验 \(exits.missing)　地区可比 \(exits.comparable)")
-                .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(InstrumentSecondaryInk())
         }
         if mode != .list {
             Text(mode == .map ? "顶条表示 24 小时内的实测地区，斜纹表示地区未确认。" : "顶条表示名称中的标称地区，不代表实测出口。")
-                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
         }
         if let first = nodes.first {
             if mode == .list {

@@ -243,7 +243,7 @@ private struct RoutingExplanation: View {
                 } else if trace.input?.target == submitted {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(verbatim: submitted).font(InstrumentType.text(.headline))
-                        Text(trace.isLiveObserved ? "运行中配置" : "离线配置估算").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                        Text(trace.isLiveObserved ? "运行中配置" : "离线配置估算").font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                         if let step = trace.rule_step, let index = step.rule_index, step.status == "matched" {
                             LabeledContent("规则", value: "第 \(index + 1) 项 │ \(step.kind ?? "") › \(step.target ?? "—")")
                         } else { LabeledContent("规则", value: trace.ruleSummaryLine) }

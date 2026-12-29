@@ -49,7 +49,7 @@ struct DNSSettingRow: View {
                     } else {
                         Text(summary).instrumentReading(.caption)
                     }
-                }.foregroundStyle(.secondary).accessibilityIdentifier("dns-\(field.rawValue)-summary")
+                }.foregroundStyle(InstrumentSecondaryInk()).accessibilityIdentifier("dns-\(field.rawValue)-summary")
             }
             Spacer(minLength: 6)
             if draft == nil && !inline {
@@ -66,7 +66,7 @@ struct DNSSettingRow: View {
         }
         if saved {
             Text(store.settingsAdoption.savedLabel)
-                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                 .accessibilityIdentifier("dns-\(field.rawValue)-saved")
         }
     }
@@ -91,7 +91,7 @@ struct DNSSettingRow: View {
             draft?.text = value
             failure = nil
         })
-        Text(field.hint).font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+        Text(field.hint).font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
         TextField(field.rawValue, text: input, axis: .vertical)
             .font(.body.monospaced())
             .lineLimit(1...6).autocorrectionDisabled().privacySensitive()

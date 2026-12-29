@@ -112,7 +112,7 @@ struct SubscriptionPlane: View {
             InstrumentEmpty(message: "添加 HTTPS 订阅后，可在这里刷新、审阅和恢复已确认的版本。")
         } else {
             Text("切换查看不会更换配置。候选只留在内存，确认后才离线应用。")
-                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
             ForEach(library.sources) { source in
                 let selected = library.selectedID == source.id
                 InstrumentRule()
@@ -125,7 +125,7 @@ struct SubscriptionPlane: View {
                 Text(library.health(source)).font(InstrumentType.text(.subheadline))
                 if let date = source.lastAttempt {
                     Text("上次尝试：\(date.formatted(date: .abbreviated, time: .shortened))")
-                        .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
+                        .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(InstrumentSecondaryInk())
                 }
             }
             if let source = library.selected {
@@ -155,7 +155,7 @@ struct SubscriptionPlane: View {
         .toggleStyle(InstrumentToggleStyle()).disabled(!source.automatic && !library.canFetch(source))
         .accessibilityIdentifier("subscription-automatic")
         Text("默认关闭。仅在应用活跃时每 15 分钟检查一次，失败后可手动重试。只下载并校验，不覆盖待审阅候选，不自动应用或连接。")
-            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+            .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
         if let confirmed = source.confirmed {
             (Text("已确认 / ") + Text(verbatim: String(confirmed.digest.prefix(12))).font(.headline.monospaced()))
                 .font(InstrumentType.text(.headline))
@@ -270,7 +270,7 @@ struct SessionHealthProbes: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("本地代理定期测速").font(InstrumentType.text(.headline))
             Text("默认关闭，仅限本次本地端口连接。只测 URL-Test、Fallback、LoadBalance 和 Smart 自动组。不会授权系统隧道。")
-                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
             if let enabled = store.localHealthProbes, let ticket = store.snapshot?.healthTicket {
                 if enabled {
                     InstrumentBadge(label: "本次测速中 / 每 300 秒", tone: .healthy)

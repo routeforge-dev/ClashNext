@@ -37,6 +37,12 @@ extension InstrumentPalette {
     }
 }
 
+// Use opaque theme ink for supporting text, not a dimmed version of the parent foreground.
+struct InstrumentSecondaryInk: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> Color {
+        InstrumentPalette(isDark: environment.colorScheme == .dark).inkSecondary
+    }
+}
 
 enum SignalTone: Sendable {
     case neutral, healthy, degraded, blocked

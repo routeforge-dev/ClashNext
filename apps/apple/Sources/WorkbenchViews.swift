@@ -271,7 +271,7 @@ private struct LocalRewriteSheet: View {
                         .disabled(!store.canReviewRewrite)
                         .accessibilityIdentifier("local-rewrite-review")
                         Text("保存模块和离线试匹配不会启用重写。编辑模块前请先断开连接。")
-                            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                            .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -467,10 +467,10 @@ struct TakeoverControlPlaneView: View {
                     if store.isLocalRuntimeRunning { Text(verbatim: "127.0.0.1:\(store.localProxyPort)").font(.subheadline.monospaced()) }
                     else { Text("未运行") }
                 }.font(InstrumentType.text(.subheadline))
-                Text("HTTP / SOCKS5").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                Text("HTTP / SOCKS5").font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                 if let pool = store.snapshot?.takeover.fake_ip_pool {
                     Text("Fake-IP / IPv4 \(pool.ipv4_used)/\(pool.ipv4_capacity) / IPv6 \(pool.ipv6_used)/\(pool.ipv6_capacity)")
-                        .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
+                        .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(InstrumentSecondaryInk())
                 }
                 Button("复制代理环境变量") { InstrumentFormat.copyToClipboard(store.proxyEnvCommand) }
                     .buttonStyle(InstrumentButtonStyle())
@@ -479,9 +479,9 @@ struct TakeoverControlPlaneView: View {
             InstrumentRule()
             VStack(alignment: .leading, spacing: 8) {
                 Text(TakeoverMethod.tun.setupTitle).font(InstrumentType.text(.subheadline).bold())
-                Text(store.systemTunnelStatusLabel).font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
+                Text(store.systemTunnelStatusLabel).font(InstrumentType.text(.subheadline)).foregroundStyle(InstrumentSecondaryInk())
                 if let notice = store.tunnelNotice {
-                    Text(notice).font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                    Text(notice).font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                 }
             }
             #if os(macOS)
@@ -489,7 +489,7 @@ struct TakeoverControlPlaneView: View {
             Text("系统代理命令").font(InstrumentType.text(.subheadline).bold())
             Text(store.isLocalRuntimeRunning ? store.macOSSystemProxyCommand : "请先启动本地代理。")
                 .font(store.isLocalRuntimeRunning ? .caption.monospaced() : InstrumentType.text(.caption))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(InstrumentSecondaryInk())
                 .textSelection(.enabled)
             Button("复制 networksetup 命令") { InstrumentFormat.copyToClipboard(store.macOSSystemProxyCommand) }
                 .buttonStyle(InstrumentButtonStyle())
@@ -546,7 +546,7 @@ struct PendingDiffBannerView: View {
                 let routeShifts = diff.target_changes.count
                 Text("节点 +\(addedNodes) / −\(removedNodes) / Δ\(changedNodes) │ 规则 \(diff.rules?.old_count ?? 0) → \(diff.rules?.new_count ?? 0) │ 样本路由变化 \(routeShifts)/\(diff.evaluated_targets)")
                     .font(InstrumentType.text(.caption).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(InstrumentSecondaryInk())
                 InstrumentActionRow {
                     Button("应用替换") { Task { await store.confirmPendingReplacement() } }
                         .buttonStyle(InstrumentButtonStyle(treatment: .primary))
@@ -948,7 +948,7 @@ struct ProfileControlPlaneView: View {
                 }
                 if let sha = profile.report.profile_id {
                     Text("SHA-256 \(sha.prefix(20))…").font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(InstrumentSecondaryInk())
                         .textSelection(.enabled)
                 }
                 if let rules = profile.compiledRuleCount {
@@ -1088,7 +1088,7 @@ struct LocalModuleEditor: View {
                         if review.remoteIndex != nil {
                             Text("确认时将再次下载并核对内容。若来源、内容、参数、模块库或配置变化，请重新预览。")
                             Text("不授权脚本或 MITM。冲突仅统计已开启的模块。")
-                                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                                .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                         }
                         Text(review.render ? "仅生成离线候选，比较后仍需确认替换。" : "原文与参数将以明文保存在应用私有目录，不切换当前配置。")
                         entries(review.report, editable: false, highlight: review.remoteIndex)
@@ -1096,7 +1096,7 @@ struct LocalModuleEditor: View {
                         editor
                     } else if let current {
                         Text("序号越大，优先级越高。只生成规则和主机映射，不启用脚本或 MITM。重写需在首页连接“仅本地端口”后单独审阅并确认。")
-                            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                            .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                         Button("重写检查", systemImage: "doc.text.magnifyingglass") { rewriting = true }
                             .buttonStyle(InstrumentButtonStyle())
                             .accessibilityIdentifier("modules-rewrite-inspect")
@@ -1172,7 +1172,7 @@ struct LocalModuleEditor: View {
         Text("规则 \(entry.rules) / 主机 \(entry.hosts) / 参数 \(entry.arguments)")
         Text("重复规则 \(entry.duplicate_rule_selectors) / 覆盖主机 \(entry.host_overrides)")
         Text("未生效：\(entry.deferred.count) 段，共 \(entry.deferred.values.reduce(0, +)) 项 / MITM 主机 \(entry.mitm_hostnames)")
-            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+            .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
     }
 
     private func actions(_ entry: LocalModules.Entry, count: Int) -> some View {
@@ -1204,7 +1204,7 @@ struct LocalModuleEditor: View {
                 #endif
                 .instrumentField().accessibilityLabel("HTTPS 模块地址").accessibilityIdentifier("module-url")
             Text("仅限公网域名、443 端口，不含凭据、查询或片段，最多 8192 字节。地址不保存，更新需重新输入。")
-                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
         } else {
             Text("模块原文 / 最多 1 MiB").font(InstrumentType.text(.subheadline).bold())
             TextEditor(text: $source)
@@ -1319,7 +1319,7 @@ private struct ModuleRewriteInspector: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("离线检查 / 未生效").font(InstrumentType.text(.headline))
                     Text("仅检查本配置已保存并开启的模块，靠后的优先。不联网、不读取本地映射文件，也不授权 HTTPS 解密。")
-                        .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                        .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                     if let report {
                         Text(verbatim: report.summary).font(InstrumentType.text(.subheadline).monospacedDigit().bold())
                             .accessibilityIdentifier("rewrite-counts")
@@ -1343,7 +1343,7 @@ private struct ModuleRewriteInspector: View {
                     .accessibilityLabel("试匹配地址")
                     .accessibilityIdentifier("rewrite-url")
                     Text("不含用户名和密码，最多 8192 字节（UTF-8）。地址不会保存。")
-                        .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                        .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                     if busy { ProgressView() }
                     if let match = report?.match {
                         Text(verbatim: match.summary).font(InstrumentType.text(.body).monospacedDigit())
@@ -1539,7 +1539,7 @@ struct LiveConnectionsPlaneView: View {
             if let counts = store.snapshot?.counts {
                 Text("活跃 \(counts.active_connections) / 代理 \(counts.proxied_connections) / 直连 \(counts.direct_connections) / 拒绝 \(counts.rejected_connections)")
                     .font(InstrumentType.text(.subheadline).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(InstrumentSecondaryInk())
             }
             TextField("筛选主机、IP、端口、规则或链路", text: $store.connectionSearch)
                 .focused($searchFocused)
@@ -1571,7 +1571,7 @@ struct LiveConnectionsPlaneView: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("连接排序")
 
-            Text("已建立的连接保留原有出口。").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+            Text("已建立的连接保留原有出口。").font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
             let items = store.filteredConnections
             if items.isEmpty {
                 InstrumentEmpty(message: store.snapshot != nil
@@ -1598,13 +1598,13 @@ struct LiveConnectionsPlaneView: View {
         let selected = selectedID == conn.id
         return HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("#\(conn.id) / \(conn.network.uppercased())").instrumentReading(.caption).foregroundStyle(.secondary)
+                Text("#\(conn.id) / \(conn.network.uppercased())").instrumentReading(.caption).foregroundStyle(InstrumentSecondaryInk())
                 Text(verbatim: conn.displayDestination).font(.subheadline.monospaced().bold()).textSelection(.enabled)
                 InstrumentActionRow {
                     Text("规则 ") + Text(verbatim: conn.rule).font(.caption.monospaced())
                     RoutingSwatch(connection: conn).accessibilityLabel("链路：\(conn.routingChain)")
                     Text("DNS \(conn.dns_status ?? "未采样")")
-                }.font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                }.font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                 Text("上传 \(InstrumentFormat.rate(conn.upload_bps)) / 下载 \(InstrumentFormat.rate(conn.download_bps)) / 总计 \(InstrumentFormat.bytes(conn.upload + conn.download))")
                     .instrumentReading(.caption)
             }
@@ -1685,7 +1685,7 @@ struct RouteTracePlaneView: View {
         }
         InstrumentRule()
         VStack(alignment: .leading, spacing: 4) {
-            Text("02 / 匹配规则").font(InstrumentType.text(.caption).weight(.semibold)).foregroundStyle(.secondary)
+            Text("02 / 匹配规则").font(InstrumentType.text(.caption).weight(.semibold)).foregroundStyle(InstrumentSecondaryInk())
             Text(trace.ruleSummaryLine)
                 .font(InstrumentType.text(.subheadline).weight(.semibold))
                 .monospacedDigit()
@@ -1707,7 +1707,7 @@ struct RouteTracePlaneView: View {
     @ViewBuilder private func traceRow(_ title: String, detail: String) -> some View {
         InstrumentRule()
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(InstrumentType.text(.caption).weight(.semibold)).foregroundStyle(.secondary)
+            Text(title).font(InstrumentType.text(.caption).weight(.semibold)).foregroundStyle(InstrumentSecondaryInk())
             Text(detail).font(InstrumentType.text(.subheadline).monospacedDigit()).textSelection(.enabled)
         }
     }
@@ -1723,7 +1723,7 @@ struct ProfileDiffPlaneView: View {
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "PROFILE COMPARISON", section: .profiles, title: "配置对比")
                 Text("在应用候选配置前，与当前配置进行离线对比。结果不会显示凭据、UUID 或私钥。")
-                    .font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
+                    .font(InstrumentType.text(.subheadline)).foregroundStyle(InstrumentSecondaryInk())
                 InstrumentActionRow {
                     Button(action: onOpenDiffFile) { Label("对比文件…", systemImage: "doc.badge.gearshape") }
                         .buttonStyle(InstrumentButtonStyle(treatment: .primary))
@@ -1764,7 +1764,7 @@ struct ProfileDiffPlaneView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(shift.target).font(InstrumentType.text(.subheadline).weight(.semibold))
                         Text("\(shift.old_rule_target ?? shift.old_rule_status) (\(shift.old_final_action ?? "—")) → \(shift.new_rule_target ?? shift.new_rule_status) (\(shift.new_final_action ?? "—"))")
-                            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                            .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                     }
                 }
             }
@@ -1783,7 +1783,7 @@ struct DoctorDiagnosticsPlaneView: View {
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "RUNTIME DIAGNOSTICS", section: .diagnostics, title: "运行诊断")
                 Text("已编译的 CNRB 规则使用只读内存映射。清理缓存会释放运行时的动态缓存条目。")
-                    .font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
+                    .font(InstrumentType.text(.subheadline)).foregroundStyle(InstrumentSecondaryInk())
                 if let summary = store.lastMemoryTrimSummary {
                     Text(summary).font(InstrumentType.text(.caption).monospacedDigit())
                 }
@@ -1809,12 +1809,12 @@ struct DoctorDiagnosticsPlaneView: View {
                 InstrumentHeading(eyebrow: "RUNTIME EVENTS", section: .diagnostics, title: "运行事件")
                 if let events = store.snapshot?.events, !events.isEmpty {
                     Text("已脱敏 / 显示最近 \(min(events.count, 12)) 条，共 \(events.count) 条")
-                        .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
+                        .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(InstrumentSecondaryInk())
                     ForEach(events.suffix(12).reversed()) { event in
                         InstrumentRule()
                         VStack(alignment: .leading, spacing: 3) {
                             Text("#\(event.seq) / \(event.kind)").font(InstrumentType.text(.subheadline).bold()).monospacedDigit()
-                            Text("\(event.subject) │ \(event.detail)").font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
+                            Text("\(event.subject) │ \(event.detail)").font(InstrumentType.text(.subheadline)).foregroundStyle(InstrumentSecondaryInk())
                         }
                     }
                 } else {
@@ -2013,7 +2013,7 @@ private struct RuntimeOverrideEditor: View {
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(InstrumentType.text(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk()).fixedSize(horizontal: false, vertical: true)
     }
 
     private func number(_ title: String, _ id: String, _ range: String, _ text: Binding<String>) -> some View {
@@ -2152,10 +2152,10 @@ struct RuntimePreferencesPlane: View {
             if !store.settingsFeedback.isEmpty { Text(store.settingsFeedback) }
             switch store.settingsAdoption {
             case .offline: EmptyView()
-            case .unobserved: Text("未确认当前连接采用的设置。").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
-            case .pending: Text("部分设置待重连加载。").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+            case .unobserved: Text("未确认当前连接采用的设置。").font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
+            case .pending: Text("部分设置待重连加载。").font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
             case .blocked(let failure): Text(failure.message).font(InstrumentType.text(.caption))
-            case .applied: Text("当前连接已加载已保存的配置。").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+            case .applied: Text("当前连接已加载已保存的配置。").font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
             }
             Text("路由模式 / 运行中：\(store.activeMode?.title ?? "—")")
             InstrumentActionRow {
@@ -2168,7 +2168,7 @@ struct RuntimePreferencesPlane: View {
                         .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            Text("网络与 DNS 设置在下次连接时生效。").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+            Text("网络与 DNS 设置在下次连接时生效。").font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
             choices("网络 · IPv6", key: \.networkIPv6, options: switches)
             InstrumentRule()
             InstrumentHeading(eyebrow: "ADVANCED DNS", section: .dns, title: "高级 DNS")
@@ -2239,7 +2239,7 @@ struct TakeoverSettingsPlane: View {
                 InstrumentRule()
                 #if os(macOS) && CN_MACOS_DIRECT
                 Text("Direct 版需由 App 启动隧道，不支持按需连接。")
-                    .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                    .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                 #else
                 Toggle("按需连接", isOn: Binding(
                     get: { store.onDemandEnabled },
@@ -2251,7 +2251,7 @@ struct TakeoverSettingsPlane: View {
                 Text(store.savingOnDemand ? "正在核对系统规则…" : store.canEnableOnDemand || store.onDemandEnabled
                      ? "所有网络 · 使用上次保存的 VPN 配置。手动断开或切换接管方式时关闭。"
                      : "需先连接并授权系统 VPN，且不在编辑配置。")
-                    .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                    .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                 #endif
                 if store.hasOnDemandRules && !store.onDemandEnabled {
                     Button("清除现有按需规则") { Task { await store.setOnDemand(false) } }
