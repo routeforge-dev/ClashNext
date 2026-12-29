@@ -81,11 +81,47 @@ fn read_bounded(file: fs::File, limit: usize, out: &mut Vec<u8>) -> io::Result<(
     Ok(())
 }
 
-fn read_public(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+fn open_public(path: &Path) -> io::Result<fs::File> {
     if !exists(path)? { return Err(io::ErrorKind::NotFound.into()); }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() { return Err(invalid()); }
+    Ok(file)
+}
+
+fn read_public(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    read_bounded(fs::File::open(path)?, limit, &mut bytes)?;
+    read_bounded(open_public(path)?, limit, &mut bytes)?;
     Ok(bytes)
+}
+
+pub(super) fn matches_public(path: &Path, expected: &[u8], buf: &mut [u8]) -> io::Result<bool> {
+    let mut file = open_public(path)?;
+    if file.metadata()?.len() != expected.len() as u64 { return Ok(false); }
+    for chunk in expected.chunks(buf.len()) {
+        file.read_exact(&mut buf[..chunk.len()])?;
+        if chunk != &buf[..chunk.len()] { return Ok(false); }
+    }
+    Ok(file.read(&mut buf[..1])? == 0)
+}
+
+fn matching_pem(dir: &Path, der: &[u8]) -> io::Result<String> {
+    let pem = der_to_pem(der);
+    if pem.len() > CERT_LIMIT || !matches_public(&dir.join(CA_PEM_FILE), pem.as_bytes(), &mut [0; 1024])? {
+        return Err(invalid());
+    }
+    Ok(pem)
 }
 
 fn verified_key(file: fs::File, der: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
@@ -108,12 +144,13 @@ fn verified_key(file: fs::File, der: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
     Ok(bytes)
 }
 
-pub(super) fn load_pair(dir: &Path) -> io::Result<(Zeroizing<Vec<u8>>, Vec<u8>)> {
+pub(super) fn load_pair(dir: &Path) -> io::Result<(Zeroizing<Vec<u8>>, Vec<u8>, String)> {
     let _lock = lock(dir)?;
     if exists(&dir.join(REVOKED_FILE))? { return Err(io::ErrorKind::PermissionDenied.into()); }
     let file = open_key(&dir.join(CA_KEY_FILE), false)?.ok_or_else(unsafe_key)?;
     let der = read_public(&dir.join(CA_DER_FILE), CERT_LIMIT)?;
-    Ok((verified_key(file, &der)?, der))
+    let pem = matching_pem(dir, &der)?;
+    Ok((verified_key(file, &der)?, der, pem))
 }
 
 fn marker(dir: &Path) -> io::Result<Option<Value>> {
@@ -142,7 +179,7 @@ fn status(dir: &Path) -> io::Result<Value> {
     let handle = if exists(&key)? { open_key(&key, false)? } else { None };
     let protected = handle.is_some();
     let valid = handle.is_some_and(|file| verified_key(file, &der).is_ok())
-        && read_public(&dir.join(CA_PEM_FILE), CERT_LIMIT).is_ok_and(|pem| pem == der_to_pem(&der).as_bytes());
+        && matching_pem(dir, &der).is_ok();
     Ok(json!({"status":"ready", "fingerprint_sha256":sha256_hex(&der),
               "key_protected":protected, "identity_valid":valid}))
 }
