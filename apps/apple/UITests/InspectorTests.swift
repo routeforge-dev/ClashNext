@@ -1055,10 +1055,24 @@ final class InspectorTests: XCTestCase {
             XCTFail("Missing document picker Cancel button\n\(app.debugDescription)")
             return false
         }
+        guard cancelButton.wait(for: \.isHittable, toEqual: true, timeout: 10) else {
+            capture("\(captureName)-not-interactive", app: app)
+            XCTFail("The document picker appeared without an interactive Cancel button")
+            return false
+        }
         capture(captureName, app: app)
         cancelButton.tap()
-        XCTAssertTrue(cancelButton.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(openProfile.waitForExistence(timeout: 10))
+        // iPad can still expose the underlying profile controls during dismissal.
+        // Only tap again if the picker is still interactive and the host is covered.
+        if !cancelButton.waitForNonExistence(timeout: 5), cancelButton.isHittable, !openProfile.isHittable {
+            cancelButton.tap()
+        }
+        guard cancelButton.waitForNonExistence(timeout: 10),
+              openProfile.wait(for: \.isHittable, toEqual: true, timeout: 10) else {
+            capture("\(captureName)-dismissal-timeout", app: app)
+            XCTFail("Cancel did not return control to the profile page")
+            return false
+        }
         return true
     }
 }
