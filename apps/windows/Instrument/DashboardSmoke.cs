@@ -181,12 +181,27 @@ public sealed partial class MainWindow
         NodeFilter.SelectedIndex = 3;
         if (NodeCards.Children.Count != GridRegions.Length) throw new InvalidDataException("Unconfirmed exits missing from filter");
         NodeFilter.SelectedIndex = 0;
-        Search.Text = "  jP  ";
-        await Task.Yield();
-        if (NodeCards.Children.Count != 1 || (string)((Button)NodeCards.Children[0]).Tag != "日本 1")
-            throw new InvalidDataException("Region search did not select the sole declared Japanese node");
-        Search.Text = "";
-        await Task.Yield();
+        // TextChanged is queued. Wait for the actual event, not one dispatcher
+        // turn, before inspecting the cards rebuilt by the production handler.
+        async Task Query(string text)
+        {
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Changed(object sender, TextChangedEventArgs args) => changed.TrySetResult();
+            Search.TextChanged += Changed;
+            try
+            {
+                Search.Text = text;
+                await changed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            finally { Search.TextChanged -= Changed; }
+            Surface.UpdateLayout();
+        }
+        await Query("  jP  ");
+        if (NodeCards.Children.Count != 1 || (string)((Button)NodeCards.Children[0]).Tag != "日本 1" ||
+            !InventoryReading.Text.Contains("标称日本") || !InventoryReading.Text.Contains("未核验"))
+            throw new InvalidDataException($"Expected one unverified JP claim, found {NodeCards.Children.Count} cards");
+        await Capture(Surface, "node-filtered", theme, commit, output, ready: PageHeadingVisible);
+        await Query("");
         if (NodeCards.Children.Count != GridRegions.Length)
             throw new InvalidDataException("Clearing the region query did not restore the inventory");
         Console.WriteLine($"inventory-search/{theme}: padded JP query and clear restored all readings");
