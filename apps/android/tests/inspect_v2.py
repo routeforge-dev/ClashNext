@@ -951,7 +951,7 @@ def exercise_dns(scope):
     fixture.app('每次查询只按最后结果计一次', scroll=True)
 
 
-def exercise_node_search(dark):
+def exercise_node_search(dark, *, large=False):
     # Type into the same running VPN inventory used by the metrics checks.
     # The fixture has one HTTP proxy named edge and no measured exit.
     def enter(value):
@@ -966,20 +966,40 @@ def exercise_node_search(dark):
         fixture.wait(lambda n: field(n) and n.get('focused') == 'true' and n.get('text') == value,
                      'search focus after Enter')
 
+    density = 2 if large else 2.25
+
+    def touch_bounds(node):
+        left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+        if min(right - left, bottom - top) < 48 * density:
+            raise RuntimeError(f'Node control smaller than 48 dp: {fixture.label(node)} {node.get("bounds")}')
+        return left, top, right, bottom
+
     def clear():
         button = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
                               n.get('content-desc') == '清空节点搜索', 'clear node search')
-        x0, y0, x1, y1 = map(int, re.findall(r'\d+', button.get('bounds')))
-        if min(x1 - x0, y1 - y0) < 108:  # 48 dp at 360 dpi
-            raise RuntimeError('Node clear target smaller than 48 dp')
+        touch_bounds(button)
         fixture.tap(button)
 
-    theme = 'dark' if dark else 'light'
+    theme = ('large-' if large else '') + ('dark' if dark else 'light')
     heading = fixture.app('路由策略')
     action = fixture.app('自动组测速')
     x0, y0, x1, y1 = map(int, re.findall(r'\d+', heading.get('bounds')))
     left, top, right, bottom = map(int, re.findall(r'\d+', action.get('bounds')))
-    if not (x1 < left and left > 540 and min(y1, bottom) > max(y0, top)):
+    if large:
+        if not (y1 <= top and x0 <= left < right <= 720):
+            raise RuntimeError(f'Large policy action must wrap below title: {heading.get("bounds")}, {action.get("bounds")}')
+        controls = {}
+        for node in fixture.tree():
+            if node.get('package') == fixture.PACKAGE and node.get('clickable') == 'true':
+                for child in node.iter('node'):
+                    label = fixture.label(child)
+                    if label in ('格子', '列表', '自动组测速'):
+                        controls[label] = touch_bounds(node)
+        grid, rows = controls['格子'], controls['列表']
+        if not (controls['自动组测速'][3] <= grid[1] and grid[2] <= rows[0] and rows[2] <= 720
+                and grid[1] == rows[1] and grid[3] == rows[3]):
+            raise RuntimeError(f'Large layout controls clipped or overlapping: {controls}')
+    elif not (x1 < left and left > 540 and min(y1, bottom) > max(y0, top)):
         raise RuntimeError(f'Policy toolbar overlaps or lost its trailing action: {heading.get("bounds")}, {action.get("bounds")}')
     fixture.app('暂无可比较地区')
     enter('jP')
@@ -1605,6 +1625,19 @@ def main():
         adb('shell', 'settings', 'put', 'system', 'font_scale', '1.5')
         app('断开 VPN')
         capture_heading('title-360-large-dark', 456, True)
+        # Keep a 360 dp width but give the real IME room below the enlarged controls.
+        adb('shell', 'wm', 'size', '720x1920')
+        adb('shell', 'wm', 'density', '320')
+        try:
+            click('节点 / 1', scroll=True)
+            app('节点观测 / 1')
+            exercise_node_search(True, large=True)
+            click('首页')
+            app('断开 VPN')
+        finally:
+            adb('shell', 'wm', 'size', '1080x2400')
+            adb('shell', 'wm', 'density', '480')
+        app('断开 VPN')
         click('设置')
         click('返回首页')
         app('VPN 已连接')
