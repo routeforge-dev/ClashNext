@@ -815,7 +815,7 @@ mod tests {
         let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let queued = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let profile = cn_ir::clash::import_clash_yaml(&format!(
-            "proxies:\n  - {{name: a, type: socks5, server: 127.0.0.1, port: {}}}\n  - {{name: b, type: socks5, server: 127.0.0.1, port: {}}}\nrules: ['MATCH,a']\n",
+            "proxies:\n  - {{name: a, type: socks5, server: 127.0.0.1, port: {}}}\n  - {{name: b, type: socks5, server: 127.0.0.1, port: {}}}\nproxy-groups:\n  - {{name: pick, type: select, proxies: [a, b]}}\nrules: ['MATCH,pick']\n",
             first.local_addr().unwrap().port(), queued.local_addr().unwrap().port()
         )).unwrap();
         let rt = ProxyRuntime::from_profile(&profile).unwrap();
@@ -833,7 +833,13 @@ mod tests {
             _ = queued.accept() => panic!("interrupted batch dialed the next proxy"),
         };
         for name in ["a", "b"] {
-            assert_eq!(report["results"][name]["error"], ProbeError::Rejected.to_string());
+            assert_eq!(report["results"][name]["error"], ProbeError::Rejected.to_string(), "{name}: {report}");
+        }
+        let fresh = rt.probe_delay("b", "http://127.0.0.1/check", Duration::from_secs(5));
+        tokio::pin!(fresh);
+        tokio::select! {
+            peer = queued.accept() => { peer.unwrap(); },
+            result = &mut fresh => panic!("new request after reset did not reach b: {result:?}"),
         }
     }
 
