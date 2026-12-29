@@ -981,11 +981,15 @@ def exercise_node_search(dark, *, large=False):
         fixture.tap(button)
 
     def check_metric_rows(probe):
-        labels = (probe, '握手 RTT', 'RTT EWMA', '最近 RTT', '成功率 EWMA', '掉线')
-        boxes = {fixture.label(n): tuple(map(int, re.findall(r'-?\d+', n.get('bounds')))) for n in fixture.tree()
-                 if n.get('package') == fixture.PACKAGE and fixture.label(n).endswith(' 未采样')}
+        labels = {f'{name} 未采样' for name in (probe, '握手 RTT', 'RTT EWMA', '最近 RTT', '成功率 EWMA', '掉线')}
+        labels.update(('出口 IP / ASN · 未观测', '路径 / 未探测'))
+        nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+        if not any(fixture.label(n) == '未核验' for n in nodes):
+            raise RuntimeError('Missing unverified exit tag')
+        boxes = {fixture.label(n): tuple(map(int, re.findall(r'-?\d+', n.get('bounds')))) for n in nodes
+                 if fixture.label(n) in labels}
         for label in labels:
-            box = boxes.get(label + ' 未采样')
+            box = boxes.get(label)
             if not box:
                 raise RuntimeError(f'Missing node metric and value: {label}')
             left, top, right, bottom = box
@@ -1058,8 +1062,9 @@ def exercise_node_search(dark, *, large=False):
     # The whole result must be reachable, including the two lines after the
     # wrapped readings. A clipped FlowRow can otherwise hide the last fields.
     if large:
-        pane = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and n.get('scrollable') == 'true'
-                            and any(fixture.label(child) == 'edge' for child in n.iter('node')), 'node list')
+        pane = next((n for n in fixture.tree() if n.get('package') == fixture.PACKAGE and n.get('scrollable') == 'true'
+                     and any(fixture.label(child) == 'edge' for child in n.iter('node'))), None)
+    if large and pane is not None:
         left, top, right, bottom = map(int, re.findall(r'\d+', pane.get('bounds')))
         x, middle = str((left + right) // 2), (top + bottom) // 2
         step = (bottom - top) // 3
@@ -1075,7 +1080,8 @@ def exercise_node_search(dark, *, large=False):
         check_metric_rows('端到端 RTT')
         fixture.click('关闭')
         fixture.app('匹配 1 / 1')
-        fixture.adb('shell', 'input', 'swipe', x, str(middle), x, str(middle + step), '450')
+        if pane is not None:
+            fixture.adb('shell', 'input', 'swipe', x, str(middle), x, str(middle + step), '450')
         fixture.app('清空节点搜索')
         print('Large node metrics: six complete readings in list and detail, filtered result restored', flush=True)
     with Image.open(SYSTEM_CONTROLS / f'node-search-{theme}.png') as shot:

@@ -585,8 +585,9 @@ class FixtureInstrumentation : Instrumentation() {
             val exit = reading()
             check(exit.state == expected && exit.nominal == "JP" && exit.regionLabel == expected.label)
             check(exit.ip == null && exit.measured == null && exit.mismatch == null)
-            check(expected.label in exit.label && "出口不符" !in exit.label && "203.0.113.7" !in exit.label &&
-                "HK" !in exit.label.uppercase() && "64512" !in exit.label)
+            val summary = exit.label
+            check((if (expected == ExitState.Unknown) "未观测" else expected.label) in summary)
+            check("出口不符" !in summary && "203.0.113.7" !in summary && "HK" !in summary.uppercase() && "64512" !in summary)
             check(NodeFilter.Pending.matches(node, sample) && !NodeFilter.Mismatch.matches(node, sample))
             check(matchingNodes(nodes, sample, " HK ", NodeFilter.All, false).isEmpty())
             check(matchingNodes(nodes, sample, "jP", NodeFilter.Pending, false) == listOf("日本 01"))
