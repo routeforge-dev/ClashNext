@@ -75,8 +75,9 @@ only select normalized entries from the original command line. An empty selectio
 suspends interception. A rejected update returns 400 and changes neither field.
 
 Changing the active grant ends existing intercepted connections and discards cached
-leaf credentials. While running, including while paused, the CLI checks the private
-key, its permissions, the public certificate and the revocation marker once per second.
+leaf credentials. Both public copies (`ca.der` and the generated `ca.pem`) must match
+at startup. While running, including while paused, the CLI checks the private key,
+its permissions, both public copies and the revocation marker once per second.
 A failed check permanently retires that session's grant, clears its key and cache,
 and prevents re-enabling it, even if a new CA is created in the same directory.
 Revocation does not uninstall the public root from a device. Remove that trust separately.

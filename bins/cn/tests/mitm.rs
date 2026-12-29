@@ -110,8 +110,13 @@ fn ca_identity_checks_public_pem_signature_and_private_pair() {
     let names = ["owned.test".into()];
     fs::copy(&other.cert_pem_path, &first.cert_pem_path).unwrap();
     assert_eq!(ca_status(dir).unwrap()["identity_valid"], false);
+    assert!(MitmAuthority::load(dir, &names).is_err());
+    fs::remove_file(&first.cert_pem_path).unwrap();
+    assert_eq!(ca_status(dir).unwrap()["identity_valid"], false);
+    assert!(MitmAuthority::load(dir, &names).is_err());
     fs::write(&first.cert_pem_path, &pem).unwrap();
     assert_eq!(ca_status(dir).unwrap()["identity_valid"], true);
+    assert!(MitmAuthority::load(dir, &names).is_ok());
     fs::copy(&other.cert_der_path, &first.cert_der_path).unwrap();
     fs::copy(&other.cert_pem_path, &first.cert_pem_path).unwrap();
     assert_eq!(ca_status(dir).unwrap()["identity_valid"], false);

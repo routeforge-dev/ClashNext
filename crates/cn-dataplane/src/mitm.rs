@@ -267,6 +267,7 @@ struct Grant {
 pub struct MitmAuthority {
     directory: PathBuf,
     ca_der: Vec<u8>,
+    ca_pem: String,
     fingerprint_sha256: String,
     authorized: Vec<String>,
     grant: Mutex<Grant>,
@@ -285,7 +286,7 @@ impl std::fmt::Debug for MitmAuthority {
 impl MitmAuthority {
     /// Load a previously initialized, non-revoked MITM CA with safe key permissions.
     pub fn load(state_dir: &Path, raw_hosts: &[String]) -> io::Result<Arc<Self>> {
-        let (key_bytes, ca_der) = management::load_pair(state_dir)?;
+        let (key_bytes, ca_der, ca_pem) = management::load_pair(state_dir)?;
         let mut hosts = Vec::with_capacity(raw_hosts.len());
         for raw in raw_hosts {
             let norm = normalize_mitm_pattern(raw)
@@ -304,6 +305,7 @@ impl MitmAuthority {
         Ok(Arc::new(Self {
             directory: state_dir.canonicalize()?,
             ca_der,
+            ca_pem,
             fingerprint_sha256: fingerprint,
             authorized: hosts.clone(),
             grant: Mutex::new(Grant {
@@ -355,7 +357,7 @@ impl MitmAuthority {
     // This is called on a blocking worker, never from the packet path. A new
     // CA in the same directory does not inherit the old session's authorization.
     fn still_current(&self) -> io::Result<bool> {
-        if self.directory.join(REVOKED_FILE).try_exists()? { return Ok(false); }
+        if management::exists(&self.directory.join(REVOKED_FILE))? { return Ok(false); }
         let key = open_key(&self.directory.join(CA_KEY_FILE), false)?.ok_or_else(unsafe_key)?;
         let mut bytes = Zeroizing::new([0u8; 16 * 1024]);
         let size = usize::try_from(key.metadata()?.len()).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -366,13 +368,8 @@ impl MitmAuthority {
             return Ok(false);
         }
         drop(key);
-        let mut cert = fs::File::open(self.directory.join(CA_DER_FILE))?;
-        if cert.metadata()?.len() != self.ca_der.len() as u64 { return Ok(false); }
-        for chunk in self.ca_der.chunks(bytes.len()) {
-            cert.read_exact(&mut bytes[..chunk.len()])?;
-            if chunk != &bytes[..chunk.len()] { return Ok(false); }
-        }
-        Ok(true)
+        Ok(management::matches_public(&self.directory.join(CA_DER_FILE), &self.ca_der, &mut bytes[..])?
+            && management::matches_public(&self.directory.join(CA_PEM_FILE), self.ca_pem.as_bytes(), &mut bytes[..])?)
     }
 
     fn invalidate(&self) {
@@ -890,6 +887,33 @@ mod tests {
                    io::ErrorKind::PermissionDenied);
         auth.update(Some(false), None).unwrap();
         assert!(auth.server_config_for("other.owned.test").is_err());
+    }
+
+    #[tokio::test]
+    async fn public_copy_changes_retire_active_and_paused_grants() {
+        let dir = TempDir::new();
+        let info = init_ca(dir.path()).unwrap();
+        let original = fs::read(&info.cert_pem_path).unwrap();
+        let host = "api.owned.test";
+        for paused in [false, true] {
+            let auth = MitmAuthority::load(dir.path(), &[host.into()]).unwrap();
+            assert!(auth.still_current().unwrap());
+            auth.server_config_for(host).unwrap();
+            if paused {
+                auth.update(Some(false), None).unwrap();
+                fs::remove_file(&info.cert_pem_path).unwrap();
+            } else {
+                let mut altered = original.clone();
+                altered[32] ^= 1;
+                fs::write(&info.cert_pem_path, altered).unwrap();
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(5), Arc::clone(&auth).watch_revocation()).await.unwrap();
+            fs::write(&info.cert_pem_path, &original).unwrap();
+            assert_eq!(auth.status()["revoked"], true);
+            assert!(!auth.should_intercept(host));
+            assert!(auth.server_config_for(host).is_err());
+            assert!(auth.update(Some(true), Some(vec![host.into()])).is_err());
+        }
     }
 
     #[tokio::test]
