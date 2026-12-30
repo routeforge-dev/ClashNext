@@ -1514,7 +1514,8 @@ class FixtureInstrumentation : Instrumentation() {
         val root = java.io.File(targetContext.cacheDir, "ca-" + java.util.UUID.randomUUID())
         check(root.mkdir())
         try {
-            fun manager() = LocalCertificates { root }
+            var elapsed = 1_000L
+            fun manager() = LocalCertificates(now = { elapsed }) { root }
             fun review(owner: LocalCertificates): CertificateReview {
                 owner.startReview()
                 return checkNotNull(owner.review)
@@ -1523,17 +1524,30 @@ class FixtureInstrumentation : Instrumentation() {
             val other = manager()
             owner.refresh()
             check(owner.status == CertificateStatus.Empty)
+            val expired = review(owner)
+            elapsed += 60_000L
+            owner.confirm(expired)
+            check(owner.status == CertificateStatus.Expired && owner.review == null)
+            owner.refresh()
+            check(owner.status == CertificateStatus.Empty)
             val cancelled = review(owner)
             owner.cancel()
             val create = review(owner)
             owner.confirm(cancelled)
             other.refresh()
             check(other.status == CertificateStatus.Empty && owner.review === create)
+            elapsed += 59_999L
             owner.confirm(create)
             val first = owner.status as CertificateStatus.Ready
             check(first.protectedKey && first.validIdentity && first.digest.matches(Regex("[0-9a-f]{64}")))
             other.refresh()
             check(other.status == first)
+            val expiredRevoke = review(owner)
+            elapsed += 60_000L
+            owner.confirm(expiredRevoke)
+            check(owner.status == CertificateStatus.Expired && owner.review == null)
+            owner.refresh()
+            check(owner.status == first)
             val stale = review(other)
             val cancelledRevoke = review(owner)
             owner.cancel()
@@ -1586,7 +1600,7 @@ class FixtureInstrumentation : Instrumentation() {
         } finally {
             check(root.deleteRecursively())
         }
-        android.util.Log.i("ClashNextVPN", "local certificate: isolated create, cancel, revoke, rotation, 32 protection pairs, stale review and redaction verified")
+        android.util.Log.i("ClashNextVPN", "local certificate: isolated create, cancel, revoke, rotation, 32 protection pairs, stale review, 59999/60000 ms expiry and redaction verified")
     }
 
     private fun exerciseManagedStorage() {
