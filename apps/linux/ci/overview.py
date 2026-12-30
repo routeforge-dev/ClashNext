@@ -356,8 +356,8 @@ def exercise(window, directory, theme, state):
         capture('no-profile-720x520-dns', lambda im: tool_page(im, TOOLS[-1], x, y))
 
         # Use only the private state directory of this disposable GUI process.
-        # Snap to the bottom after each change: the review and fingerprint add
-        # rows, so the buttons move as the scrollable page grows.
+        # Scroll once, then locate each new row after layout has settled. Sending
+        # more wheel events during a click can move the row under the pointer.
         authority = state / 'clashnext-certificates' / 'authority'
         assert not authority.exists()
         subprocess.run(['xdotool', 'windowsize', '--sync', window, '1160', '980',
@@ -367,7 +367,10 @@ def exercise(window, directory, theme, state):
         refresh = '刷新证书状态'
         left = 116 + 24 + 16  # rail, wide page, panel
 
-        def find_action(frame, labels):
+        subprocess.run(['xdotool', 'mousemove', '--window', window, '125', '450',
+                        'click', '--repeat', '65', '--delay', '12', '5'], check=True, timeout=5)
+
+        def find_action(frame, labels, cancel=False):
             # At 9 px inside the rounded edge, a solid vertical stripe remains
             # clear of text. Verify every label with the packaged Chinese face.
             ink = tuple(bytes.fromhex(chip))
@@ -378,47 +381,57 @@ def exercise(window, directory, theme, state):
                 if not 24 <= len(ys) <= 44:
                     continue
                 cy = (ys[0]+ys[-1]+1)//2
+                # 取消 and 撤销 share a glyph, width and location. Require the
+                # adjacent primary button exactly when a review is open.
+                reviewing = pixels(frame, (380, cy-12, 474, cy+12), signal, 4) > 900
+                if reviewing != (len(labels) == 3):
+                    continue
                 x = left
                 try:
                     for label in labels:
                         w = len(label)*14
                         fill = signal if label.startswith('确认') else chip
                         verify_caption(frame.crop((x+14, cy-11, x+18+w, cy+11)), fill, label, 14)
-                        target = (x+16+w//2, cy)
+                        if label == ('取消' if cancel else labels[-1]):
+                            target = (x+16+w//2, cy)
                         x += w+46+8
                 except AssertionError:
                     continue
                 return target
             return None
 
-        def certificate_action(*labels, save=None):
-            subprocess.run(['xdotool', 'mousemove', '--window', window, '125', '450',
-                            'click', '--repeat', '12' if labels else '65', '--delay', '12', '5'], check=True, timeout=5)
+        def certificate_action(label, *, cancel=False, save=None):
+            labels = (refresh,)
+            if label.startswith('确认'):
+                labels += ('取消', label)
+            elif label != refresh:
+                labels += (label,)
             target = None
             def ready(frame):
                 nonlocal target
-                target = find_action(frame, (refresh, *labels))
-                return target is not None
-            image = capture(Path(scratch) / 'certificate', ready)
+                last = target
+                target = find_action(frame, labels, cancel)
+                return target is not None and target == last
+            image = capture(Path(scratch) / ('certificate-' + label), ready)
             if save:
                 image.save(directory / f'{save}-{theme}.png')
             mouse(*target)
 
-        certificate_action()
+        certificate_action(refresh)
         certificate_action('创建')
-        certificate_action('取消')
+        certificate_action('确认创建', cancel=True)
         certificate_action('创建')
         assert not (authority / 'ca.der').exists(), 'cancelling creation wrote an identity'
-        certificate_action('取消', '确认创建')
+        certificate_action('确认创建')
         certificate_action('撤销', save='local-certificate')
         key = authority / 'ca.key.der'
         public = authority / 'ca.der'
         assert key.stat().st_mode & 0o777 == 0o600
         digest = hashlib.sha256(public.read_bytes()).hexdigest()
-        certificate_action('取消')
+        certificate_action('确认撤销', cancel=True, save='local-revoke-review')
         certificate_action('撤销')
         assert hashlib.sha256(public.read_bytes()).hexdigest() == digest
-        certificate_action('取消', '确认撤销')
+        certificate_action('确认撤销')
         capture(Path(scratch) / 'revoked', lambda im: find_action(im, (refresh, '重新创建')) is not None)
         marker = json.loads((authority / 'revoked.json').read_bytes())
         assert marker == {'status': 'revoked', 'revoked_sha256': digest}
