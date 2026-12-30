@@ -707,6 +707,7 @@ impl DnsQuery {
 struct LanRecovery {
     appearance: Appearance,
     dark: bool,
+    repaint_pending: bool,
     source: Source,
     settings: dns::Settings,
     note: &'static str,
@@ -732,7 +733,7 @@ pub(crate) fn recover_lan(settings: dns::Settings, source: Source, dark: bool) -
                 Task::perform(desktop::system_dark(), Message::SystemDark)
             } else { Task::none() };
             (LanRecovery { appearance, dark: appearance == Appearance::Dark, source, settings,
-                note: "", busy: false, preview: None }, read_theme)
+                repaint_pending: true, note: "", busy: false, preview: None }, read_theme)
         })
 }
 
@@ -748,7 +749,14 @@ impl LanRecovery {
                     action("退出", Tone::Panel, Some(Message::Quit))].spacing(8),
             ]),
         ].spacing(16).padding(20);
-        container(scrollable(body)).width(Length::Fill).height(Length::Fill).style(ui::surface).into()
+        // X11 can discard the first frame while mapping. Tiny Skia skips presenting
+        // identical layers, even on Tick. Start with the theme's paper clear color,
+        // then add the identical full-window paper quad once to invalidate the frame.
+        container(scrollable(body)).width(Length::Fill).height(Length::Fill).style(|theme| {
+            let mut style = ui::surface(theme);
+            if self.repaint_pending { style.background = None; }
+            style
+        }).into()
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -756,8 +764,12 @@ impl LanRecovery {
             Message::Focus(true) => return iced::widget::focus_previous(),
             Message::Focus(false) => return iced::widget::focus_next(),
             Message::Quit => return iced::exit(),
-            Message::Feeds(feeds::Event::Focus(true)) if self.appearance == Appearance::System => {
-                return Task::perform(desktop::system_dark(), Message::SystemDark);
+            Message::Tick => self.repaint_pending = false,
+            Message::Feeds(feeds::Event::Focus(true)) => {
+                self.repaint_pending = true;
+                if self.appearance == Appearance::System {
+                    return Task::perform(desktop::system_dark(), Message::SystemDark);
+                }
             }
             Message::SystemDark(dark) => self.dark = dark,
             Message::PreviewOverride | Message::DnsSave if !self.busy => {

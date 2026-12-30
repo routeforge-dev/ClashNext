@@ -48,7 +48,7 @@ Disconnect the window listener and open 设置 → 运行覆写. Edit the mixed 
 
 增强模式 requires `tun.auto-route`, `tun.auto-detect-interface` and `tun.strict-route` to be on after applying local overrides to the profile. All three default to on. You can save an off value and use the local Mixed listener, but enhanced mode will not start. Enable the named switch in 运行覆写 or correct the source and inherit it. These settings do not grant permission, bypass system checks or provide a kill switch.
 
-In 局域网访问, choose 仅本机 and confirm 保存覆写 to keep the proxy on loopback even when a subscription requests LAN access. The window and headless service share this preference; the subscription stays unchanged. If the profile requests LAN access at startup, the window opens 运行覆写 without starting a listener. Choose 仅本机, then 保存并重新启动. The headless service refuses to start until the profile or preference changes.
+In 局域网访问, choose 仅本机 and confirm 保存覆写 to keep the proxy on loopback even when a subscription requests LAN access. The window and headless service share this preference; the subscription stays unchanged. If the profile requests LAN access at startup, the window opens 运行覆写 without starting a listener. Choose 仅本机 to preview the change. Minimizing and restoring the window keeps the warning or preview visible without saving anything. Only 保存并重新启动 applies the change. The headless service refuses to start until the profile or preference changes.
 
 跟随订阅 removes the preference after confirmation. If the current subscription requests LAN access, the preview explains why it cannot start and keeps the existing preference. Switch to a loopback-only profile before removing it.
 
