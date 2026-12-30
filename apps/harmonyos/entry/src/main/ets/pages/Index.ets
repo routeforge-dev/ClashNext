@@ -1655,7 +1655,7 @@ struct Index {
     this.rewriteUrl = '';
   }
 
-  private moduleInput(): string | ArrayBuffer {
+  private moduleWorkerSource(): string | ArrayBuffer {
     if (this.temporaryDocument) return this.currentSource().slice(0);
     return (this.managed ? this.copyDir(this.openedSlot) : this.context.cacheDir) + PROFILE;
   }
@@ -1668,7 +1668,7 @@ struct Index {
       if (!this.offline()) throw new Error('offline');
       const scope = checkedScope(this.sourceScope);
       const dir = this.context.filesDir + '/modules-' + scope;
-      const task = new taskpool.Task(rewriteWorker, dir, this.moduleInput(), this.managed ? '' : scope, this.sourceRevision,
+      const task = new taskpool.Task(rewriteWorker, dir, this.moduleWorkerSource(), this.managed ? '' : scope, this.sourceRevision,
         list.revision, test, test ? this.rewriteUrl : '');
       const result = await taskpool.execute(task) as string;
       if (session !== this.session || scope !== this.sourceScope || list.revision !== this.moduleList?.revision ||
@@ -1756,7 +1756,7 @@ struct Index {
     if (!this.moduleRemote || !this.showModules || this.editing || !this.offline()) throw new Error('offline');
     const scope = checkedScope(this.sourceScope);
     const dir = this.context.filesDir + '/modules-' + scope;
-    const input = this.moduleInput();
+    const input = this.moduleWorkerSource();
     this.busy = true;
     try {
       const task = new taskpool.Task(remoteModuleWorker, dir, input, this.managed ? '' : scope,
@@ -4236,7 +4236,7 @@ struct Index {
     Column({ space: 4 }) {
       Detail({ value: label })
       TextInput({ text: value }).fieldStyle().type(InputType.Password).showPasswordIcon(false)
-        .enableAutoFill(false).copyOption(CopyOptions.None).privacySensitive(true).accessibilityText(label)
+        .enableAutoFill(false).copyOption(CopyOptions.None).accessibilityText(label)
         .enabled(!this.busy).onChange((text: string) => {
           if (repeat) this.fileRepeat = text;
           else this.fileKey = text;
