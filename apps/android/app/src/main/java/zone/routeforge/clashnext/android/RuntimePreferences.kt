@@ -543,7 +543,9 @@ internal class RuntimePreferences(private val directory: File) {
             commitSync(checkSession) {
                 synchronized(lock) {
                     checkVersion(edit.before)
-                    if (temp == null) Os.unlink(file.path) else Os.rename(temp.path, file.path)
+                    if (temp == null) {
+                        if (!file.delete()) throw SettingsReadbackFailure()
+                    } else Os.rename(temp.path, file.path)
                     verifySaved(target)
                     accept(target)
                 }
