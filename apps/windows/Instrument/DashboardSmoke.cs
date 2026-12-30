@@ -254,7 +254,7 @@ public sealed partial class MainWindow
                 AssertInk(card.BorderBrush, SeriesBrush(map ? "slate" : GridRegions[i]), $"node region {region}");
                 string text = AutomationProperties.GetName(card);
                 string expected = (i % 3) switch { 0 => "SS", 1 => "Trojan", _ => "VLESS" };
-                if (!text.Contains($"，{expected} │") || !((TextBlock)protocol.Child).Text.StartsWith(expected + " │"))
+                if (!text.Contains($"，{expected} │ 标称{region}") || ((TextBlock)protocol.Child).Text != $"{expected}\n标称{region}")
                     throw new InvalidDataException($"Protocol differs between card and accessibility label: {expected}");
                 if (card.BorderThickness.Top <= 1 || face.Children[1].Visibility != Visibility.Visible ||
                     !text.Contains($"标称{region}") || !text.Contains("未核验") || text.Contains("出口不符") || text.Contains(key) ||
@@ -300,6 +300,14 @@ public sealed partial class MainWindow
                 (paired && (Math.Abs(InspectorViewport.ActualWidth - Math.Max(280, InventoryBody.ActualWidth * .26)) > 1 ||
                     Math.Abs(InspectorViewport.TransformToVisual(NodeViewport).TransformPoint(default).X - NodeViewport.ActualWidth - 20) > 1)))
                 throw new InvalidDataException($"Node layout at {content}: grid={NodeViewport.ActualWidth}, cell={first.ActualWidth}, gap={gap}, reader={InspectorViewport.ActualWidth}");
+            foreach (Button card in NodeCards.Children)
+            {
+                var body = (StackPanel)((Grid)card.Content).Children[2];
+                var metadata = (TextBlock)((Border)body.Children[1]).Child;
+                if (metadata.IsTextTrimmed || metadata.ActualHeight <= metadata.LineHeight ||
+                    metadata.ActualHeight > 2 * metadata.LineHeight + 1)
+                    throw new InvalidDataException($"Protocol or claimed region split at {content} DIP: {metadata.ActualHeight}");
+            }
             await Capture(Surface, $"node-width-{content}", theme, commit, output, width, 900, PageHeadingVisible);
             Console.WriteLine($"inventory-width/{theme}: {content} DIP, {NodeCards.ColumnDefinitions.Count} columns, cell={first.ActualWidth}, reader={InspectorViewport.ActualWidth}, paired={paired}");
         }
