@@ -6,6 +6,8 @@ export const runtimeProfile: (profile: ArrayBuffer, settings: ArrayBuffer) => st
 export const settingsProfile: (profile: ArrayBuffer, settings: ArrayBuffer) => string;
 /** Blocking, taskpool only. Request contains session credentials. */
 export const syncProfile: (directory: string, request: ArrayBuffer) => string;
+/** Taskpool only. Returns authenticated portable YAML on restore, CNS1 ciphertext otherwise. */
+export const profileBackup: (restore: boolean, input: ArrayBuffer, password: ArrayBuffer) => ArrayBuffer;
 /** Local certificate metadata only. Blocking, taskpool only. */
 export const manageCa: (directory: string, request: ArrayBuffer) => string;
 /** Empty expected creates only; an update requires the opened document's SHA-256. */
