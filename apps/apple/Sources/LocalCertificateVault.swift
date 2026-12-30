@@ -4,7 +4,7 @@ import Foundation
 // Only these fields can leave the bridge. In particular, never render an error payload.
 enum LocalCertificateState: Equatable, Sendable, Decodable {
     case uninitialized
-    case ready(String, keyProtected: Bool, identityValid: Bool)
+    case ready(String, keyProtected: Bool, identityValid: Bool, creationUnconfirmed: Bool = false)
     case revoked(String?)
     case conflict, busy, unavailable
 
@@ -39,7 +39,7 @@ enum LocalCertificateState: Equatable, Sendable, Decodable {
         switch self {
         case .uninitialized: .create(after: nil)
         case .revoked(let hash?): .create(after: hash)
-        case .ready(let hash, _, _): .revoke(hash)
+        case .ready(let hash, _, _, _): .revoke(hash)
         default: nil
         }
     }
@@ -62,10 +62,14 @@ enum LocalCertificateChange: Equatable, Sendable {
         case .conflict, .busy, .unavailable: return reply
         default: break
         }
-        guard reply == readback else { return .conflict }
-        switch (self, reply) {
-        case (.create(let previous), .ready(let current, _, _)) where previous != current: return reply
-        case (.revoke(let expected), .revoked(let actual)) where expected == actual: return reply
+        switch (self, reply, readback) {
+        case let (.create(previous), .ready(written, protected, valid, _), .ready(current, keyOK, identityOK, _))
+            where previous != current && written == current:
+            // A fingerprint alone cannot confirm the private key or its protection.
+            return .ready(current, keyProtected: keyOK, identityValid: identityOK,
+                          creationUnconfirmed: !(protected && valid && keyOK && identityOK))
+        case let (.revoke(expected), .revoked(actual), .revoked(current)) where expected == actual && expected == current:
+            return readback
         default: return .conflict
         }
     }

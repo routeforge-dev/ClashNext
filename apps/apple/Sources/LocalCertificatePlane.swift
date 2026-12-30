@@ -102,12 +102,14 @@ struct LocalCertificatePlane: View {
     @ViewBuilder private func details(_ state: LocalCertificateState) -> some View {
         switch state {
         case .uninitialized: Text("尚未创建本机证书。")
-        case .ready(let hash, let protected, let valid):
+        case .ready(let hash, let protected, let valid, let unconfirmed):
             LabeledContent("私钥保护", value: protected ? "已保护" : "未保护")
                 .accessibilityIdentifier("local-ca-protection")
             LabeledContent("证书身份", value: valid ? "校验通过" : "校验失败")
-            if !protected || !valid {
-                Label("请勿信任此证书。建议核对指纹后撤销。", systemImage: "exclamationmark.triangle").bold()
+            if unconfirmed || !protected || !valid {
+                Label(unconfirmed ? "创建未确认。请勿信任此证书，请核对当前指纹后撤销。" : "请勿信任此证书。建议核对指纹后撤销。",
+                      systemImage: "exclamationmark.triangle").bold()
+                    .accessibilityIdentifier("local-ca-warning")
             }
             fingerprint(hash, title: "SHA-256 指纹")
         case .revoked(let hash):

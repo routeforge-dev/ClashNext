@@ -1142,6 +1142,7 @@ final class InspectorTests: XCTestCase {
         try tapEnabled("local-ca-confirm-create", in: app)
         let fingerprint = app.staticTexts["local-ca-fingerprint"].firstMatch
         XCTAssertTrue(fingerprint.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.descendants(matching: .any)["local-ca-warning"].exists)
         let original = fingerprint.label
         XCTAssertNotNil(original.range(of: "^[0-9a-f]{64}$", options: .regularExpression))
         let reviewed = app.staticTexts["local-ca-review-fingerprint"].firstMatch
