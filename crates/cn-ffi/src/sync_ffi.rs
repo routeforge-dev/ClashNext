@@ -108,6 +108,7 @@ pub unsafe extern "C" fn cn_profile_sync_json(
         Some(match run(Path::new(dir), &req) {
             Ok(status) => json!({"status":status}),
             Err(SyncError::Conflict) => json!({"status":"conflict"}),
+            Err(e @ SyncError::Unauthorized) => json!({"error":e.to_string(), "code":"access_denied"}),
             Err(e) => json!({"error":e.to_string()}),
         })
     })

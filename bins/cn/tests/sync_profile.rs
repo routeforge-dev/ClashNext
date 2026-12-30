@@ -108,6 +108,115 @@ fn portable_file_sync_restores_windows_and_linux_exports_without_a_checkpoint() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn storage_denial_preserves_edits_and_recovers_after_an_unconfirmed_write() {
+    for s3 in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = dir.path().join("ca.der");
+        let chain = cn_dns::test_pki::issue_localhost_chain("store.test", [51; 32], [52; 32]);
+        fs::write(&ca, &chain.ca_der).unwrap();
+        let tls = tokio_rustls::TlsAcceptor::from(chain.server_config());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("https://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            if !s3 {
+                requests.extend([("GET", 404), ("PROPFIND", 401), ("GET", 404),
+                                 ("PROPFIND", 404), ("MKCOL", 403)]);
+            }
+            requests.push(("GET", 404));
+            if !s3 { requests.push(("PROPFIND", 207)); }
+            requests.extend([
+                ("PUT", 201), ("GET", 401), ("GET", 200), ("PUT", 403),
+                ("GET", 200), ("PUT", 204), ("GET", 403), // committed, no readable receipt
+                ("GET", 200), ("GET", 200), // reauthorized status, then explicit reconciliation
+            ]);
+            let mut stored = Vec::new();
+            let mut revision = 0;
+            for (method, code) in requests {
+                let socket = listener.accept().await.unwrap().0;
+                let mut stream = BufReader::new(tls.accept(socket).await.unwrap());
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert_ne!(stream.read_line(&mut head).await.unwrap(), 0);
+                }
+                let path = if matches!(method, "PROPFIND" | "MKCOL") { "/backups/" } else { "/backups/profile.cns" };
+                assert!(head.starts_with(&format!("{method} {path} HTTP/1.1\r\n")));
+                let auth = if s3 { "Authorization: AWS4-HMAC-SHA256 " } else { "Authorization: Basic " };
+                assert!(head.contains(auth));
+                if method == "PUT" {
+                    assert!(head.contains(if revision == 0 { "If-None-Match: *\r\n" } else { "If-Match: \"v1\"\r\n" }));
+                    let size = head.lines().find_map(|h| h.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
+                    let mut body = vec![0; size];
+                    stream.read_exact(&mut body).await.unwrap();
+                    if code != 403 { stored = body; revision += 1; }
+                }
+                let body = match code {
+                    401 | 403 => b"private-provider-response".as_slice(),
+                    200 => stored.as_slice(),
+                    _ => &[],
+                };
+                let tag = if matches!(code, 200 | 201) { format!("ETag: \"v{revision}\"\r\n") } else { String::new() };
+                let mut reply = format!("HTTP/1.1 {code} Reply\r\n{tag}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+                reply.extend_from_slice(body);
+                stream.write_all(&reply).await.unwrap();
+                stream.flush().await.unwrap();
+            }
+            assert_eq!(revision, 2);
+        });
+        let file = dir.path().join("work.yaml");
+        let state = dir.path().join("work.yaml.sync.json");
+        let backup = dir.path().join("work.yaml.bak");
+        let run = |action: &str, access: &str, expected: Option<&str>| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_cn"));
+            cmd.args(["sync", if s3 { "s3" } else { "webdav" }, action, "--profile", "work.yaml", "--tls-ca-cert"])
+                .arg(&ca).current_dir(dir.path()).env("CN_SYNC_PASSWORD", "test-document-pass");
+            if s3 {
+                cmd.args(["--endpoint", &origin, "--path-style", "--region", "local", "--bucket", "backups", "--key", "profile.cns"])
+                    .env("AWS_ACCESS_KEY_ID", "EXAMPLEACCESSID").env("AWS_SECRET_ACCESS_KEY", access);
+            } else {
+                cmd.args(["--target", &format!("{origin}/backups/profile.cns"), "--username", "demo"])
+                    .env("CN_WEBDAV_PASSWORD", access);
+            }
+            let result = cmd.output().unwrap();
+            assert_eq!(result.status.success(), expected.is_some());
+            if let Some(status) = expected {
+                assert_eq!(serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["status"], status);
+            } else {
+                assert!(result.stdout.is_empty());
+                assert_eq!(String::from_utf8_lossy(&result.stderr).trim(), "cn: unauthorized sync request");
+            }
+        };
+        fs::write(&file, b"mixed-port: 7101\n").unwrap();
+        fs::write(&backup, b"prior rollback").unwrap();
+        if !s3 {
+            for _ in 0..2 {
+                run("push", "denied", None);
+                assert!(!state.exists());
+            }
+        }
+        run("push", "renewed", Some("pushed"));
+        let before = fs::read(&state).unwrap();
+        let edited = b"mixed-port: 7102\n";
+        fs::write(&file, edited).unwrap();
+        for action in ["pull", "push", "push"] {
+            run(action, "expired", None);
+            assert_eq!(fs::read(&file).unwrap(), edited);
+            assert_eq!(fs::read(&backup).unwrap(), b"prior rollback");
+            assert_eq!(fs::read(&state).unwrap(), before);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
+        }
+        run("status", "renewed", Some("unchanged"));
+        assert_eq!(fs::read(&state).unwrap(), before);
+        run("push", "renewed", Some("unchanged"));
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        assert_eq!(saved["etag_hex"], hex::encode(b"\"v2\""));
+        assert_eq!(fs::read(&file).unwrap(), edited);
+        assert_eq!(fs::read(&backup).unwrap(), b"prior rollback");
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn webdav_two_devices() {
     let dir = tempfile::tempdir().unwrap();
     let ca = dir.path().join("ca.der");
