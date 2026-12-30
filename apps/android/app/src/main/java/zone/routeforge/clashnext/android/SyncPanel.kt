@@ -52,8 +52,8 @@ import org.json.JSONObject
             val review = session.review
             val undo = session.recovery != null
             // Form and review share one foreground-only authorization, never a saved state.
-            val form = remember(session) { SyncFields() }
-            DisposableEffect(form) { onDispose { form.values.clear() } }
+            val form = remember(session) { SyncFields(session) }
+            DisposableEffect(form) { onDispose { form.clear() } }
             val title = when {
                 undo -> "撤销上次拉取"
                 review?.readOnly == true -> "远端版本对照"
@@ -130,10 +130,53 @@ import org.json.JSONObject
     }
 }
 
-private class SyncFields {
+internal class SyncFields(private val session: SyncSession) {
     var s3 by mutableStateOf(false)
+        private set
     var pathStyle by mutableStateOf(false)
-    val values = mutableStateMapOf<String, String>()
+        private set
+    private val values = mutableStateMapOf<String, String>()
+
+    operator fun get(name: String) = values[name].orEmpty()
+    val ready: Boolean get() = this["endpoint"].isNotBlank() && this["username"].isNotBlank() &&
+        this["secret"].isNotBlank() && this["password"].isNotBlank() &&
+        (!s3 || (this["region"].isNotBlank() && this["bucket"].isNotBlank() && this["key"].isNotBlank()))
+
+    private fun edited() {
+        session.conflict = null
+        session.retry = null
+        session.message = ""
+    }
+
+    private fun clearAuth() {
+        values.remove("username")
+        values.remove("secret")
+        values.remove("password")
+    }
+
+    fun clear() = values.clear()
+
+    fun provider(useS3: Boolean) {
+        if (s3 == useS3) return
+        edited()
+        clear()
+        pathStyle = false
+        s3 = useS3
+    }
+
+    fun addressing(on: Boolean) {
+        if (pathStyle == on) return
+        edited()
+        clearAuth()
+        pathStyle = on
+    }
+
+    fun edit(name: String, value: String) {
+        if (value.length > 4096 || this[name] == value) return
+        edited()
+        if (name != "secret" && name != "password") clearAuth()
+        values[name] = value
+    }
 
     fun request() = JSONObject(values).put("provider", if (s3) "s3" else "webdav")
         .put("path_style", s3 && pathStyle)
@@ -141,61 +184,45 @@ private class SyncFields {
 
 @Composable private fun SyncForm(inspector: ProfileInspector, session: SyncSession, form: SyncFields) {
     val s3 = form.s3
-    val values = form.values
     val keyboard = LocalSoftwareKeyboardController.current
-    val fields = remember(s3) {
-        linkedMapOf("endpoint" to if (s3) "HTTPS 服务地址" else "HTTPS 文件地址",
-            "username" to if (s3) "Access Key ID" else "用户名",
-            "secret" to if (s3) "Secret Access Key" else "服务密码", "password" to "同步加密口令").apply {
-            if (s3) putAll(mapOf("region" to "区域", "bucket" to "存储桶", "key" to "对象键"))
-        }
-    }
-    fun edited() {
-        session.conflict = null
-        session.retry = null
-        session.message = ""
-    }
     val idle = !inspector.busy
-    val ready = idle && fields.keys.all { !values[it].isNullOrBlank() }
+    val ready = idle && form.ready
+    @Composable fun field(name: String, label: String, sensitive: Boolean = false) {
+        OutlinedTextField(form[name], { form.edit(name, it) }, Modifier.fillMaxWidth(), enabled = idle,
+            label = { Text(label) }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = if (sensitive) KeyboardType.Password else KeyboardType.Uri),
+            visualTransformation = if (sensitive) PasswordVisualTransformation() else VisualTransformation.None)
+    }
     fun submit(op: SyncOperation) {
         keyboard?.hide()
         inspector.syncProfile(session, op, form.request())
     }
     Reading(if (session.original == null) "本机未选择配置。拉取后请先核对来源和内容，再决定是否采用。"
         else "只同步所选 Clash YAML，包含注释。请勿在文件或地址中放入凭据。不会上传本机设置或授权。")
-    Reading("凭据仅供本次使用，关闭或离开应用后清除。")
+    Reading("先核对目标，再填写凭据。更换目标或账号需重新输入口令。关闭或离开应用后清除凭据。")
     Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (provider in listOf(false, true)) {
             Action(if (provider) "S3" else "WebDAV", Modifier.weight(1f), enabled = idle, selected = provider == s3) {
-                if (s3 != provider) {
-                    edited()
-                    values.clear()
-                    form.pathStyle = false
-                    form.s3 = provider
-                }
+                form.provider(provider)
             }
         }
     }
     key(s3) {
-        for ((name, label) in fields) {
-            val sensitive = name == "password" || name == "secret" || name == "username"
-            OutlinedTextField(values[name].orEmpty(), { value ->
-                if (value.length <= 4096) {
-                    edited()
-                    values[name] = value
-                }
-            }, Modifier.fillMaxWidth(), enabled = idle, label = { Text(label) }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = if (sensitive) KeyboardType.Password else KeyboardType.Uri),
-                visualTransformation = if (sensitive) PasswordVisualTransformation() else VisualTransformation.None)
+        field("endpoint", if (s3) "HTTPS 服务地址" else "HTTPS 文件地址")
+        if (s3) {
+            field("region", "区域")
+            field("bucket", "存储桶")
+            field("key", "对象键")
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .toggleable(form.pathStyle, enabled = idle, role = Role.Checkbox, onValueChange = form::addressing),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Checkbox(form.pathStyle, onCheckedChange = null, enabled = idle)
+                Text("路径式寻址")
+            }
         }
-        if (s3) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(form.pathStyle, enabled = idle, role = Role.Checkbox) {
-                edited()
-                form.pathStyle = it
-            }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Checkbox(form.pathStyle, onCheckedChange = null, enabled = idle)
-            Text("路径式寻址")
-        }
+        field("username", if (s3) "Access Key ID" else "用户名", sensitive = true)
+        field("secret", if (s3) "Secret Access Key" else "服务密码", sensitive = true)
+        field("password", "同步加密口令", sensitive = true)
     }
     val retry = session.retry
     if (session.conflict != null) {
