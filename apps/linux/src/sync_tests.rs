@@ -58,8 +58,9 @@ fn push(tx: Transaction, object: &Object) -> Snapshot {
 
 fn review(result: Outcome) -> (Arc<Candidate>, Review) {
     let Outcome::Preview(candidate, review, diff) = result else { panic!("missing review") };
-    assert!(diff.starts_with("规则 · 端口 "));
-    assert!(diff.contains("CNRB") && diff.contains("SHA256") && !diff.contains(PASS));
+    let details = diff.details();
+    assert!(diff.effective.contains("端口") && diff.summary.contains("规则："));
+    assert!(details.contains("CNRB") && details.contains("SHA256") && !details.contains(PASS));
     assert!(candidate.tx.store.snapshot().unwrap() == candidate.tx.before);
     (candidate, review)
 }
@@ -79,16 +80,16 @@ async fn linux_sync_review_two_devices_cancel_stale_ticket_undo_is_local_edit_an
     let remote = Object(LocalVaultStore::new(dir.path().join("vault.cns")));
     let uploaded = push(transaction(left, A, Operation::Push), &remote);
     let pull = || transaction(right, profile::DEFAULT, Operation::Pull).transfer(&remote, PASS.as_bytes()).unwrap();
-    let (cancelled, first) = review(pull());
+    let Outcome::Preview(cancelled, first, report) = pull() else { panic!("missing initial review") };
     let old = Arc::new(());
     let mut form = Form::new(true);
-    form.review = Some((old.clone(), cancelled.clone()));
+    form.review = Some(Inspection { nonce: old.clone(), candidate: cancelled.clone(), report, details: None });
     form.cancel_review();
     assert!(form.reviewed(&old, &first).is_err());
     assert!(cancelled.tx.store.snapshot().unwrap() == Snapshot::default());
-    let (candidate, current) = review(pull());
+    let Outcome::Preview(candidate, current, report) = pull() else { panic!("missing replacement review") };
     let nonce = Arc::new(());
-    form.review = Some((nonce.clone(), candidate.clone()));
+    form.review = Some(Inspection { nonce: nonce.clone(), candidate, report, details: None });
     assert!(form.reviewed(&old, &current).is_err());
     assert!(form.reviewed(&nonce, &first).is_err());
     let accepted = adopt(&form.reviewed(&nonce, &current).unwrap(), &current, Some(&remote));
@@ -270,6 +271,30 @@ fn linux_sync_denial_revokes_only_the_matching_request_and_preserves_the_target(
         assert_eq!(screen.fields.values[0], target);
         assert!([1, 5, 6, 7].iter().all(|i| screen.fields.values[*i].is_empty()));
         assert_ne!(failure(SyncError::Vault(cn_sync::VaultError)), DENIED);
+    }
+}
+
+#[tokio::test]
+async fn linux_sync_review_distinguishes_rule_replacement_reordering_and_local_mode() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let original = b"mode: global\nrules: ['DOMAIN,first.test,DIRECT','DOMAIN,second.test,REJECT','MATCH,REJECT']\n";
+    let remote = Object(LocalVaultStore::new(root.join("object.cns")));
+    for (first, second, label) in [("DOMAIN,private.test,DIRECT", "DOMAIN,second.test,REJECT", "内容有变"),
+        ("DOMAIN,second.test,REJECT", "DOMAIN,first.test,DIRECT", "顺序有变")] {
+        let changed = format!("mode: rule\nmixed-port: 9071\nrules: ['{first}','{second}','MATCH,REJECT']\n");
+        remote.0.push_plaintext(changed.as_bytes(), PASS.as_bytes(), None).unwrap();
+        let mut local = session(root, original);
+        fs::write(&local.settings_path, br#"{"mode":"direct"}"#).unwrap();
+        local.settings = dns::Settings::read(&local.settings_path).unwrap();
+        let tx = Transaction::open(local, fields(false).target().unwrap(), Operation::Compare).unwrap();
+        let Outcome::Preview(_, _, report) = tx.transfer(&remote, PASS.as_bytes()).unwrap() else { panic!("missing comparison") };
+        assert!(report.summary.contains("原文模式：全局 → 规则") && report.summary.contains("混合端口："));
+        assert!(report.summary.contains(&format!("规则：3 → 3 条 / {label}")));
+        assert!(report.effective.contains("本机预览：直连 / 端口 9071"));
+        assert!(!report.summary.contains(".test") && !report.summary.contains("SHA256"));
+        assert!(report.details().contains("\"new_mode\": \"rule\""));
+        fs::remove_file(root.join("dns-overrides.json")).unwrap();
     }
 }
 
