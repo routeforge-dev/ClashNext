@@ -182,7 +182,7 @@ struct RoutingExit: View {
 // Move a trailing word to the next line before splitting a short place name.
 // Names without a suitable break can wrap normally; the readout has no line cap.
 @MainActor
-private struct RoutingNodeTitle: View {
+struct RoutingNodeTitle: View {
     let name: String
     var lineLimit: Int? = nil
 
