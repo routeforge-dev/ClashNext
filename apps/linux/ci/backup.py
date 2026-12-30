@@ -1,0 +1,144 @@
+"""Operate two fresh, disconnected X11 clients; only a CNS1 file crosses between them."""
+import io
+import subprocess
+import sys
+import time
+from itertools import groupby
+from pathlib import Path
+
+from PIL import Image
+from overview import pixels, verify_caption
+
+
+window, mode, scratch, output = sys.argv[1:]
+work, out = Path(scratch), Path(output)
+creating = mode == 'save'
+chip, paper, signal = ('eceae2', 'f6f5f0', 'e5df19') if creating else ('262935', '15161c', 'd6d119')
+left = 116 + 24 + 16
+vault = work / 'portable.cns'
+slots = work / mode / 'clashnext' / 'sync'
+
+
+def xdo(*args):
+    subprocess.run(['xdotool', *map(str, args)], check=True, timeout=6)
+
+
+def click(x, y):
+    xdo('mousemove', '--window', window, x, y, 'click', 1, 'mousemove', '--window', window, 125, 50)
+
+
+def scroll_end():
+    xdo('mousemove', '--window', window, 125, 400, 'click', '--repeat', 65, '--delay', 12, 5)
+
+
+def wait_for(name, locate):
+    deadline, before = time.monotonic() + 10, None
+    while True:
+        png = subprocess.check_output(['import', '-window', window, 'png:-'], timeout=5)
+        frame = Image.open(io.BytesIO(png)).convert('RGB')
+        position = locate(frame)
+        if position and position == before:
+            return frame, position
+        if time.monotonic() >= deadline:
+            frame.save(out / f'failed-backup-{mode}-{name}.png')
+            raise AssertionError(f'No stable {name} in the disconnected {mode} window')
+        before = position
+        time.sleep(.15)
+
+
+def bands(frame, x, ink):
+    color = tuple(bytes.fromhex(ink))
+    for filled, run in groupby(range(frame.height-60), lambda y: frame.getpixel((x, y)) == color):
+        if filled:
+            rows = list(run)
+            if 23 <= len(rows) <= 44:
+                yield (rows[0]+rows[-1]+1)//2
+
+
+def file_choice(frame):
+    # In the providers row the last chip is immediately followed by 清除凭据.
+    # Locate its right edge from the surface, not from Latin font advance widths.
+    for y in bands(frame, left+9, '1e2027' if creating else 'ecedef'):
+        for x in range(left+100, left+220):
+            if frame.getpixel((x, y)) == tuple(bytes.fromhex(chip)) and frame.getpixel((x-1, y)) != tuple(bytes.fromhex(chip)):
+                try:
+                    verify_caption(frame.crop((x+12, y-11, x+72, y+11)), chip, '加密文件', 14)
+                    return x+42, y
+                except AssertionError:
+                    continue
+    return None
+
+
+def row(frame, review=False):
+    labels = ('保留当前配置', '确认采用此版本') if review else ('新建加密备份', '打开并审阅')
+    for y in bands(frame, left+9, chip):
+        x = left
+        try:
+            for label in labels:
+                width = len(label)*14
+                bg = signal if label == '确认采用此版本' else chip
+                verify_caption(frame.crop((x+14, y-11, x+18+width, y+11)), bg, label, 14)
+                x += width + 46 + 8
+        except AssertionError:
+            continue
+        return y
+    return None
+
+
+def fields(frame):
+    y = row(frame)
+    if not y:
+        return None
+    entries = [cy for cy in bands(frame, frame.width-90, paper) if y-175 < cy < y]
+    if len(entries) != 2:
+        return None
+    return entries
+
+
+def open_file_form():
+    scroll_end()
+    _, point = wait_for('provider', file_choice)
+    click(*point)
+    frame, (path_y, password_y) = wait_for('fields', fields)
+    frame.save(out / f'backup-form-{mode}.png')
+    click(left+30, path_y)
+    xdo('type', '--delay', 12, vault)
+    click(left+30, password_y)
+    # Only generated test data. Do not echo input, persist it in screenshots,
+    # or pass it through a process argument.
+    subprocess.run(['xdotool', 'type', '--delay', '12', '--file', '-'], input=phrase, check=True, timeout=5)
+
+
+phrase = sys.stdin.buffer.read()
+assert len(phrase) == 24
+xdo('key', 'alt+4')
+wait_for('profile', lambda im: pixels(im, (5, 348, 108, 369), signal, 4) > 900)
+open_file_form()
+if creating:
+    _, y = wait_for('export', row)
+    click(left+52, y)
+    wait_for('ciphertext', lambda im: vault.is_file() and row(im))
+    data = vault.read_bytes()
+    assert data.startswith(b'CNS1\x01') and b'Local policy' not in data
+    assert vault.stat().st_mode & 0o777 == 0o600 and not list(slots.glob('*/active'))
+    print('Linux file backup: created private CNS1 without publishing a checkpoint')
+else:
+    encoded = vault.read_bytes()
+    for cancel in (True, False):
+        scroll_end()
+        _, y = wait_for('open', row)
+        click(left+180, y)
+        preview, y = wait_for('review', lambda frame: row(frame, review=True))
+        assert y < preview.height//2, 'review opened below the working area'
+        assert not list(slots.glob('*/active'))
+        preview.save(out / 'backup-reviewed.png')
+        click(left+52 if cancel else left+180, y)
+        if cancel:
+            wait_for('cancel', lambda frame: not row(frame, review=True))
+            assert not list(slots.glob('*/active'))
+    wait_for('adoption', lambda frame: bool(list(slots.glob('*/active/profile.yaml'))))
+    saved, = slots.glob('*/active')
+    assert (saved / 'profile.yaml').read_bytes() == (work / 'from.yaml').read_bytes()
+    assert (saved / 'profile.yaml.bak').read_bytes() == (work / 'to.yaml').read_bytes()
+    assert (saved / 'profile.yaml.sync.json').is_file() and vault.read_bytes() == encoded
+    print('Linux file backup: second client cancelled, re-read, adopted and retained its prior version')
