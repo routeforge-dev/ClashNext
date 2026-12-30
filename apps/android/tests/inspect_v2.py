@@ -1392,7 +1392,17 @@ def main():
     click('从加密备份恢复', scroll=True)
     app('HTTPS 文件地址')
     click('S3')
-    app('路径式寻址', scroll=True)
+    def addressing(checked, scroll=False):
+        def visible(n):
+            if n.get('package') != fixture.PACKAGE or fixture.label(n) != '路径式寻址' or n.get('checked') != checked:
+                return False
+            left, top, right, bottom = map(int, re.findall(r'\d+', n.attrib['bounds']))
+            return n.get('clickable') == 'true' and min(right - left, bottom - top) >= 48 * 2.25
+        return fixture.wait(visible, '48 dp S3 addressing row ' + checked, scroll=scroll)
+    fixture.tap(addressing('false', scroll=True))
+    fixture.tap(addressing('true'))
+    addressing('false')
+    print('S3 addressing: full 48 dp row toggled, accessible checked state read back twice', flush=True)
     click('关闭同步', scroll=True)
     fixture.choose('导入文件', 'inspector-smoke.yaml')
     page_feedback('配置已解析，未启动连接。')

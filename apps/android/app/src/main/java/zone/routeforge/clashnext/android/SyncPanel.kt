@@ -3,6 +3,7 @@ package zone.routeforge.clashnext.android
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
@@ -15,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -49,6 +51,9 @@ import org.json.JSONObject
             }
             val review = session.review
             val undo = session.recovery != null
+            // Form and review share one foreground-only authorization, never a saved state.
+            val form = remember(session) { SyncFields() }
+            DisposableEffect(form) { onDispose { form.values.clear() } }
             val title = when {
                 undo -> "撤销上次拉取"
                 review?.readOnly == true -> "远端版本对照"
@@ -80,11 +85,14 @@ import org.json.JSONObject
                                     session.original == null -> "仅采用为本次会话的离线配置并保存同步基线。需要长期保留时，请另存托管副本。"
                                     else -> "仅替换本次会话的离线配置并保存同步基线。切换配置或退出前，可在配置页撤销。"
                                 })
+                                if (!undo) Reading("确认时会重新读取远端。版本或内容已变化时，请重新拉取并审阅。")
                                 Action(if (undo) "确认离线撤销" else "确认采用远端版本", Modifier.fillMaxWidth(),
-                                    enabled = !inspector.busy, primary = true) { inspector.confirmSync(session, review) }
+                                    enabled = !inspector.busy, primary = true) {
+                                    inspector.confirmSync(session, review, if (undo) null else form.request())
+                                }
                             }
                         } else if (!undo) {
-                            SyncForm(inspector, session)
+                            SyncForm(inspector, session, form)
                         }
                         Action(if (review == null) "关闭同步" else "保留当前配置", Modifier.fillMaxWidth(), onClick = ::closeForm)
                     }
@@ -122,11 +130,18 @@ import org.json.JSONObject
     }
 }
 
-@Composable private fun SyncForm(inspector: ProfileInspector, session: SyncSession) {
-    var s3 by remember { mutableStateOf(false) }
-    var pathStyle by remember { mutableStateOf(false) }
-    val values = remember { mutableStateMapOf<String, String>() }
-    DisposableEffect(values) { onDispose { values.clear() } }
+private class SyncFields {
+    var s3 by mutableStateOf(false)
+    var pathStyle by mutableStateOf(false)
+    val values = mutableStateMapOf<String, String>()
+
+    fun request() = JSONObject(values).put("provider", if (s3) "s3" else "webdav")
+        .put("path_style", s3 && pathStyle)
+}
+
+@Composable private fun SyncForm(inspector: ProfileInspector, session: SyncSession, form: SyncFields) {
+    val s3 = form.s3
+    val values = form.values
     val keyboard = LocalSoftwareKeyboardController.current
     val fields = remember(s3) {
         linkedMapOf("endpoint" to if (s3) "HTTPS 服务地址" else "HTTPS 文件地址",
@@ -144,9 +159,7 @@ import org.json.JSONObject
     val ready = idle && fields.keys.all { !values[it].isNullOrBlank() }
     fun submit(op: SyncOperation) {
         keyboard?.hide()
-        val request = JSONObject().put("provider", if (s3) "s3" else "webdav").put("path_style", s3 && pathStyle)
-        fields.keys.forEach { request.put(it, values[it]) }
-        inspector.syncProfile(session, op, request)
+        inspector.syncProfile(session, op, form.request())
     }
     Reading(if (session.original == null) "本机未选择配置。拉取后请先核对来源和内容，再决定是否采用。"
         else "只同步所选 Clash YAML，包含注释。请勿在文件或地址中放入凭据。不会上传本机设置或授权。")
@@ -157,8 +170,8 @@ import org.json.JSONObject
                 if (s3 != provider) {
                     edited()
                     values.clear()
-                    pathStyle = false
-                    s3 = provider
+                    form.pathStyle = false
+                    form.s3 = provider
                 }
             }
         }
@@ -175,8 +188,12 @@ import org.json.JSONObject
                 keyboardOptions = KeyboardOptions(keyboardType = if (sensitive) KeyboardType.Password else KeyboardType.Uri),
                 visualTransformation = if (sensitive) PasswordVisualTransformation() else VisualTransformation.None)
         }
-        if (s3) Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(pathStyle, { edited(); pathStyle = it }, enabled = idle)
+        if (s3) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(form.pathStyle, enabled = idle, role = Role.Checkbox) {
+                edited()
+                form.pathStyle = it
+            }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Checkbox(form.pathStyle, onCheckedChange = null, enabled = idle)
             Text("路径式寻址")
         }
     }

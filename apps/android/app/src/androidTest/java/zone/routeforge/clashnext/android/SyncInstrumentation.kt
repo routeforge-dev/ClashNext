@@ -103,7 +103,21 @@ private class SyncPeer(val owner: Instrumentation, val root: File, val s3: Boole
     }
 
     fun cancel(session: SyncSession) = act { model.cancelSync(session) }
-    fun adopt(session: SyncSession, review: SyncReview = checkNotNull(session.review)) = act { model.confirmSync(session, review) }
+    fun adopt(session: SyncSession, review: SyncReview = checkNotNull(session.review),
+              request: JSONObject? = if (session.recovery == null) syncRequest(s3) else null) = act {
+        model.confirmSync(session, review, request)
+    }
+
+    fun answerConfirmation(bytes: ByteArray?, next: ByteArray?, during: () -> Unit = {}) {
+        reply = { stage, request ->
+            check(request.getString("action") == "pull")
+            if (bytes != null) File(stage, "profile.yaml").writeBytes(bytes)
+            if (next != null) File(stage, CHECKPOINT).writeBytes(next)
+            during()
+            val result = if (bytes != null) JSONObject().put("status", "pulled") else JSONObject().put("error", MARKER)
+            result.toString().encodeToByteArray()
+        }
+    }
     fun retained(profile: Profile?, state: ByteArray?) {
         check(model.profile === profile && state.contentEquals(checkpoint.bounded(65536)))
     }
@@ -166,7 +180,9 @@ internal fun Instrumentation.exerciseProfileSync() {
             b.adopt(cancelled, oldReview)
             b.adopt(initial, oldReview)
             b.retained(null, null)
+            val firstRead = b.calls
             b.adopt(initial)
+            check(b.calls == firstRead + 1)
             check(checkNotNull(model.profile).bytes.contentEquals(first) && !model.localOnly && a.model.localOnly)
             check(!model.canRecoverSync && a.checkpoint != b.checkpoint)
             b.act { model.saveManaged(checkNotNull(model.profile)) }
@@ -185,6 +201,29 @@ internal fun Instrumentation.exerciseProfileSync() {
             check(checkNotNull(declined.review?.diff).getString("new_mode") == "global")
             check(model.connectableProfile == null && !model.requestConsent())
             b.cancel(declined)
+            b.retained(original, v1)
+
+            val wrongTarget = pull()
+            val callsBeforeSwitch = b.calls
+            b.adopt(wrongTarget, request = syncRequest(s3).put("username", "different"))
+            check(model.syncSession == null && b.calls == callsBeforeSwitch)
+            b.retained(original, v1)
+            for ((bytes, next) in listOf(second to checkpoint(s3, 3, second), third to v2)) {
+                val changed = pull()
+                b.answerConfirmation(bytes, next)
+                b.adopt(changed)
+                check(model.syncSession == null && "未采用" in model.feedback)
+                b.retained(original, v1)
+            }
+            val unavailable = pull()
+            b.answerConfirmation(null, null)
+            b.adopt(unavailable)
+            check(unavailable.retry == SyncOperation.Pull && unavailable.review == null && MARKER !in unavailable.message)
+            b.retained(original, v1)
+            val cancelledRead = pull()
+            b.answerConfirmation(second, v2) { runOnMainSync { model.cancelSync(cancelledRead) } }
+            b.adopt(cancelledRead)
+            check(model.syncSession == null && cancelledRead.review == null)
             b.retained(original, v1)
 
             val staleFile = pull()
@@ -210,7 +249,7 @@ internal fun Instrumentation.exerciseProfileSync() {
             b.retained(original, v1)
             val staleSession = pull()
             b.act {
-                model.confirmSync(staleSession, checkNotNull(staleSession.review))
+                model.confirmSync(staleSession, checkNotNull(staleSession.review), syncRequest(s3))
                 // Force a full session change before the post-I/O commit can run on main.
                 val session = checkNotNull(Tunnel.begin(original, local = true))
                 Tunnel.finish(session, "")
@@ -232,6 +271,11 @@ internal fun Instrumentation.exerciseProfileSync() {
             check(blocked.review == null && blocked.message == LAN_WARNING && model.canRecoverSync)
             b.cancel(blocked)
             b.retained(applied, v2)
+            val newer = b.exchange(SyncOperation.Pull, second, v2, "pulled", third, v3)
+            b.answerConfirmation(first, v1)
+            b.adopt(newer)
+            b.retained(applied, v2)
+            check(model.canRecoverSync && model.syncSession == null)
             val calls = b.calls
             b.act { model.openSync(undo = true) }
             b.cancel(checkNotNull(model.syncSession))
@@ -263,6 +307,6 @@ internal fun Instrumentation.exerciseProfileSync() {
             check(a.model.syncSession == null)
             check(root.walkTopDown().filter { it.isFile }.none { MARKER in it.readText() || MARKER in it.path })
         }
-        Log.i("ClashNextVPN", "profile sync review: WebDAV/S3 isolated clients, cancellation, stale confirmation, offline undo, conflict comparison, retry and privacy verified")
+        Log.i("ClashNextVPN", "profile sync review: WebDAV/S3 isolated clients, destination, tag, bytes, failed and cancelled recheck, stale confirmation, offline undo, conflict comparison, retry and privacy verified")
     } finally { root.deleteRecursively() }
 }

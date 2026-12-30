@@ -1091,10 +1091,17 @@ internal class ProfileInspector internal constructor(application: Application, p
         }
     }
 
-    fun confirmSync(session: SyncSession, review: SyncReview) {
+    fun confirmSync(session: SyncSession, review: SyncReview, request: JSONObject?) {
         if (session.review !== review || review.readOnly) return
-        syncWork(session) {
-            val undo = session.recovery != null
+        val undo = session.recovery != null
+        syncWork(session, if (undo) null else SyncOperation.Pull) {
+            if (!undo) {
+                session.message = "正在重新核对远端版本…"
+                withContext(Dispatchers.IO) {
+                    syncStore.recheck(session, review, checkNotNull(request))
+                }
+                checkSyncSession(session)
+            }
             val recovery = if (undo) null else {
                 val prior = if (review.originalRevision == review.revision) syncRecovery?.previous else session.original
                 prior?.let { SyncRecovery(it, review.baseline.accepted()) }

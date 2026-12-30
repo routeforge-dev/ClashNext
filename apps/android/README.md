@@ -2,6 +2,8 @@
 
 **配置 → 导入文件** opens Android’s file picker. Select a `.yaml`/`.yml` Clash profile, `.conf` Surge profile or `.json` sing-box profile up to 8 MiB. Use **比较新配置** to review another file. **应用变更** replaces the offline profile; **保留当前配置** discards the candidate. Neither starts a connection. Imported bytes remain in process memory. After process death, import the profile again.
 
+**配置 → 加密同步** or **从加密备份恢复** reads a WebDAV or S3 backup. **确认采用远端版本** reads it again and checks the destination, strong ETag and authenticated YAML. If the object changed, disappeared or cannot be verified, pull again and review the new version. Your current profile, checkpoint and previous copy stay unchanged. **撤销上次拉取** works offline. Closing the dialog or leaving the app discards the form credentials.
+
 **Connect VPN** opens Android’s consent flow. Once authorized, the foreground service establishes a dual-stack interface and passes outbound sockets to `VpnService.protect(fd)` through `cn_tun_open_with_protect`. Disconnect from the app or its service notification. The service stops on revocation and uses `START_NOT_STICKY`. VPN startup requires a live TUN snapshot with DNS enabled before installing either system resolver. The engine intercepts TCP and UDP port 53. Disabled or invalid DNS prevents VPN startup without disabling offline use. The default Cargo build uses `cn-ffi`’s `store_edition`.
 
 **增强模式** is the system VPN takeover, not a routing choice. The tile, widget and private notification show **增强模式 · 规则** when a live VPN reports rule-based routing. **全局** and **直连** are the other routing modes. Interface details use **TUN**; actual profile keys such as `tun.mtu` and `mode: rule` stay unchanged.
