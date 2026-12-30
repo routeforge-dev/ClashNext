@@ -107,6 +107,21 @@ func preferenceDocument(_ input: Data, restore: Bool, select: [String], password
     return count == 0 ? nil : Data(result.prefix(count))
 }
 
+// Invalid storage never opens a connection or returns credentials. Exercise
+// the independent preference request layout through the linked native ABI.
+let invalidPreferenceRequest: [String: Any] = [
+    "storage": ["action": "pull", "provider": "webdav", "endpoint": "http://invalid.example/selected.cns",
+                "username": "synthetic", "secret": "test-only", "password": "vault-only"],
+    "selection": ["mode"], "local": "{}", "context": String(repeating: "a", count: 64)
+]
+let invalidPreferenceBytes = try JSONSerialization.data(withJSONObject: invalidPreferenceRequest)
+let invalidPreferenceReply = invalidPreferenceBytes.withUnsafeBytes { raw in
+    readJSON(cn_preferences_sync_json(raw.bindMemory(to: UInt8.self).baseAddress, raw.count))
+}
+precondition(invalidPreferenceReply.count == 1 && invalidPreferenceReply["error"] as? String == "invalid sync endpoint or option")
+precondition(cn_preferences_sync_json(nil, 1) == nil)
+print("CN_PREFERENCES_NETWORK_ABI_REFUSAL_OK")
+
 func replayDesktopBackups(at url: URL) throws {
     struct Exports: Decodable {
         struct Sample: Decodable {

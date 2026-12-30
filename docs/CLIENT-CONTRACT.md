@@ -296,6 +296,26 @@ revisions again at confirmation, then persist through the host's local settings
 transaction. Do not sync the host's locks, global defaults or checkpoint.
 See [selected preferences](SYNC.md#selected-preferences).
 
+`cn_preferences_sync_json` is the blocking HTTPS counterpart, not a file store.
+Send up to 64 KiB of UTF-8 JSON. `storage` is the native profile sync request
+with `action` set to `push` or `pull` and a **separate** WebDAV URL or S3 key.
+`selection` is a nonempty array of unique portable keys. `local` is a JSON
+string (up to 512 bytes) containing only the selected explicit overrides;
+use `"{}"` for an entirely inherited pull. `context` is the host's 64 lowercase
+hex revision of the reviewed source, settings and session. Never include
+source text, paths, unrelated settings or credentials in that revision input.
+
+Omit `expect_revision` to read `status: preview`, `revision`, `before`,
+`selected` and `changed`. Cancel by discarding the preview. After approval,
+recheck the local inputs and repeat with the returned `expect_revision`.
+A network update requires the same key set. `pushed` means the uploaded bytes
+and fresh strong version were read back, `unchanged` wrote nothing, and
+`pulled` returns only the validated subset. Always check `applied: false`;
+only the host can merge and read back local settings after rechecking the
+session and disk version. Clear credentials and pending reviews on
+`code: access_denied`. On conflict or an unconfirmed upload, review again
+before writing. Never retry a previous approval or edit a profile checkpoint.
+
 Overrides are rendered as Clash YAML. When a Surge or sing-box source would lose
 fields in that conversion, nothing is saved or applied. `cn profile set` and
 `cn profile runtime` exit non-zero with `profile cannot be converted without loss`
