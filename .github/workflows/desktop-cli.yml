@@ -34,6 +34,41 @@ jobs:
         with:
           python-version: '3.12'
       - run: cargo +stable test -p cn --tests
+      - name: Export public CNS1 interoperability fixture with the tested CLI
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          python -I - <<'PY'
+          from hashlib import sha256
+          import json, os, pathlib, subprocess, tempfile
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          host = os.environ['RUNNER_OS']
+          assert host in ('Linux', 'Windows')
+          cli = pathlib.Path('target/debug', 'cn.exe' if host == 'Windows' else 'cn').resolve(strict=True)
+          vault = root / (host + '.cns')
+          data = (f'# {host} / 保留空格  \r\nmode: rule\r\n' +
+                  "rules: ['DOMAIN,one.test,REJECT', 'DOMAIN,one.test,REJECT', 'MATCH,DIRECT']\r\n").encode('utf8')
+          with tempfile.TemporaryDirectory() as tmp:
+              source = pathlib.Path(tmp, 'source.yaml')
+              source.write_bytes(data)
+              result = subprocess.run([cli, 'sync', 'file', 'push', '--profile', source, '--target', vault],
+                                      env={**os.environ, 'CN_SYNC_PASSWORD': 'CNS1 public fixture / 互通'},
+                                      check=True, capture_output=True, timeout=15)
+              report = json.loads(result.stdout)
+              ciphertext = vault.read_bytes()
+              assert ciphertext.startswith(b'CNS1\x01') and len(ciphertext) == len(data) + 61
+              assert report == {'status':'pushed', 'profile_sha256':sha256(data).hexdigest(),
+                                'vault_sha256':sha256(ciphertext).hexdigest()}
+              assert b'one.test' not in ciphertext and source.read_bytes() == data
+              print('CNS1 controlled export', host, report['profile_sha256'], report['vault_sha256'])
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: cns1-public-${{ runner.os }}
+          path: ${{ runner.temp }}/${{ runner.os }}.cns
+          if-no-files-found: error
+          retention-days: 1
       - name: Check Tailscale configuration and map withdrawal
         run: |
           cargo +stable test -p cn-ir tailnet_config_round_trip_and_redacted_invalid_origin
