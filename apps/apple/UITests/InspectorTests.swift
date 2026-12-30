@@ -228,9 +228,19 @@ final class InspectorTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["local-runtime-active-badge"].firstMatch.waitForExistence(timeout: 15))
             XCTAssertEqual(app.buttons["toggle-local-runtime"].firstMatch.label, "断开")
             XCTAssertFalse(app.buttons["home-import-profile"].firstMatch.exists)
+            assertSampleChain(in: app)
             capture("sample-" + name, app: app)
             app.terminate()
         }
+    }
+
+    @MainActor
+    private func assertSampleChain(in app: XCUIApplication) {
+        let policy = app.buttons["home-current-policy"].firstMatch
+        XCTAssertTrue(policy.waitForExistence(timeout: 10))
+        XCTAssertTrue(policy.label.contains("节点选择  ›  自动选择  ›  示例 · 东京 VLESS"))
+        XCTAssertGreaterThanOrEqual(policy.frame.minX, app.frame.minX)
+        XCTAssertLessThanOrEqual(policy.frame.maxX, app.frame.maxX)
     }
 
     @MainActor
@@ -542,6 +552,11 @@ final class InspectorTests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.staticTexts["local-runtime-active-badge"].firstMatch.waitForExistence(timeout: 15))
+        assertSampleChain(in: app)
+        let policy = app.buttons["home-current-policy"].firstMatch
+        for _ in 0..<4 where !policy.isHittable { app.swipeUp() }
+        XCTAssertTrue(policy.isHittable)
+        capture(dark ? "Policy-large-dark" : "Policy-large-light", app: app)
         try selectTab("策略", in: app)
         let list = app.buttons["列表"].firstMatch
         let grid = app.buttons["格子"].firstMatch
@@ -757,15 +772,29 @@ final class InspectorTests: XCTestCase {
             XCTAssertTrue(app.buttons["hub-rules"].firstMatch.waitForExistence(timeout: 10))
             XCTAssertTrue(badge.waitForExistence(timeout: 10))
         }
-        tapMakingVisible(toggle, in: app)
+        let endpointBefore = badge.label
+        let canDisconnect = XCTNSPredicateExpectation(predicate: NSPredicate(
+            format: "enabled == true AND hittable == true AND (label == '断开' OR label == '断开连接')"), object: toggle)
+        guard XCTWaiter.wait(for: [canDisconnect], timeout: 10) == .completed else {
+            capture("Disconnect-not-ready", app: app)
+            return XCTFail("No enabled disconnect switch at \(toggle.frame)")
+        }
+        XCTAssertEqual(badge.label, endpointBefore)
+        toggle.tap()
         // A regular-width iPad presents a native popover. Exclude its anchor button.
         let confirm = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "断开连接", "toggle-local-runtime")).firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 10), app.debugDescription)
+        let presented = XCTNSPredicateExpectation(predicate: NSPredicate(
+            format: "exists == true AND enabled == true AND hittable == true"), object: confirm)
+        guard XCTWaiter.wait(for: [presented], timeout: 10) == .completed else {
+            capture("Disconnect-not-presented", app: app)
+            return XCTFail("Confirmation not actionable. Session unchanged: \(badge.exists && badge.label == endpointBefore)")
+        }
+        if !wide { XCTAssertEqual(confirm.identifier, "confirm-disconnect") }
         capture(wide ? "Wide-disconnect" : "Portable-disconnect", app: app)
         confirm.tap()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 10))
         XCTAssertTrue(badge.waitForNonExistence(timeout: 10))
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '连接' AND enabled == true"), object: toggle)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '连接' AND enabled == true AND hittable == true"), object: toggle)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
         toggle.tap()
         XCTAssertTrue(badge.waitForExistence(timeout: 10))
