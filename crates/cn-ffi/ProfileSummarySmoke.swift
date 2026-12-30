@@ -90,6 +90,23 @@ precondition(backupDocument(sealedDocument, restore: true, password: "test-only"
 precondition(backupDocument(Array("secret: test-only\n".utf8), restore: false, password: "test-only") == nil)
 print("CN_PROFILE_BACKUP_ABI_ROUNDTRIP_OK")
 
+func preferenceDocument(_ input: Data, restore: Bool, select: [String], password: String) -> Data? {
+    let selection = [UInt8](try! JSONEncoder().encode(select))
+    var result = [UInt8](repeating: 0, count: 512)
+    let count = input.withUnsafeBytes { raw in
+        selection.withUnsafeBufferPointer { chosen in
+            Array(password.utf8).withUnsafeBufferPointer { key in
+                result.withUnsafeMutableBufferPointer { out in
+                    cn_preferences_backup(restore, raw.bindMemory(to: UInt8.self).baseAddress, raw.count,
+                                          chosen.baseAddress, chosen.count, key.baseAddress, key.count,
+                                          out.baseAddress, out.count)
+                }
+            }
+        }
+    }
+    return count == 0 ? nil : Data(result.prefix(count))
+}
+
 func replayDesktopBackups(at url: URL) throws {
     struct Exports: Decodable {
         struct Sample: Decodable {
@@ -155,6 +172,48 @@ func exchangeDocuments(with executable: URL) throws {
     let names = try files.contentsOfDirectory(atPath: root.path)
     precondition(names.count == 3)
     print("CN_PROFILE_BACKUP_SWIFT_CLI_BIDIRECTIONAL_OK")
+
+    let settings = root.appendingPathComponent("local.json")
+    let inbound = root.appendingPathComponent("swift-prefs.cns")
+    let outbound = root.appendingPathComponent("cli-prefs.cns")
+    let local = Data(#"{"mode":"global","ipv6":false,"mixed-port":9134}"#.utf8)
+    let preferences = preferenceDocument(local, restore: false, select: ["mode", "ipv6"], password: key)!
+    precondition(backupDocument(Array(preferences), restore: true, password: key) == nil)
+    precondition(preferenceDocument(Data(sealed), restore: true, select: ["mode"], password: key) == nil)
+    precondition(preferenceDocument(preferences, restore: true, select: ["ipv6"], password: "wrong") == nil)
+    try preferences.write(to: inbound, options: .withoutOverwriting)
+    try Data(#"{"mode":"rule","mixed-port":7201}"#.utf8).write(to: settings, options: .withoutOverwriting)
+    func exchange(_ operation: String, target: URL, select: String, expected: String? = nil) throws -> [String: Any] {
+        let child = Process()
+        child.executableURL = executable
+        let confirm = expected.map { ["--expect-revision", $0] } ?? ["--preview"]
+        child.arguments = ["sync", "preferences", operation, "--profile", profile.path,
+                           "--settings-file", settings.path, "--select", select] + confirm + ["file", "--target", target.path]
+        child.environment = ["CN_SYNC_PASSWORD": key]
+        let pipe = Pipe()
+        child.standardOutput = pipe
+        child.standardError = FileHandle.nullDevice
+        try child.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        child.waitUntilExit()
+        precondition(child.terminationReason == .exit && child.terminationStatus == 0)
+        return try JSONSerialization.jsonObject(with: data) as! [String: Any]
+    }
+    let pull = try exchange("pull", target: inbound, select: "ipv6")
+    let adopted = try exchange("pull", target: inbound, select: "ipv6", expected: pull["revision"] as? String)
+    precondition(adopted["status"] as? String == "saved" && adopted["applied"] as? Bool == false)
+    let stored = try JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as! NSDictionary
+    precondition(stored.isEqual(to: ["mode": "rule", "mixed-port": 7201, "ipv6": false]))
+    let push = try exchange("push", target: outbound, select: "mode,ipv6")
+    let exported = try exchange("push", target: outbound, select: "mode,ipv6", expected: push["revision"] as? String)
+    precondition(exported["status"] as? String == "pushed")
+    let bytes = try Data(contentsOf: outbound)
+    let back = preferenceDocument(bytes, restore: true, select: ["mode", "ipv6"], password: key)!
+    let decoded = try JSONSerialization.jsonObject(with: back) as! NSDictionary
+    precondition(decoded.isEqual(to: ["mode": "rule", "ipv6": false]))
+    let after = try Data(contentsOf: profile)
+    precondition(after == edited)
+    print("CN_PREFERENCES_SWIFT_CLI_BIDIRECTIONAL_OK")
 }
 if CommandLine.arguments.count > 2 {
     try exchangeDocuments(with: URL(fileURLWithPath: CommandLine.arguments[2]))

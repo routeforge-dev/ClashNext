@@ -91,6 +91,18 @@ size_t cn_profile_backup(bool restore, const uint8_t *input, size_t input_len,
                          const uint8_t *password, size_t password_len,
                          uint8_t *out, size_t capacity);
 
+/* Memory only, worker thread. Input: local sparse settings JSON (<=64 KiB),
+ * or a typed CNS1 preference object (restore, <=65620 bytes). selection is a
+ * nonempty JSON array of unique portable keys (<=512 bytes); password 1..1024
+ * bytes. Export writes CNS1, restore writes only the selected JSON overrides
+ * (no trailing NUL). A 512-byte output buffer suffices for the current keys.
+ * No aliasing. Returns 0 without writing on failure. Preview and confirm before
+ * merging overrides; never replace all local preferences with the result. */
+size_t cn_preferences_backup(bool restore, const uint8_t *input, size_t input_len,
+                             const uint8_t *selection, size_t selection_len,
+                             const uint8_t *password, size_t password_len,
+                             uint8_t *out, size_t capacity);
+
 /* Returns the shared teaching sample profile (Clash YAML, fictional nodes, no secrets)
  * as static NUL-terminated UTF-8. Valid for the life of the process; do not free it.
  * Hosts load it as a separate profile named "示例配置 Sample" and never auto-connect. */
