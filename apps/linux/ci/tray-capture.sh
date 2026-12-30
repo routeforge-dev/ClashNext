@@ -65,6 +65,12 @@ activate_window() {
   done
   echo "No painted ClashNext window for $name" >&2
   xprop -root _NET_CLIENT_LIST _NET_ACTIVE_WINDOW >&2
+  while read -r candidate; do
+    [[ $candidate =~ ^[0-9]+$ ]] || continue
+    xprop -id "$candidate" _NET_WM_PID WM_STATE _NET_WM_STATE >&2 || true
+    xwininfo -id "$candidate" -stats | grep -E 'Width:|Height:|Map State:' >&2 || true
+  done < <(timeout 4 xdotool search --all --pid "$app" --name "$name")
+  [[ ! -f $frame ]] || identify -format 'Last capture: %wx%h, %k colors\n' "$frame" >&2
   ps -p "$app" -o pid,stat,comm >&2 || true
   [[ ! -f $frame ]] || cp "$frame" "$out/missing-window.png"
   exit 1
@@ -810,11 +816,44 @@ sed 's/^allow-lan: false$/allow-lan: true/' default.yaml > "$work/lan.yaml"
 cp "$work/lan.yaml" "$work/original.yaml"
 settings="$work/lan-config/clashnext/dns-overrides.json"
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+check_lan_blocked() {
+  test ! -e "$settings"
+  cmp "$work/lan.yaml" "$work/original.yaml"
+  python3 - "$port" <<'PY'
+import socket, sys
+with socket.socket() as probe:
+    probe.bind(('127.0.0.1', int(sys.argv[1])))
+PY
+}
+restore_lan_window() {
+  local state=$1
+  shift
+  timeout 5 xdotool windowminimize --sync "$window"
+  timeout 5 xdotool windowmap --sync "$window" windowactivate --sync "$window"
+  [[ $(xdotool getwindowpid "$window") == "$app" ]]
+  expect_text "$@"
+  cp "$work/page.png" "$out/lan-restored-$state.png"
+  check_lan_blocked
+  echo "LXQt LAN restored: $state, same window $window, no listener or saved override."
+}
+# With no system-theme query or runtime telemetry, even the static warning must
+# repaint after the window manager has discarded its original backing store.
+XDG_CONFIG_HOME="$work/lan-config" "$binary" --dark --profile "$work/lan.yaml" --listen "127.0.0.1:$port" &
+app=$!
+activate_window '^ClashNext / 运行覆写$'
+expect_text 局域网 无法启动
+cp "$work/page.png" "$out/lan-blocked-dark.png"
+restore_lan_window dark 局域网 无法启动
+focus_action 2
+timeout 8 tail --pid="$app" -f /dev/null
+wait "$app"
+check_lan_blocked
 XDG_CONFIG_HOME="$work/lan-config" "$binary" --profile "$work/lan.yaml" --listen "127.0.0.1:$port" &
 app=$!
-activate_window '^ClashNext / '
+activate_window '^ClashNext / 运行覆写$'
 expect_text 局域网 无法启动
 cp "$work/page.png" "$out/lan-blocked.png"
+restore_lan_window blocked 局域网 无法启动
 focus_action 1
 # Read the decision itself, not the same phrase in the warning above it.
 expect_text 保存后适用于所有订阅 不修改订阅原文
@@ -823,12 +862,8 @@ preview=$(convert "$out/lan-recovery.png" -crop 544x24+28+156 +repage -resize 40
   tesseract stdin stdout -l chi_sim --psm 7 2>/dev/null | tr -d '[:space:]')
 echo "LAN override: $preview"
 [[ $preview == *预览*仅本机*保存后* ]]
-test ! -e "$settings"
-python3 - "$port" <<'PY'
-import socket, sys
-with socket.socket() as probe:
-    probe.bind(('127.0.0.1', int(sys.argv[1])))
-PY
+check_lan_blocked
+restore_lan_window preview 保存后适用于所有订阅 不修改订阅原文
 # Validation disables the action and clears focus. Tab back to Save and restart.
 focus_action 1
 activate_window '^ClashNext$'
