@@ -19,6 +19,7 @@ export class CertificateView {
   fingerprint: string;
   action: string;
   busy: boolean;
+  protectedIdentity: boolean = false;
 
   constructor(message: string = '刷新以查看本机证书。', fingerprint: string = '', action: string = '', busy: boolean = false) {
     this.message = message;
@@ -40,8 +41,10 @@ export class CertificateView {
       typeof report.key_protected === 'boolean' && typeof report.identity_valid === 'boolean') {
       const protection = report.key_protected ? '私钥已保护' : '私钥未受保护';
       const identity = report.identity_valid ? '身份有效' : '身份无效';
-      const warning = report.key_protected && report.identity_valid ? '' : '请勿信任此证书。';
-      return new CertificateView(protection + '，' + identity + '。' + warning, report.fingerprint_sha256, '撤销');
+      const view = new CertificateView(protection + '，' + identity + '。', report.fingerprint_sha256, '撤销');
+      view.protectedIdentity = report.key_protected && report.identity_valid;
+      if (!view.protectedIdentity) view.message += '请勿信任此证书。';
+      return view;
     }
     return new CertificateView(FAILURE);
   }
@@ -119,8 +122,10 @@ export class LocalCertificate {
     if (request !== STATUS) {
       const actual = await this.read(STATUS, call);
       if (revision !== this.revision) return;
+      // The same certificate can outlive a permission or identity change. Keep
+      // revocation available, but never confirm creation from an unsafe read.
       const expected = before.action === '撤销' ? result.action === '重新创建' && result.fingerprint === before.fingerprint :
-        result.action === '撤销' && result.fingerprint !== before.fingerprint;
+        result.protectedIdentity && actual.protectedIdentity && result.fingerprint !== before.fingerprint;
       if (!expected || actual.action !== result.action || actual.fingerprint !== result.fingerprint) {
         actual.message = '操作未确认，请重新核对。' + actual.message;
       }
