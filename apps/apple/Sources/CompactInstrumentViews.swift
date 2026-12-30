@@ -76,6 +76,7 @@ struct CompactPhoneInstrumentView: View {
                     else if index == 3 { store.selectedSection = .profiles }
                     else { select(index) }
                 }
+                .accessibilityHidden(pendingDisconnect != nil)
             }
             .background(palette.canvas)
         }
@@ -83,7 +84,6 @@ struct CompactPhoneInstrumentView: View {
         // present a second view controller from a transient connection button.
         .disabled(pendingDisconnect != nil)
         .allowsHitTesting(pendingDisconnect == nil)
-        .accessibilityHidden(pendingDisconnect != nil)
         .overlay {
             if let chosen = pendingDisconnect {
                 PortableDisconnectConfirmation(cancel: { pendingDisconnect = nil }) {
@@ -166,10 +166,14 @@ struct CompactPhoneInstrumentView: View {
         let pageContent = content()
         return NavigationStack {
             VStack(spacing: 0) {
+                // TabView, NavigationStack and ScrollView can each host their own
+                // accessibility subtree. Hide the actual content, not their parent.
                 PortableHeader(store: store, index: index, capabilities: capabilities)
+                    .accessibilityHidden(pendingDisconnect != nil)
                 ScrollViewReader { scroll in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) { pageContent }
+                            .accessibilityHidden(pendingDisconnect != nil)
                             .frame(maxWidth: index == 0 ? homeWidth - 32 : InstrumentLayout.readingWidth, alignment: .leading)
                             .padding(.horizontal, 16)
                             .padding(.top, index == 0 ? 12 : 15)
