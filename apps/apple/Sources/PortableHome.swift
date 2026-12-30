@@ -6,6 +6,7 @@ struct PortableHome: View {
     let width: CGFloat
     let showPolicy: (PortablePolicyPage) -> Void
     let subscriptions: () -> Void
+    let requestDisconnect: (ConnectionSwitchTarget) -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -100,7 +101,7 @@ struct PortableHome: View {
                 PortableDial(readings: readings, sampled: store.snapshot?.traffic.daily != nil,
                              diameter: large ? 172 : min(172, column), highlighted: $highlighted)
                     .onChange(of: store.snapshot?.traffic.daily?.date) { _, _ in highlighted = nil }
-                PortableConnection(store: store)
+                PortableConnection(store: store, requestDisconnect: requestDisconnect)
             }
             .frame(maxWidth: large ? .infinity : 172)
             .frame(maxWidth: .infinity, alignment: large ? .center : .trailing)
@@ -320,13 +321,8 @@ struct PortableHome: View {
 }
 
 private struct PortableConnection: View {
-    private struct Confirmation: Identifiable {
-        let id = UUID()
-        let target: ConnectionSwitchTarget
-    }
-
     let store: ClashNextStore
-    @State private var disconnect: Confirmation?
+    let requestDisconnect: (ConnectionSwitchTarget) -> Void
 
     var body: some View {
         let current = store.connectionTarget
@@ -335,21 +331,13 @@ private struct PortableConnection: View {
         let enabled = store.canToggleConnection
         let title = current.title(enabled: enabled)
         Button(title) {
-            if phase == .on { disconnect = Confirmation(target: current) }
+            if phase == .on { requestDisconnect(current) }
             else { Task { await store.activateConnectionSwitch(current) } }
         }
         .buttonStyle(PortablePillStyle(primary: true, expands: true)).disabled(!enabled)
         .accessibilityLabel(phase == .on ? "断开" : (store.connectionFailure == nil ? title : "重试"))
         .accessibilityValue("\(method.title)，\(phase.label)")
         .accessibilityIdentifier(method == .localPort ? "toggle-local-runtime" : "connection-switch")
-        .fullScreenCover(item: $disconnect) { chosen in
-            PortableDisconnectConfirmation {
-                Task { await store.activateConnectionSwitch(chosen.target) }
-            }
-        }
-        .onChange(of: current) { _, latest in
-            if let disconnect, disconnect.target != latest { self.disconnect = nil }
-        }
     }
 }
 

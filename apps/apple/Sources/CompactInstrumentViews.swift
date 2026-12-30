@@ -9,6 +9,8 @@ struct CompactPhoneInstrumentView: View {
     let onExportDiagnostics: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var pendingDisconnect: ConnectionSwitchTarget?
     @State private var policyPage = PortablePolicyPage.groups
     @State private var unavailable = false
     @State private var subscriptionsOpen = false
@@ -44,7 +46,8 @@ struct CompactPhoneInstrumentView: View {
                             }
                         }
                         PortableHome(store: store, width: min(area.size.width, homeWidth),
-                                     showPolicy: showPolicy, subscriptions: { subscriptionsOpen = true })
+                                     showPolicy: showPolicy, subscriptions: { subscriptionsOpen = true },
+                                     requestDisconnect: { pendingDisconnect = $0 })
                     }
                     page(1) {
                         PortablePolicies(store: store, page: $policyPage, choose: showPolicy) { index in
@@ -76,6 +79,26 @@ struct CompactPhoneInstrumentView: View {
             }
             .background(palette.canvas)
         }
+        // Keep the decision outside the scrolling, live-updating tab. Do not
+        // present a second view controller from a transient connection button.
+        .disabled(pendingDisconnect != nil)
+        .allowsHitTesting(pendingDisconnect == nil)
+        .accessibilityHidden(pendingDisconnect != nil)
+        .overlay {
+            if let chosen = pendingDisconnect {
+                PortableDisconnectConfirmation(cancel: { pendingDisconnect = nil }) {
+                    guard pendingDisconnect == chosen, scenePhase == .active else { return }
+                    pendingDisconnect = nil
+                    Task { await store.activateConnectionSwitch(chosen) }
+                }
+            }
+        }
+        .onChange(of: store.connectionTarget) { _, latest in
+            if let pendingDisconnect, pendingDisconnect != latest { self.pendingDisconnect = nil }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { pendingDisconnect = nil }
+        }
         .sheet(isPresented: $subscriptionsOpen) { SubscriptionPlane(store: store) }
         .onChange(of: store.sessionRevision) { _, _ in requestRule = nil }
         .onChange(of: store.snapshot?.captureTicket) { _, _ in requestRule = nil }
@@ -87,6 +110,7 @@ struct CompactPhoneInstrumentView: View {
             }
         }
         .onChange(of: store.selectedSection, initial: true) { _, section in
+            if store.selectedCompactTab != 0 { pendingDisconnect = nil }
             if section != .connections { requestRule = nil }
             if store.selectedCompactTab == 5 && !capabilities.contains(section) {
                 select(0)
