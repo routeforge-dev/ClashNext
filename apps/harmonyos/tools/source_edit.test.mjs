@@ -15,6 +15,7 @@ import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
 import { cardDisplay, cardPolicy, MAX_AGE, publicationPhase, releasePhase, vpnReply } from '../entry/src/main/ets/ConnectionState.ts';
 import { CardRefresh } from '../entry/src/main/ets/widget/CardRefresh.ts';
 import { SyncCredentials, SyncSlot, syncStatus } from '../entry/src/main/ets/SyncSlot.ts';
+import { BackupDocuments } from '../entry/src/main/ets/BackupDocuments.ts';
 import { LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
 import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
 import { checkAddress, SubscriptionBody, SUBSCRIPTION_LIMIT, REFRESH_INTERVAL, Subscriptions } from '../entry/src/main/ets/Subscriptions.ts';
@@ -1245,6 +1246,92 @@ async function adoptSync(device, reply) {
   const review = await operation.begin('pull', reply, offline);
   await operation.confirm(review, reply, offline);
 }
+
+// Exercise the review boundary with real files. Authentication and portable
+// YAML validation happen before this boundary in cn_profile_backup.
+function fileReview(t) {
+  const device = syncDevice(t);
+  const path = join(device.cache, 'selected.cns');
+  const read = async () => digest(readFileSync(path));
+  writeFileSync(path, 'first revision');
+  const before = { session: new ProfileSession(base, false), scope: sourceA, slot: '', temporary: false };
+  const after = { session: new ProfileSession(next.slice(0), false), scope: sourceB, slot: '', temporary: true };
+  const docs = new BackupDocuments();
+  const begin = async () => docs.review(after, await read(), digest);
+  return { device, path, read, before, after, docs, begin };
+}
+
+test('CN36-HARMONYOS document review refuses changed ciphertext, removal, cancellation and changed YAML', async t => {
+  const { path, read, before, after, docs, begin } = fileReview(t);
+  const review = await begin();
+  writeFileSync(path + '.new', 'new ciphertext for unchanged candidate');
+  renameSync(path + '.new', path);
+  await assert.rejects(docs.confirm(review, before, offline, read, digest, unexpected), /changed file/);
+  await assert.rejects(docs.confirm(review, before, offline, read, digest, unexpected), /expired/);
+  const missing = await begin();
+  rmSync(path);
+  await assert.rejects(docs.confirm(missing, before, offline, read, digest, unexpected), { code: 'ENOENT' });
+  writeFileSync(path, 'available again');
+  const abandoned = await begin();
+  const inFlight = docs.confirm(abandoned, before, offline, async () => { docs.cancel(); return read(); }, digest, unexpected);
+  await assert.rejects(inFlight, /changed review/);
+  const stale = await begin();
+  let valid = true;
+  await assert.rejects(docs.confirm(stale, before, () => valid, async () => { valid = false; return read(); }, digest, unexpected), /changed review/);
+  const edited = await begin();
+  new Uint8Array(after.session.data)[0] ^= 1;
+  await assert.rejects(docs.confirm(edited, before, offline, read, digest, unexpected), /changed review/);
+  assert.equal(docs.canUndo(before.session), false);
+  assert.equal(docs.canUndo(after.session), false);
+});
+
+test('CN36-HARMONYOS document undo survives a failed review and missing media, restores the managed source exactly once', async t => {
+  const { device, path, read, after, docs, begin } = fileReview(t);
+  await adoptSync(device, syncReply(base, 'remote-v1'));
+  const checkpoint = device.state();
+  const original = ProfileSession.reopen(base, digest, () => device.io.read(device.file(), 1024), offline);
+  const before = { session: original, scope: selectionScope('copy', 'work', sourceHash), slot: 'work', temporary: false };
+  let current = before;
+  const publish = source => { current = source; };
+  await docs.confirm(await begin(), current, offline, read, digest, publish);
+  assert.equal(current.session, after.session);
+  assert.equal(docs.canUndo(current.session), true);
+  assert.equal(docs.canUndo(new ProfileSession(current.session.data, false)), false);
+  const invalidated = await begin();
+  rmSync(path);
+  await assert.rejects(docs.confirm(invalidated, current, offline, read, digest, unexpected), { code: 'ENOENT' });
+  assert.equal(docs.canUndo(current.session), true);
+  const undo = docs.undo(current.session, digest);
+  await assert.rejects(docs.confirm(undo, current, offline, unexpected, digest, () => { throw Error('source changed'); }), /source changed/);
+  assert.equal(docs.canUndo(after.session), true);
+  const retry = docs.undo(current.session, digest);
+  await docs.confirm(retry, current, offline, unexpected, digest, publish);
+  assert.equal(current.session, original);
+  assert.equal(current.slot, 'work');
+  assert.equal(current.scope, before.scope);
+  assert.equal(current.session.managed(), true);
+  assert.equal(device.yaml(), decodePins(base));
+  assert.equal(device.state(), checkpoint);
+  assert.deepEqual(readdirSync(device.cache), []);
+  assert.throws(() => docs.undo(after.session, digest), /no previous/);
+  await assert.rejects(docs.confirm(retry, after, offline, unexpected, digest, unexpected), /expired/);
+});
+
+test('CN36-HARMONYOS first file restore has no phantom undo; a new selection invalidates pending confirmation', async t => {
+  const { read, before, after, docs, begin } = fileReview(t);
+  let current;
+  await docs.confirm(await begin(), undefined, offline, read, digest, source => { current = source; });
+  assert.equal(current.session, after.session);
+  assert.equal(docs.canUndo(current.session), false);
+  const old = await begin();
+  const fresh = await begin();
+  await assert.rejects(docs.confirm(old, before, offline, unexpected, digest, unexpected), /expired/);
+  await docs.confirm(fresh, before, offline, read, digest, source => { current = source; });
+  assert.equal(docs.canUndo(current.session), true);
+  docs.reset();
+  assert.equal(docs.canUndo(current.session), false);
+  assert.throws(() => docs.review(before, digest(base), digest), /invalid backup/);
+});
 
 test('CN36-HARMONYOS WebDAV and S3: two independent devices, cancel, confirm and offline undo retain the remote baseline', async t => {
   for (const provider of ['webdav', 's3']) {
