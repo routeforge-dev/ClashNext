@@ -1026,7 +1026,25 @@ test('HarmonyOS local CA: explicit creation, cancel, fingerprint-bound revoke an
   assert.deepEqual(requests, [status, { op: 'init' }, status, { op: 'revoke', fingerprint_sha256: first }, status,
     { op: 'init', revoked_sha256: first }, status]);
   assert.equal(view.fingerprint, second);
-  assert.match(view.message, /私钥未受保护.*请勿信任/);
+  assert.match(view.message, /操作未确认.*私钥未受保护.*请勿信任/);
+});
+
+test('HarmonyOS local CA: both creation and readback must confirm a protected identity even at the same fingerprint', async () => {
+  const hash = 'd'.repeat(64);
+  const ready = readyCa(hash);
+  for (const field of ['key_protected', 'identity_valid']) {
+    const unsafe = { ...ready, [field]: false };
+    for (const [reply, status] of [[ready, unsafe], [unsafe, ready], [unsafe, unsafe], [ready, ready]]) {
+      const ca = new LocalCertificate();
+      let view;
+      const display = next => { view = next; };
+      await ca.refresh(async () => '{"status":"uninitialized"}', display);
+      await ca.confirm(ca.review(), async text => JSON.stringify(JSON.parse(text).op === 'init' ? reply : status), display);
+      assert.equal(view.message.includes('操作未确认'), reply === unsafe || status === unsafe);
+      assert.equal(view.message.includes('请勿信任'), status === unsafe);
+      assert.deepEqual(JSON.parse(ca.review().request), { op: 'revoke', fingerprint_sha256: hash });
+    }
+  }
 });
 
 test('HarmonyOS local CA: replacement rejects old review, conflict requires new consent, late responses ignored', async () => {
