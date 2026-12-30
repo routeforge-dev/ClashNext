@@ -3,8 +3,105 @@ use cn_sync::{
     backend::{RemoteVault, S3Client, WebDavAuth, WebDavClient},
     profile::{self, Action, Settings, Status},
 };
+use ring::digest::{digest, SHA256};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::{
+    fs::File,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+use zeroize::Zeroizing;
+
+#[derive(Subcommand)]
+pub(crate) enum Document {
+    /// Encrypt a portable Clash YAML profile to a new .cns file. No baseline is written.
+    Push {
+        #[command(flatten)]
+        paths: DocumentPaths,
+        /// Refuse to back up a different version than the one reviewed.
+        #[arg(long)]
+        expected: Option<String>,
+    },
+    /// Authenticate a .cns file and restore its original Clash YAML to a new file.
+    Pull(DocumentPaths),
+}
+
+#[derive(Args)]
+pub(crate) struct DocumentPaths {
+    #[arg(long)]
+    profile: PathBuf,
+    #[arg(long)]
+    target: PathBuf,
+}
+
+fn read_document(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>>, String> {
+    // Refuse links and special files at open, not just in a path preflight.
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{open, Mode, OFlags};
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        File::from(open(path, flags, Mode::empty()).map_err(|_| "cannot open source file")?)
+    };
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        File::options().read(true).share_mode(1).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path).map_err(|_| "cannot open source file")?
+    };
+    #[cfg(not(any(unix, windows)))]
+    let file = File::open(path).map_err(|_| "cannot open source file")?;
+    let meta = file.metadata().map_err(|_| "cannot inspect source file")?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > limit {
+        return Err("expected a regular file within the size limit".into());
+    }
+    let mut input = Zeroizing::new(Vec::with_capacity(meta.len() as usize));
+    file.take(limit + 1).read_to_end(&mut input).map_err(|_| "cannot read source file")?;
+    if input.len() as u64 != meta.len() {
+        return Err("source file changed while reading".into());
+    }
+    Ok(input)
+}
+
+fn publish_document(path: &Path, data: &[u8]) -> Result<(), String> {
+    let mut pending = tempfile::Builder::new().prefix(".cn-document-")
+        .tempfile_in(super::profile_dir(path)).map_err(|_| "cannot stage backup output")?;
+    pending.write_all(data).and_then(|_| pending.as_file().sync_all())
+        .map_err(|_| "cannot write backup output")?;
+    pending.persist_noclobber(path)
+        .map_err(|_| "choose a new output file; existing files cannot be replaced")?;
+    Ok(())
+}
+
+pub(crate) fn document(cmd: Document) -> Result<Value, String> {
+    let (DocumentPaths { profile, target }, restore, expected) = match cmd {
+        Document::Push { paths, expected } => (paths, false, expected),
+        Document::Pull(paths) => (paths, true, None),
+    };
+    if !target.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cns"))
+        || !profile.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
+    {
+        return Err("expected a .cns target and .yaml or .yml profile".into());
+    }
+    let key = Zeroizing::new(secret("CN_SYNC_PASSWORD")?);
+    let fingerprint = |bytes: &[u8]| hex::encode(digest(&SHA256, bytes).as_ref());
+    let (status, profile_sha256, vault_sha256) = if restore {
+        let vault = read_document(&target, super::MAX_PROFILE_BYTES + cn_sync::MIN_VAULT_LEN as u64)?;
+        let data = profile::decrypt_backup(&vault, key.as_bytes()).map_err(|e| e.to_string())?;
+        publish_document(&profile, &data)?;
+        ("pulled", fingerprint(&data), fingerprint(&vault))
+    } else {
+        let data = read_document(&profile, super::MAX_PROFILE_BYTES)?;
+        let sha = fingerprint(&data);
+        if expected.is_some_and(|previous| !previous.eq_ignore_ascii_case(&sha)) {
+            return Err("reviewed profile changed".into());
+        }
+        let vault = profile::encrypt_backup(&data, key.as_bytes()).map_err(|e| e.to_string())?;
+        publish_document(&target, &vault)?;
+        ("pushed", sha, fingerprint(&vault))
+    };
+    Ok(json!({"status":status, "profile_sha256":profile_sha256, "vault_sha256":vault_sha256}))
+}
 
 #[derive(Subcommand)]
 pub(crate) enum Command<T: Args> {

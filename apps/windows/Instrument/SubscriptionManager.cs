@@ -195,6 +195,7 @@ public sealed partial class MainWindow
 
     private void CloseSubscriptions()
     {
+        ForgetBackup();
         download?.Cancel();
         foreach (var source in subscriptions) if (source.SessionOnly) source.Remove();
         subscriptions.Clear();

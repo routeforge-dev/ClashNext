@@ -9,6 +9,19 @@ On iOS and macOS, review a downloaded profile in **配置同步 → WebDAV / S3*
 
 On Apple devices enter the destination before the account. Changing the endpoint, S3 region, bucket, key or addressing style clears the account and both passwords. Editing just the account keeps its new value but requires both passwords again. The displayed destination includes any non-default port and a short identifier, not the full object path. Rule comparisons distinguish edits and reordering from unchanged rules, even when the counts match.
 
+## Standalone profile documents
+
+Use `cn sync file push --profile work.yaml --target copy.cns` to create a new
+portable backup. Use `cn sync file pull --target copy.cns --profile restored.yaml`
+to authenticate and validate it before writing a new **plaintext** profile.
+Choose a private directory. Both commands use `CN_SYNC_PASSWORD`, enforce the
+native 8 MiB profile limit, and reject non-portable YAML. They never replace an
+existing file, save a checkpoint or activate the profile. The result includes
+`profile_sha256` and `vault_sha256` for the bytes transferred. On push, pass
+`--expected` with the reviewed profile SHA-256 to reject an external edit.
+The generic binary vault commands `cn sync push` and `cn sync pull` do not
+validate profile content.
+
 ## Set up
 
 Inject `CN_SYNC_PASSWORD` from a password manager into the process environment

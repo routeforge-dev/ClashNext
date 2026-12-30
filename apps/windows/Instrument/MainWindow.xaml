@@ -552,6 +552,18 @@
             </Border>
             <Border x:Name="SyncPanel" Grid.ColumnSpan="2" Grid.Row="2" Style="{StaticResource Module}">
               <StackPanel Spacing="8">
+                <TextBlock x:Name="BackupHeading" Text="// ENCRYPTED BACKUP" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource SubscriptionsInk}"/>
+                <TextBlock Text="加密备份" Style="{StaticResource Section}" Foreground="{ThemeResource SubscriptionsInk}"/>
+                <TextBlock Text="选择本机或云盘目录，新建 .cns 文件。只备份已审阅的 Clash YAML，包含注释。请勿在文件中保存密钥。" Style="{StaticResource Caption}"/>
+                <Grid ColumnSpacing="8">
+                  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                  <Button x:Name="BackupCreate" Content="新建加密备份…" HorizontalAlignment="Stretch" Style="{StaticResource CutButton}" Click="CreateBackupClick"/>
+                  <Button x:Name="BackupRestore" Grid.Column="1" Content="从文件恢复…" HorizontalAlignment="Stretch" Style="{StaticResource PrimaryButton}" Click="RestoreBackupClick"/>
+                </Grid>
+                <TextBlock Text="恢复前可核对差异。确认后只切换本次会话的明文副本，不改变远端同步记录。" Style="{StaticResource Caption}"/>
+                <Button x:Name="BackupUndo" Content="撤销本次文件恢复…" Visibility="Collapsed" Style="{StaticResource CutButton}" Click="UndoBackupClick"/>
+                <TextBlock x:Name="BackupReport" Style="{StaticResource Reading}" AutomationProperties.LiveSetting="Polite"/>
+                <Border Height="1" Background="{ThemeResource LineBrush}" Margin="0,8"/>
                 <TextBlock Text="// PROFILE SYNC" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource SubscriptionsInk}"/>
                 <TextBlock Text="手动同步" Style="{StaticResource Section}" Foreground="{ThemeResource SubscriptionsInk}"/>
                 <TextBlock Text="断开后仅同步已审阅的 Clash YAML。远端加密，本机副本为明文。请勿在配置或注释中存放密钥。本机覆写与接管权限不同步。" Style="{StaticResource Caption}"/>

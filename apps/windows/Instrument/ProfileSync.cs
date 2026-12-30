@@ -33,6 +33,7 @@ public sealed partial class MainWindow
     private void ClearSyncSecrets()
     {
         AccessId.Password = StorageSecret.Password = VaultPassword.Password = "";
+        backupPrompt?.Hide();
     }
 
     private void SyncTargetEdited()
@@ -84,16 +85,25 @@ public sealed partial class MainWindow
         return new(s3, args.ToArray(), digest, $"{(s3 ? "S3" : "WebDAV")} · {host} · 对象 {digest[..12]}");
     }
 
-    private static ProcessStartInfo SyncCommand(SyncDestination destination, string operation, string path,
-        string id, string secret, string password)
+    private static ProcessStartInfo SyncProcess(string provider, string operation, string path, string password)
     {
         var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "cn.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
         };
-        foreach (var arg in new[] { "sync", destination.S3 ? "s3" : "webdav", operation, "--profile", path }.Concat(destination.Options))
-            start.ArgumentList.Add(arg);
+        foreach (var arg in new[] { "sync", provider, operation, "--profile", path }) start.ArgumentList.Add(arg);
+        start.Environment.Remove("AWS_ACCESS_KEY_ID");
+        start.Environment.Remove("AWS_SECRET_ACCESS_KEY");
+        start.Environment.Remove("CN_WEBDAV_PASSWORD");
         start.Environment["CN_SYNC_PASSWORD"] = password;
+        return start;
+    }
+
+    private static ProcessStartInfo SyncCommand(SyncDestination destination, string operation, string path,
+        string id, string secret, string password)
+    {
+        var start = SyncProcess(destination.S3 ? "s3" : "webdav", operation, path, password);
+        foreach (var arg in destination.Options) start.ArgumentList.Add(arg);
         if (destination.S3)
         {
             start.Environment["AWS_ACCESS_KEY_ID"] = id;
@@ -108,11 +118,16 @@ public sealed partial class MainWindow
         var dialog = new ContentDialog
         {
             XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
-            Title = operation switch { "compare" => "远端对照 · 只读", "undo" => "撤销上次采用？", _ => "采用远端配置？" },
+            Title = operation switch
+            {
+                "compare" => "远端对照 · 只读", "undo" => "撤销上次采用？",
+                "file" => "从加密备份恢复？", "file-undo" => "撤销本次文件恢复？", _ => "采用远端配置？"
+            },
             Content = new ScrollViewer { MaxHeight = 360, Content = new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap } },
-            PrimaryButtonText = operation switch { "compare" => "", "undo" => "仅恢复本机", _ => "确认采用" },
+            PrimaryButtonText = operation switch { "compare" => "", "undo" or "file-undo" => "仅恢复本机", _ => "确认采用" },
             CloseButtonText = operation == "compare" ? "关闭" : "取消", DefaultButton = ContentDialogButton.Close
         };
+        if (operation is "file" or "file-undo") return await ShowBackupPrompt(dialog);
         return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
@@ -266,9 +281,13 @@ public sealed partial class MainWindow
         }
     }
 
-    private static async Task<string> SyncStatus(ProcessStartInfo start)
+    private static async Task<string> SyncStatus(ProcessStartInfo start) =>
+        (string?)(await SyncResponse(start))["status"] ?? throw new InvalidDataException();
+
+    private static async Task<JsonObject> SyncResponse(ProcessStartInfo start)
     {
         using var child = Process.Start(start) ?? throw new IOException();
+        start.Environment.Remove("CN_SYNC_PASSWORD");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         try
         {
@@ -278,10 +297,11 @@ public sealed partial class MainWindow
             string output = await stdout, error = await stderr;
             if (child.ExitCode != 0)
             {
-                if (error.Contains("sync conflict:") || error.Contains("vault revision conflict")) return "conflict";
+                if (error.Contains("sync conflict:") || error.Contains("vault revision conflict"))
+                    return new JsonObject { ["status"] = "conflict" };
                 throw new InvalidDataException();
             }
-            return (string?)JsonNode.Parse(output)?["status"] ?? throw new InvalidDataException();
+            return JsonNode.Parse(output)?.AsObject() ?? throw new InvalidDataException();
         }
         finally
         {

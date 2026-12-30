@@ -1,0 +1,138 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace ClashNext.Instrument;
+
+public sealed partial class MainWindow
+{
+    private async Task ExerciseBackupDocuments(string fixture, string theme, string commit, string output)
+    {
+        static void Check(bool valid, string message)
+        {
+            if (!valid) throw new InvalidDataException("backup-document: " + message);
+        }
+        static Task<bool> Accept(string _) => Task.FromResult(true);
+        static Task<bool> RejectReview(string _) => throw new Exception("Invalid backup reached confirmation");
+        const string password = "fixture-file-key";
+        OpenPage(3);
+        PaintControls();
+        var original = await ReadSource();
+        var folder = Directory.CreateDirectory(Path.Combine(smokeDirectory, "documents")).FullName;
+        var target = Path.Combine(folder, "private-object.cns");
+        var other = Path.Combine(folder, "replacement.cns");
+        var checkpoints = Directory.GetFiles(Path.Combine(smokeDirectory, "Sync"), "*", SearchOption.AllDirectories)
+            .ToDictionary(file => file, file => SyncSlot.Hash(file));
+        var prompt = BackupPassword(true);
+        var dialog = backupPrompt ?? throw new InvalidDataException("Missing file password dialog");
+        await WaitForLayout(dialog);
+        var form = (StackPanel)((ScrollViewer)dialog.Content).Content;
+        var keys = form.Children.OfType<PasswordBox>().ToArray();
+        Check(keys.Length == 2 && keys.All(k => k.PasswordRevealMode == PasswordRevealMode.Hidden) &&
+            !dialog.IsPrimaryButtonEnabled && dialog.DefaultButton == ContentDialogButton.Close, "unsafe password dialog");
+        keys[0].Password = password;
+        keys[1].Password = "different";
+        Check(!dialog.IsPrimaryButtonEnabled, "unequal passphrases");
+        keys[1].Password = password;
+        Check(dialog.IsPrimaryButtonEnabled && ValidBackupKey(new string('界', 341) + "x") &&
+            !ValidBackupKey(new string('界', 342)), "password length or repeat");
+        SetForeground(false);
+        Check(await prompt == null && keys.All(k => k.Password == "") && backupPrompt == null, "password retained after focus loss");
+        SetForeground(true);
+        var command = BackupCommand(fixture, target, password, reviewedHash);
+        Check(!command.ArgumentList.Contains(password) && command.Environment["CN_SYNC_PASSWORD"] == password &&
+            !command.Environment.ContainsKey("AWS_SECRET_ACCESS_KEY") && !command.Environment.ContainsKey("CN_WEBDAV_PASSWORD"), "credential isolation");
+        await ExportBackup(target, password);
+        Check(File.Exists(target) && BackupReport.Text.Contains("已核对"), "document export or readback");
+        var first = await File.ReadAllBytesAsync(target);
+        Check(first.AsSpan(0, 4).SequenceEqual("CNS1"u8) && !System.Text.Encoding.ASCII.GetString(first).Contains("MATCH,Local"),
+            "missing encrypted file");
+        await ApplyBackup(target, password, RejectReview);
+        Check(BackupReport.Text.Contains("相同") && previousBackup == null && profilePath == fixture, "unchanged restore");
+        await ExportBackup(target, password);
+        Check(BackupReport.Text.Contains("未能确认") && File.ReadAllBytes(target).SequenceEqual(first), "overwrote existing document");
+        await ExportBackup(other, password);
+        Check(!File.ReadAllBytes(other).SequenceEqual(first), "re-encryption did not produce a replacement");
+        var local = original.Replace("mode: rule", "mode: global").Replace("MATCH,Local", "MATCH,REJECT") + "\n# private-note\n";
+        Check(await PreviewEdit(original, local, Accept), "local comparison setup");
+        var path = profilePath!;
+        await ApplyBackup(target, password, _ =>
+        {
+            File.Delete(target);
+            return Task.FromResult(true);
+        });
+        Check(!File.Exists(target) && BackupReport.Text.Contains("未能确认") && await ReadSource() == local, "removed file adopted");
+        await File.WriteAllBytesAsync(target, first);
+        await ApplyBackup(target, "wrong", RejectReview);
+        Check(BackupReport.Text.Contains("未能确认") && await ReadSource() == local, "wrong password changed profile");
+        int reviews = 0;
+        await ApplyBackup(target, password, summary =>
+        {
+            reviews++;
+            Check(summary.Contains("全局 → 规则") && summary.Contains("内容已变") && !summary.Contains("private-") &&
+                !summary.Contains(password), "unsafe or incomplete preview");
+            return Task.FromResult(false);
+        });
+        Check(reviews == 1 && BackupReport.Text.Contains("已取消") && previousBackup == null, "cancelled restore");
+        await ApplyBackup(target, password, _ =>
+        {
+            reviews++;
+            File.Move(other, target, true);
+            return Task.FromResult(true);
+        });
+        Check(reviews == 2 && BackupReport.Text.Contains("未能确认") && await ReadSource() == local, "re-encrypted document adopted");
+        await ApplyBackup(target, password, async _ => { reviews++; await PickProfile(path); return true; });
+        Check(reviews == 3 && BackupReport.Text.Contains("未能确认") && profilePath == path, "stale session replaced");
+        await ApplyBackup(target, password, async _ => { reviews++; await File.AppendAllTextAsync(path, "# edited\n"); return true; });
+        Check(reviews == 4 && BackupReport.Text.Contains("未能确认") && await File.ReadAllTextAsync(path) == local + "# edited\n", "external edit lost");
+        await File.WriteAllTextAsync(path, local, StrictUtf8);
+        await ApplyBackup(target, password, Accept);
+        Check(await ReadSource() == original && previousBackup != null && !File.Exists(path) && !runtime.Running, "reviewed version not adopted");
+        var previous = previousBackup!;
+        var staged = profilePath!;
+        File.Delete(target);
+        await ApplyBackup(target, password, RejectReview);
+        Check(ReferenceEquals(previous, previousBackup) && profilePath == staged, "missing media lost undo");
+        await ApplyBackup(null, null, _ => Task.FromResult(false));
+        Check(ReferenceEquals(previous, previousBackup) && await ReadSource() == original, "cancelled undo consumed previous copy");
+        var size = AppWindow.Size;
+        PaintControls();
+        await ResizeCaptureWindow(500, 900);
+        await WaitForLayout(BackupUndo);
+        ScrollTo(BackupHeading);
+        await Task.Yield();
+        Surface.UpdateLayout();
+        Check(BackupCreate.IsEnabled && BackupRestore.IsEnabled && BackupUndo.IsEnabled &&
+            BackupCreate.ActualHeight >= 44 && BackupRestore.ActualHeight >= 44 && BackupUndo.ActualHeight >= 44 &&
+            !BackupHeading.IsTextTrimmed && !BackupReport.IsTextTrimmed, "clipped file actions");
+        await Capture(Surface, "backup-document", theme, commit, output, AppWindow.Size.Width, AppWindow.Size.Height,
+            (frame, pixels) => BackupHeading.TransformToVisual(Scroller).TransformPoint(default).Y >= -.5 &&
+                BackupReport.TransformToVisual(Scroller).TransformPoint(default).Y + BackupReport.ActualHeight <= Scroller.ViewportHeight + .5 &&
+                PaintedRows(Surface, BackupHeading, BackupHeading.Foreground, 4, frame, pixels) &&
+                PaintedRows(Surface, BackupRestore, BackupRestore.Background, 32, frame, pixels) &&
+                PaintedRows(Surface, BackupUndo, BackupUndo.Background, 32, frame, pixels));
+        await ActivateReading(BackupUndo);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (busy && backupPrompt == null) await Task.Delay(16, timeout.Token);
+        var undo = backupPrompt ?? throw new InvalidDataException("File rollback not offered");
+        await WaitForLayout(undo);
+        Check(undo.DefaultButton == ContentDialogButton.Close && DialogButton(undo, "取消") != null, "undo missing cancel action");
+        await ActivateReading(DialogButton(undo, "仅恢复本机") ?? throw new InvalidDataException("Missing rollback action"));
+        while (busy) await Task.Delay(16, timeout.Token);
+        Check(BackupReport.Text.Contains("已离线撤销") && previous.Bytes.All(b => b == 0) && previousBackup == null &&
+            BackupUndo.Visibility == Visibility.Collapsed && await ReadSource() == local && !File.Exists(staged), "offline undo");
+        await ApplyBackup(null, null, RejectReview);
+        Check(BackupReport.Text.Contains("没有可撤销") && await ReadSource() == local, "undo replayed");
+        Check(await Preview(fixture, confirm: Accept) && await ReadSource() == original && subscriptionCache == null &&
+            !Directory.EnumerateFiles(folder).Any() && !Directory.EnumerateFiles(CacheDirectory).Any() &&
+            Directory.GetFiles(Path.Combine(smokeDirectory, "Sync"), "*", SearchOption.AllDirectories).Length == checkpoints.Count &&
+            checkpoints.All(pair => SyncSlot.Hash(pair.Key) == pair.Value), "file operation changed source, cache or remote checkpoint");
+        await ResizeCaptureWindow(size.Width, size.Height);
+        OpenPage(0);
+        Console.WriteLine($"backup-document/{theme}: protected prompt, fresh CNS1, no overwrite, cancel, stale ciphertext/session/source, offline undo and checkpoint isolation passed");
+    }
+}
