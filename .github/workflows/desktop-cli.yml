@@ -26,6 +26,8 @@ jobs:
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.cli != 'false') }}
     name: CLI / windows-latest
     runs-on: windows-latest
+    outputs: &preference_outputs
+      digest: ${{ steps.preference.outputs.digest }}
     steps: &cli_steps
       - uses: actions/checkout@v4
         with:
@@ -34,6 +36,17 @@ jobs:
         with:
           python-version: '3.12'
       - run: cargo +stable test -p cn --tests
+      - name: Export selected synthetic preferences with the tested CLI
+        id: preference
+        if: github.event_name == 'workflow_dispatch'
+        run: python -I .github/scripts/preference_roundtrip.py produce
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: preference-interop-${{ runner.os }}
+          path: ${{ runner.temp }}/${{ runner.os }}.cns
+          if-no-files-found: error
+          retention-days: 1
       - name: Check Tailscale configuration and map withdrawal
         run: |
           cargo +stable test -p cn-ir tailnet_config_round_trip_and_redacted_invalid_origin
@@ -176,4 +189,37 @@ jobs:
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.cli != 'false') }}
     name: CLI / ubuntu-latest
     runs-on: ubuntu-latest
+    outputs: *preference_outputs
     steps: *cli_steps
+
+  preference-peer:
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.cli-windows.result == 'success' && needs.cli-ubuntu.result == 'success' }}
+    needs: [cli-windows, cli-ubuntu]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            source: Linux
+            producer: cli-ubuntu
+          - os: ubuntu-latest
+            source: Windows
+            producer: cli-windows
+    name: Preferences from ${{ matrix.source }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: preference-interop-${{ matrix.source }}
+          path: ${{ runner.temp }}/received-preferences
+      - run: cargo +stable build -p cn --bin cn
+      - name: Check the other operating system's ciphertext, subset and stale revision
+        env:
+          PEER_SHA256: ${{ needs[matrix.producer].outputs.digest }}
+        run: python -I .github/scripts/preference_roundtrip.py consume
