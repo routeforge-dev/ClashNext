@@ -58,6 +58,17 @@ def serve_tagged_socks5(listener: socket.socket, tag: bytes, stop_event: threadi
                         b = sock.recv(1)
                         if not b:
                             break
+                        if b == b'G':
+                            # The proxy's HTTP probes terminate here, never on the public network.
+                            with sock.makefile('rb') as request:
+                                line = b + request.readline(512)
+                                while request.readline(512) not in (b'', b'\r\n'):
+                                    pass
+                                if line.startswith(b'GET /ok '):
+                                    sock.sendall(b'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n')
+                                elif line.startswith(b'GET /wait '):
+                                    request.read(1)  # EOF when the probe deadline closes the stream.
+                            return
                         sock.sendall(tag + b)
                 except OSError:
                     return
@@ -964,6 +975,45 @@ rules:
                     cli.close()
             assert control_call(ctrl_port, {"op": "snapshot"})["mode"] == "direct"
             print("CUI/TUI mode preview, cancellation, conflict and CLI readback passed", flush=True)
+
+            # Probe the same named peer through the real daemon. Preserve the old
+            # numeric probe in JSON but never show it as the current result.
+            def probe(path: str, budget: int) -> dict:
+                request = {"op": "probe", "target": "s2-bravo", "timeout_ms": budget,
+                           "url": f"http://{LOOPBACK}/{path}"}
+                return control_call(ctrl_port, request)["results"]["s2-bravo"]
+
+            nodes_cmd = [cn, "nodes", "--control", ctrl_addr]
+            assert probe("ok", 3000)["ok"]
+            last = control_call(ctrl_port, {"op": "snapshot"})["nodes"]["s2-bravo"]["probe_rtt_ms"]
+            assert last is not None
+            assert probe("wait", 500)["error"] == "probe timed out"
+            raw = json.loads(subprocess.check_output([*nodes_cmd, "--json"], timeout=TIMEOUT))["nodes"]["s2-bravo"]
+            assert raw["last_error"] == "timed_out" and raw["probe_rtt_ms"] == last
+            for mode in ("nodes", "cui", "tui"):
+                terminal = spawn_pty([cn, mode, "--control", ctrl_addr], cols=160)
+                try:
+                    if mode == "tui":
+                        wait_screen(terminal, "实时连接", cols=160)
+                        terminal.send(b"2")
+                    screen = wait_screen(terminal, "timed_out" if mode == "nodes" else "PROBE=超时", cols=160)
+                    if mode == "nodes":
+                        y = next(i for i, line in enumerate(screen.display) if line.startswith("s2-bravo"))
+                        row = screen.display[y]
+                        assert row.split()[4] == "超时" and row.split()[5].endswith("ms"), row
+                        col = screen.display[0].index("EWMA_RTT")
+                        assert screen.buffer[y][col].data.isdigit(), row
+                    capture(mode + "-timeout", terminal, screen)
+                    if mode != "nodes":
+                        terminal.send(b"q" if mode == "tui" else b"\x1b")
+                    assert terminal.wait_exit() == 0
+                finally:
+                    terminal.close()
+            assert probe("ok", 3000)["ok"]
+            recovered = subprocess.check_output(nodes_cmd, timeout=TIMEOUT).decode().splitlines()
+            row = next(line for line in recovered if line.startswith("s2-bravo"))
+            assert row.split()[4].endswith("ms") and "timed_out" not in row, row
+            print("CLI/CUI/TUI probe: success, timeout with retained history, and live recovery passed", flush=True)
         finally:
             stop_event.set()
             daemon.terminate()
