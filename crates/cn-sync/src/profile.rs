@@ -154,6 +154,22 @@ fn validate(data: &[u8]) -> Result<(), SyncError> {
     Ok(())
 }
 
+/// Encode one portable YAML document, without creating a sync checkpoint.
+pub fn encrypt_backup(data: &[u8], password: &[u8]) -> Result<Vec<u8>, SyncError> {
+    if data.is_empty() || data.len() > MAX_PLAINTEXT_LEN {
+        return Err(SyncError::InvalidProfile);
+    }
+    validate(data)?;
+    Ok(encrypt(data, password)?)
+}
+
+/// A correctly authenticated vault may still contain a non-portable profile.
+pub fn decrypt_backup(vault: &[u8], password: &[u8]) -> Result<Zeroizing<Vec<u8>>, SyncError> {
+    let data = Zeroizing::new(decrypt(vault, password)?);
+    validate(&data)?;
+    Ok(data)
+}
+
 fn hash(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
@@ -239,11 +255,8 @@ pub fn sync(
     let remote_changed = current.as_ref().map(|(_, tag)| tag) != expected.as_ref();
     let plaintext = current
         .as_ref()
-        .map(|(bytes, _)| decrypt(bytes, password).map(Zeroizing::new))
+        .map(|(bytes, _)| decrypt_backup(bytes, password))
         .transpose()?;
-    if let Some(data) = &plaintext {
-        validate(data)?;
-    }
     let equal = local.is_some() && local.as_deref() == plaintext.as_ref().map(|p| p.as_slice());
     // A strong tag must not identify different authenticated contents. Do not let
     // even an explicit pull promote a reused tag to a trusted write condition.
@@ -319,8 +332,7 @@ pub fn sync(
                         return Ok(Status::Conflict);
                     };
                     if winner != bytes {
-                        let copy = Zeroizing::new(decrypt(&winner, password)?);
-                        validate(&copy)?;
+                        let copy = decrypt_backup(&winner, password)?;
                         return conflict(path, &copy, &tag);
                     }
                     // The first PUT committed but its response was lost before retry.

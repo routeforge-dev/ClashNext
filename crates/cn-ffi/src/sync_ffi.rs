@@ -113,10 +113,76 @@ pub unsafe extern "C" fn cn_profile_sync_json(
     })
 }
 
+/// # Safety
+/// Inputs must remain readable and `out` must be writable for their respective
+/// lengths. The output buffer must not overlap either input.
+#[no_mangle]
+pub unsafe extern "C" fn cn_profile_backup(
+    restore: bool, input: *const u8, input_len: usize, password: *const u8, password_len: usize,
+    out: *mut u8, capacity: usize,
+) -> usize {
+    use cn_sync::{profile::{decrypt_backup, encrypt_backup}, MAX_PASSWORD_LEN, MIN_VAULT_LEN};
+    if input.is_null() || password.is_null() || out.is_null() || !(1..=MAX_PASSWORD_LEN).contains(&password_len) {
+        return 0;
+    }
+    let size = if restore { input_len.saturating_sub(MIN_VAULT_LEN) } else { input_len };
+    if !(1..=crate::MAX_BYTES).contains(&size) { return 0; }
+    let needed = if restore { size } else { size + MIN_VAULT_LEN };
+    if capacity < needed { return 0; }
+    std::panic::catch_unwind(|| {
+        let bytes = unsafe { slice::from_raw_parts(input, input_len) };
+        let key = unsafe { slice::from_raw_parts(password, password_len) };
+        let publish = |result: &[u8]| {
+            if result.len() != needed { return None; }
+            unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), out, needed) };
+            Some(needed)
+        };
+        if restore {
+            publish(&decrypt_backup(bytes, key).ok()?)
+        } else {
+            publish(&encrypt_backup(bytes, key).ok()?)
+        }
+    }).ok().flatten().unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::CStr;
+
+    #[test]
+    fn native_backup_interoperates_and_never_publishes_unreviewable_bytes() {
+        let yaml = b"# keep this comment\nmode: rule\nrules: ['MATCH,REJECT']\n";
+        let key = b"test-only";
+        let call = |restore, input: &[u8], password: &[u8], output: &mut [u8]| unsafe {
+            cn_profile_backup(restore, input.as_ptr(), input.len(), password.as_ptr(), password.len(),
+                              output.as_mut_ptr(), output.len())
+        };
+        let mut saved = vec![0; yaml.len() + cn_sync::MIN_VAULT_LEN];
+        assert_eq!(call(false, yaml, key, &mut saved), saved.len());
+        assert_eq!(cn_sync::decrypt(&saved, key).unwrap().as_slice(), yaml);
+        let mut plain = [0; 256];
+        let other = cn_sync::encrypt(yaml, key).unwrap();
+        assert_eq!(call(true, &other, key, &mut plain), yaml.len());
+        assert_eq!(&plain[..yaml.len()], yaml);
+        let before = plain;
+        assert_eq!(call(true, &saved, b"wrong", &mut plain), 0);
+        assert_eq!(call(true, &saved, key, &mut plain[..yaml.len()-1]), 0);
+        assert_eq!(call(false, yaml, key, &mut plain[..saved.len()-1]), 0);
+        assert_eq!(call(false, yaml, b"", &mut plain), 0);
+        assert_eq!(call(false, yaml, &[1; 1025], &mut plain), 0);
+        *saved.last_mut().unwrap() ^= 1;
+        assert_eq!(call(true, &saved, key, &mut plain), 0);
+        for bad in [b"password: test-only\n".as_slice(),
+                    b"proxies: [{name: x, type: http, server: host.test, port: 80, routing-mark: 0}]\n",
+                    b"proxies: [{name: x, type: snell, server: host.test, port: 443, psk: test-only}]\n",
+                    b"rules: ["] {
+            assert_eq!(call(false, bad, key, &mut plain), 0);
+            let sealed = cn_sync::encrypt(bad, key).unwrap();
+            assert_eq!(call(true, &sealed, key, &mut plain), 0);
+        }
+        assert_eq!(plain, before);
+    }
 
     #[test]
     fn rejects_unsafe_target_without_leaking_credentials_or_writing() {

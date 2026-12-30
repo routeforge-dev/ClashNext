@@ -79,6 +79,16 @@ char *cn_script_cron_get_tick_json(const uint8_t *source, size_t source_len,
 char *cn_profile_sync_json(const uint8_t *directory, size_t directory_len,
                            const uint8_t *request, size_t request_len);
 
+/* Blocking, memory only. Encode one portable Clash YAML document as CNS1, or
+ * authenticate and validate it when restore is true. No settings or baseline.
+ * Input/output sizes differ by CN_PROFILE_BACKUP_OVERHEAD. YAML is 1 byte to
+ * CN_MAX_PROFILE_BYTES; password is 1..1024 bytes. Supply non-overlapping
+ * buffers. Returns bytes written, or 0 without touching output on failure. */
+#define CN_PROFILE_BACKUP_OVERHEAD 61u
+size_t cn_profile_backup(bool restore, const uint8_t *input, size_t input_len,
+                         const uint8_t *password, size_t password_len,
+                         uint8_t *out, size_t capacity);
+
 /* Returns the shared teaching sample profile (Clash YAML, fictional nodes, no secrets)
  * as static NUL-terminated UTF-8. Valid for the life of the process; do not free it.
  * Hosts load it as a separate profile named "示例配置 Sample" and never auto-connect. */
