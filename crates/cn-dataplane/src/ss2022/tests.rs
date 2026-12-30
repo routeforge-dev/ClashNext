@@ -201,26 +201,31 @@ async fn native_udp_drops_replayed_authenticated_packets() {
 }
 
 async fn bind_tcp_and_udp() -> io::Result<(SocketAddr, TcpListener, UdpSocket)> {
-    // Windows may allocate UDP ports from a whole range reserved for TCP.
-    // Start with the TCP allocator, keeping the listener bound during UDP bind.
-    let mut last_error = None;
-    for _ in 0..16 {
-        let tcp = TcpListener::bind("127.0.0.1:0").await?;
-        let local = tcp.local_addr()?;
-        match UdpSocket::bind(local).await {
-            Ok(udp) => return Ok((local, tcp, udp)),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                last_error = Some(error);
+    // Windows can exclude a contiguous range for just one transport. Alternate
+    // allocators without ever giving up the first socket before binding its peer.
+    const WSAEACCES: i32 = 10013;
+    let mut retries = 15;
+    loop {
+        let pair = async {
+            if cfg!(windows) && retries % 2 == 0 {
+                let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+                let local = udp.local_addr()?;
+                let tcp = TcpListener::bind(local).await?;
+                Ok((local, tcp, udp))
+            } else {
+                let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+                let local = tcp.local_addr()?;
+                let udp = UdpSocket::bind(local).await?;
+                Ok((local, tcp, udp))
             }
-            Err(error) => return Err(error),
+        };
+        let result: io::Result<_> = pair.await;
+        match result {
+            Err(e) if retries > 0 && (e.kind() == io::ErrorKind::AddrInUse
+                || (cfg!(windows) && e.raw_os_error() == Some(WSAEACCES))) => retries -= 1,
+            other => return other,
         }
     }
-    Err(last_error.expect("at least one bind attempt"))
 }
 
 #[tokio::test]
