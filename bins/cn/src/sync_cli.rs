@@ -12,6 +12,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+pub(crate) mod preferences;
+
 #[derive(Subcommand)]
 pub(crate) enum Document {
     /// Encrypt a portable Clash YAML profile to a new .cns file. No baseline is written.
