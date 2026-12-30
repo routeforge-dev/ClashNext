@@ -2821,8 +2821,10 @@ pub(crate) fn run_profile_diff(args: ProfileDiffArgs) -> Result<Option<Value>, S
     ));
 
     let rules = &doc["rules"];
+    let edited = ["added_lines", "removed_lines"].iter()
+        .any(|key| rules[*key].as_array().is_some_and(|lines| !lines.is_empty()));
     buf.push_str(&format!(
-        "  {:<16} {} -> {} (equal={}, order_changed={})\n",
+        "  {:<16} {} -> {} (equal={}, order_changed={}, content_changed={edited})\n",
         "Rules:",
         rules["old_count"].as_u64().unwrap_or(0),
         rules["new_count"].as_u64().unwrap_or(0),
