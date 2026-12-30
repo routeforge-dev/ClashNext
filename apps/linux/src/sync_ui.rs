@@ -120,7 +120,7 @@ impl Dashboard {
             }
             Event::Prepared(nonce, result) => {
                 if !self.sync.pending.as_ref().is_some_and(|(key, _)| Arc::ptr_eq(key, &nonce)) { return Task::none(); }
-                self.sync.pending = None;
+                let (_, op) = self.sync.pending.take().unwrap();
                 self.reading = false;
                 let Some(review) = self.preview.as_ref() else { return Task::none(); };
                 let committed = result.and_then(|prepared| {
@@ -133,10 +133,7 @@ impl Dashboard {
                 self.sync.review = None;
                 self.profile_report.clear();
                 match committed {
-                    Err(note) => {
-                        self.sync.note = note;
-                        self.sync.retry = (note == RECHECK_NETWORK).then_some(Operation::Pull);
-                    }
+                    Err(note) => self.sync.failed(note, op),
                     Ok((op, prepared)) => {
                         self.replace_runtime(prepared.replacement.runtime.clone());
                         let task = self.update(Message::Applied(Ok((review, prepared.replacement.config.clone(), None))));

@@ -99,6 +99,19 @@ mismatched sidecar stops sync. To switch destinations, archive it first.
   advance the baseline. Fix the server's revision handling or move to a
   conforming provider before continuing.
 
+## Recover access
+
+An HTTP 401 or 403 means the provider denied access. Check the account and its
+permissions for the object and, on WebDAV, the parent directory. Do not change
+the independent backup password to fix a storage permission error. The CLI
+reports `unauthorized sync request` without printing the server's reply. Linux
+clears the rejected credentials and does not offer a retry with them.
+
+A denial during the read after an upload does **not** mean the write failed.
+Restore access, run `status` first and compare the versions. If the contents
+already match, an explicit `push` confirms the latest strong revision without
+writing again. Resolve a conflict before sending further changes.
+
 ## Resolve a conflict
 
 If the local file changes during a successful upload, the remote already has
