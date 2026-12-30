@@ -16,6 +16,7 @@ namespace ClashNext.Instrument;
 public sealed partial class MainWindow
 {
     private sealed record SyncDestination(bool S3, string[] Options, string Id, string Label);
+    private sealed class StorageDenied : Exception { }
     private (string Operation, string Target, string? Profile, string? Hash, string? Account)? retrySync;
 
     private void BindSyncForm()
@@ -268,6 +269,12 @@ public sealed partial class MainWindow
             }
             finally { if (profilePath != review) ReleaseCache(review); }
         }
+        catch (StorageDenied)
+        {
+            // The one-shot credentials were already cleared on dispatch. Never
+            // offer the previous push or confirmation as a network retry.
+            SyncReport.Text = "存储服务拒绝访问。请核对账号和权限，重新填写凭据。若刚才推送，请先检查状态。";
+        }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException
             or ArgumentException or OperationCanceledException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
         {
@@ -288,6 +295,9 @@ public sealed partial class MainWindow
     {
         using var child = Process.Start(start) ?? throw new IOException();
         start.Environment.Remove("CN_SYNC_PASSWORD");
+        start.Environment.Remove("CN_WEBDAV_PASSWORD");
+        start.Environment.Remove("AWS_ACCESS_KEY_ID");
+        start.Environment.Remove("AWS_SECRET_ACCESS_KEY");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         try
         {
@@ -297,6 +307,7 @@ public sealed partial class MainWindow
             string output = await stdout, error = await stderr;
             if (child.ExitCode != 0)
             {
+                if (error.TrimEnd() == "cn: unauthorized sync request") throw new StorageDenied();
                 if (error.Contains("sync conflict:") || error.Contains("vault revision conflict"))
                     return new JsonObject { ["status"] = "conflict" };
                 throw new InvalidDataException();

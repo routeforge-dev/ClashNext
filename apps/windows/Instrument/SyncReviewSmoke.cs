@@ -94,7 +94,7 @@ public sealed partial class MainWindow
         listener.Start();
         var address = (IPEndPoint)listener.LocalEndpoint;
         using var stop = new CancellationTokenSource();
-        int failPut = 0, revision = 0, requests = 0;
+        int failPut = 0, denyGet = 0, revision = 0, requests = 0;
         var server = Task.Run(async () =>
         {
             byte[] body = [];
@@ -128,14 +128,15 @@ public sealed partial class MainWindow
                         Check(Encoding.ASCII.GetString(incoming, 0, 4) == "CNS1" && !Encoding.ASCII.GetString(incoming).Contains("MATCH,Local"),
                             "plaintext upload");
                         string condition = revision == 0 ? "If-None-Match: *" : $"If-Match: \"v{revision}\"";
+                        int refusal = Interlocked.Exchange(ref failPut, 0);
                         if (!lines.Contains(condition, StringComparer.OrdinalIgnoreCase)) status = 412;
-                        else if (Interlocked.Exchange(ref failPut, 0) == 1) status = 503;
+                        else if (refusal != 0) status = refusal;
                         else { body = incoming; Interlocked.Increment(ref revision); status = 200; }
                     }
                     else
                     {
                         Check(lines[0].StartsWith("GET "), "unexpected method");
-                        status = revision == 0 ? 404 : 200;
+                        status = Interlocked.Exchange(ref denyGet, 0) != 0 ? 401 : revision == 0 ? 404 : 200;
                     }
                     string tag = status == 200 ? $"ETag: \"v{revision}\"\r\n" : "";
                     stream.Write(Encoding.ASCII.GetBytes($"HTTP/1.1 {status} Storage\r\n{tag}Content-Length: {(put ? 0 : body.Length)}\r\nConnection: close\r\n\r\n"));
@@ -233,7 +234,13 @@ public sealed partial class MainWindow
                 await File.ReadAllTextAsync(peer) == original, "independent client did not receive selected source");
             var local = original + "\n# private-note\n";
             Check(await PreviewEdit(original, local, Accept), "local edit not selected");
-            Interlocked.Exchange(ref failPut, 1);
+            Interlocked.Exchange(ref failPut, 403);
+            int beforeDenial = requests;
+            await Run("push");
+            Check(SyncReport.Text.Contains("拒绝访问") && SyncRetry.Visibility == Visibility.Collapsed && retrySync == null &&
+                requests == beforeDenial + 2 && Current() == first && revision == 1 && await ReadSource() == local,
+                "denied write retried, changed the profile or advanced the checkpoint");
+            Interlocked.Exchange(ref failPut, 503);
             await Run("push");
             Check(SyncRetry.Visibility == Visibility.Visible, "missing failure recovery");
             int requestsBeforeRetry = requests;
@@ -244,13 +251,13 @@ public sealed partial class MainWindow
             CheckCleared("rejected retry retained credentials");
             Check(SyncReport.Text.Contains("账号") && requests == requestsBeforeRetry && Current() == first,
                 "S3 retry changed account or advanced baseline");
-            Interlocked.Exchange(ref failPut, 1);
+            Interlocked.Exchange(ref failPut, 503);
             await Run("push");
             Check(SyncRetry.Visibility == Visibility.Visible, "missing retry before target edit");
             SyncKey.Text = "different";
             Check(SyncRetry.Visibility == Visibility.Collapsed && retrySync == null, "old retry survived a target change");
             SyncKey.Text = "private-object";
-            Interlocked.Exchange(ref failPut, 1);
+            Interlocked.Exchange(ref failPut, 503);
             await Run("push");
             Check(SyncRetry.Visibility == Visibility.Visible && Current() == first && revision == 1 && await ReadSource() == local,
                 "failed push replaced local mirror");
@@ -271,6 +278,12 @@ public sealed partial class MainWindow
             }
             await Run("pull", Cancel);
             Check(reviews == 1 && Current() == saved && await ReadSource() == local, "cancelled review advanced baseline");
+            beforeDenial = requests;
+            await Run("pull", _ => { Interlocked.Exchange(ref denyGet, 1); return Task.FromResult(true); });
+            Check(SyncReport.Text.Contains("拒绝访问") && SyncRetry.Visibility == Visibility.Collapsed && retrySync == null &&
+                requests == beforeDenial + 2 && Current() == saved && await ReadSource() == local,
+                "expired review credentials were retried or adopted");
+            Console.WriteLine($"sync-denied/{theme}: 403 write and 401 recheck preserved edits and baseline without retry");
             await Run("pull", async _ => { reviews++; await PickProfile(profilePath!); return true; });
             Check(reviews == 2 && Current() == saved && await ReadSource() == local, "replaced session accepted stale review");
             string selected = profilePath!;
