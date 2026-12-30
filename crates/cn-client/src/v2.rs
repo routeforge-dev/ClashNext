@@ -5,7 +5,8 @@ use crate::MAX_PROFILE_BYTES;
 use cn_ir::{
     clash::import_clash_yaml,
     model::{
-        GroupKind, IrProfile, OutboundGroup, OutboundSettings, ProtocolKind, RoutingMode, RuleType,
+        GroupKind, IrProfile, OutboundGroup, OutboundSettings, ProtocolKind, RoutingMode, RuleSpec,
+        RuleType,
     },
     singbox::import_singbox_json,
     surge::import_surge_conf,
@@ -15,7 +16,7 @@ use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     net::IpAddr,
     path::Path,
 };
@@ -1100,6 +1101,46 @@ fn setting_changes(old: &IrProfile, new: &IrProfile) -> BTreeMap<String, [String
     changes
 }
 
+fn rule_changes(old: &[RuleSpec], new: &[RuleSpec]) -> RulesDiffSummaryV2 {
+    let mut diff = RulesDiffSummaryV2 {
+        old_count: old.len(),
+        new_count: new.len(),
+        equal: old == new,
+        order_changed: false,
+        added_lines: Vec::new(),
+        removed_lines: Vec::new(),
+    };
+    if diff.equal {
+        return diff;
+    }
+
+    // Match the nth occurrence of a line to the nth occurrence on the other
+    // side. Keep the queues in a single array, not a heap allocation per rule.
+    // old.len() ends a queue; taking its link marks an occurrence as matched.
+    let mut first = HashMap::new();
+    let mut next = vec![None; old.len()];
+    for (i, rule) in old.iter().enumerate().rev() {
+        next[i] = Some(first.insert(rule.to_clash_line(), i).unwrap_or(old.len()));
+    }
+    let mut previous = 0;
+    for rule in new {
+        let line = rule.to_clash_line();
+        if let Some(i) = first.get_mut(&line).filter(|i| **i < old.len()) {
+            diff.order_changed |= *i < previous;
+            previous = *i;
+            *i = next[*i].take().expect("unmatched occurrence");
+        } else if diff.added_lines.len() < MAX_DIFF_RULE_LINES {
+            diff.added_lines.push(line);
+        }
+    }
+    diff.removed_lines = old.iter().zip(next)
+        .filter(|(_, link)| link.is_some())
+        .take(MAX_DIFF_RULE_LINES)
+        .map(|(rule, _)| rule.to_clash_line())
+        .collect();
+    diff
+}
+
 fn diff_profiles_typed(
     old_format: &str,
     old_bytes: &[u8],
@@ -1246,35 +1287,8 @@ fn diff_profiles_typed(
         }
     }
 
-    // 3. Compare rules.
-    let old_rule_lines: Vec<String> = old_ir.rules.iter().map(|r| r.to_clash_line()).collect();
-    let new_rule_lines: Vec<String> = new_ir.rules.iter().map(|r| r.to_clash_line()).collect();
-    let rules_equal = old_rule_lines == new_rule_lines;
-    let old_rule_set: HashSet<&str> = old_rule_lines.iter().map(String::as_str).collect();
-    let new_rule_set: HashSet<&str> = new_rule_lines.iter().map(String::as_str).collect();
-    let added_lines: Vec<String> = new_rule_lines
-        .iter()
-        .filter(|l| !old_rule_set.contains(l.as_str()))
-        .take(MAX_DIFF_RULE_LINES)
-        .cloned()
-        .collect();
-    let removed_lines: Vec<String> = old_rule_lines
-        .iter()
-        .filter(|l| !new_rule_set.contains(l.as_str()))
-        .take(MAX_DIFF_RULE_LINES)
-        .cloned()
-        .collect();
-    let common_old: Vec<&str> = old_rule_lines
-        .iter()
-        .map(String::as_str)
-        .filter(|l| new_rule_set.contains(l))
-        .collect();
-    let common_new: Vec<&str> = new_rule_lines
-        .iter()
-        .map(String::as_str)
-        .filter(|l| old_rule_set.contains(l))
-        .collect();
-    let rules_order_changed = !rules_equal && common_old != common_new;
+    // 3. Compare rules before sampling routes, releasing the index first.
+    let rules = rule_changes(&old_ir.rules, &new_ir.rules);
 
     // 4. Evaluate sample_targets against both profiles and surface any decision/chain change.
     let mut evaluated_targets = 0usize;
@@ -1368,14 +1382,7 @@ fn diff_profiles_typed(
             changed: groups_changed,
             unchanged_count: groups_unchanged,
         }),
-        rules: Some(RulesDiffSummaryV2 {
-            old_count: old_rule_lines.len(),
-            new_count: new_rule_lines.len(),
-            equal: rules_equal,
-            order_changed: rules_order_changed,
-            added_lines,
-            removed_lines,
-        }),
+        rules: Some(rules),
         evaluated_targets,
         target_changes,
         error: None,
@@ -1699,6 +1706,41 @@ rules: ['MATCH,REJECT']
         report.as_object_mut().unwrap().remove("setting_changes");
         let legacy: ProfileDiffV2 = serde_json::from_value(report).unwrap();
         assert!(legacy.setting_changes.is_empty());
+    }
+
+    #[test]
+    fn rule_diff_pairs_repetitions_before_comparing_order() {
+        let compare = |old: &str, new: &str| {
+            let yaml = |letters: &str| {
+                let mut text = String::from("rules:\n");
+                for ch in letters.chars() {
+                    text.push_str(&format!("  - DOMAIN,{ch}.test,DIRECT\n"));
+                }
+                text.push_str("  - MATCH,REJECT\n");
+                text
+            };
+            diff_profiles_typed("clash", yaml(old).as_bytes(), "clash", yaml(new).as_bytes(), &[])
+                .rules.unwrap()
+        };
+        let a = "DOMAIN,a.test,DIRECT";
+        let b = "DOMAIN,b.test,DIRECT";
+        let inserted = compare("ab", "aab");
+        assert!(!inserted.equal && !inserted.order_changed && inserted.removed_lines.is_empty());
+        assert_eq!(inserted.added_lines, [a]);
+        let replaced = compare("aab", "abb");
+        assert!(!replaced.equal && !replaced.order_changed);
+        assert_eq!(replaced.added_lines, [b]);
+        assert_eq!(replaced.removed_lines, [a]);
+        let moved = compare("aab", "aba");
+        assert!(moved.order_changed && moved.added_lines.is_empty() && moved.removed_lines.is_empty());
+        let combined = compare("aab", "bab");
+        assert!(combined.order_changed);
+        assert_eq!(combined.added_lines, [b]);
+        assert_eq!(combined.removed_lines, [a]);
+        let long = compare(&format!("{}ab", "c".repeat(70)), &format!("{}ba", "d".repeat(70)));
+        assert!(long.order_changed);
+        assert_eq!(long.added_lines, vec!["DOMAIN,d.test,DIRECT"; 64]);
+        assert_eq!(long.removed_lines, vec!["DOMAIN,c.test,DIRECT"; 64]);
     }
 
     #[test]
