@@ -252,7 +252,8 @@ public sealed partial class MainWindow
         NodePrev.Visibility = NodeNext.Visibility = Show(visible.Length > NodePageSize);
         NodePrev.IsEnabled = offset > 0; NodeNext.IsEnabled = offset + count < visible.Length;
         bool inspect = grid && count > 0;
-        bool narrow = Scroller.ActualWidth <= 1000;
+        // ResizeSurface has already set the rail track; the scroller may still have its old width.
+        bool narrow = Surface.ActualWidth - RailTrack.Width.Value <= 1000;
         InspectorViewport.Visibility = Show(inspect);
         if (inspect && !visible.Skip(offset).Take(count).Any(n => n.Key == inventoryKey)) inventoryKey = visible[offset].Key;
         while (NodeCards.Children.Count > count) NodeCards.Children.RemoveAt(count);
@@ -268,7 +269,7 @@ public sealed partial class MainWindow
                 var body = new StackPanel { Spacing = 4, Margin = new Thickness(8), VerticalAlignment = VerticalAlignment.Center };
                 body.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap });
                 body.Children.Add(new Border { Padding = new Thickness(7, 0, 0, 0), BorderThickness = new Thickness(5, 0, 0, 0),
-                    Child = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap } });
+                    Child = new TextBlock { FontSize = 12, LineHeight = 18, TextWrapping = TextWrapping.Wrap } });
                 body.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 22,
                     FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["HubFont"] });
                 body.Children.Add(new Border { HorizontalAlignment = HorizontalAlignment.Left, BorderThickness = new Thickness(6, 0, 0, 0),
@@ -307,8 +308,9 @@ public sealed partial class MainWindow
             title.FontSize = !grid ? 14 : narrow ? 12 : 13;
             var protocol = (Border)content.Children[1];
             protocol.BorderBrush = SeriesBrush(ProtocolColor((string?)data["protocol"]));
-            string metadata = ProtocolLabel(data["protocol"]) + (grid ? $" │ {exit.ClaimLabel}" : "");
-            ((TextBlock)protocol.Child).Text = metadata;
+            string kind = ProtocolLabel(data["protocol"]);
+            string metadata = grid ? $"{kind} │ {exit.ClaimLabel}" : kind;
+            ((TextBlock)protocol.Child).Text = grid ? $"{kind}\n{exit.ClaimLabel}" : kind;
             string reading = !grid ? $"{ExitDetail(exit, data)}\n{NodeMetrics(data)}" : map ? $"{exit.Label}\n状态 {HealthLabel(data)}" :
                 $"状态 {HealthLabel(data)}\n测速 {EndToEnd(data)}\n{exit.Label}";
             var metrics = (TextBlock)content.Children[2];
