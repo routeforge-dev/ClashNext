@@ -378,8 +378,11 @@ impl Candidate {
         let (config, ir) = session.settings.compose("clash", &bytes)?;
         let pins = Pins::review(self.tx.store.scope.clone(), &ir)?;
         let (source, current) = compare_source(&session.source, "clash", bytes, String::new()).map_err(|_| INVALID)?;
-        let effective = format!("本机预览：{} / 端口 {} / {}\n{}",
-            super::mode_label(cn_client::routing_mode_slug(ir.mode)), config.port, config.readback["allow-lan"], config.summary);
+        let flag = |on| if on { "开启" } else { "关闭" };
+        let effective = format!("本机预览：{} / 端口 {} / {}\nDNS {} / AAAA {} / {}\n节点 IPv6 {} / 单标签排除 {}",
+            super::mode_label(cn_client::routing_mode_slug(ir.mode)), config.port, config.readback["allow-lan"],
+            flag(ir.dns.enable), flag(ir.dns.ipv6), if ir.dns.fake_ip_enabled { "Fake-IP" } else { "Redir-Host" },
+            flag(ir.ipv6), flag(ir.dns.exclude_simple_hostnames));
         // Format once on the worker. Expanding a large diff never serializes
         // JSON on the window thread or duplicates it for the next frame.
         use std::fmt::Write;
