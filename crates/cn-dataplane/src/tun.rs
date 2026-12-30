@@ -26,7 +26,7 @@ use tokio::{
         self as async_io, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf,
     },
     runtime::Handle,
-    sync::{mpsc, oneshot, Notify},
+    sync::{mpsc, oneshot, watch, Notify},
     task::JoinHandle,
     time::{interval, timeout, MissedTickBehavior},
 };
@@ -47,10 +47,20 @@ pub enum QueueError {
     Closed,
 }
 
+// One egress channel per traffic lifetime. Replacing it discards unread
+// replies and prevents an old worker from writing to a recovered interface.
+struct OutputQueue {
+    stop: watch::Receiver<()>,
+    packets: mpsc::Receiver<Vec<u8>>,
+}
+
+type QueuedPacket = (watch::Receiver<()>, Vec<u8>);
+
 pub struct UserspaceTunEngine {
     mtu: usize,
-    input: mpsc::Sender<Vec<u8>>,
-    output: Mutex<mpsc::Receiver<Vec<u8>>>,
+    runtime: Arc<ProxyRuntime>,
+    input: mpsc::Sender<QueuedPacket>,
+    output: Arc<Mutex<OutputQueue>>,
     memory_pressure: Arc<Notify>,
     task: JoinHandle<()>,
 }
@@ -65,14 +75,16 @@ impl UserspaceTunEngine {
             ));
         }
         let (input, incoming) = mpsc::channel(PACKET_QUEUE);
-        let (outgoing, output) = mpsc::channel(PACKET_QUEUE);
+        let (outgoing, packets) = mpsc::channel(PACKET_QUEUE);
         let memory_pressure = Arc::new(Notify::new());
-        let stack = Stack::new(runtime, mtu, outgoing)?;
-        let task = executor.spawn(stack.run(incoming, Arc::clone(&memory_pressure)));
+        let stack = Stack::new(runtime.clone(), mtu, outgoing)?;
+        let output = Arc::new(Mutex::new(OutputQueue { stop: stack.stop.clone(), packets }));
+        let task = executor.spawn(stack.run(incoming, output.clone(), Arc::clone(&memory_pressure)));
         Ok(Self {
             mtu,
+            runtime,
             input,
-            output: Mutex::new(output),
+            output,
             memory_pressure,
             task,
         })
@@ -82,11 +94,17 @@ impl UserspaceTunEngine {
         if packet.len() < 20 || packet.len() > self.mtu {
             return Err(QueueError::Invalid);
         }
+        let stop = self.runtime.traffic_guard();
+        // Consume rejected packets. Again would make the host retry them on reset.
+        if self.runtime.kill_switch_tripped() {
+            self.runtime.telemetry().record_rejected();
+            return Ok(());
+        }
         let permit = self.input.try_reserve().map_err(|err| match err {
             mpsc::error::TrySendError::Full(_) => QueueError::Again,
             mpsc::error::TrySendError::Closed(_) => QueueError::Closed,
         })?;
-        permit.send(packet.to_vec());
+        permit.send((stop, packet.to_vec()));
         Ok(())
     }
 
@@ -96,7 +114,10 @@ impl UserspaceTunEngine {
             return Err(QueueError::Invalid);
         }
         let mut rx = self.output.try_lock().ok_or(QueueError::Again)?;
-        let packet = rx.try_recv().map_err(|err| match err {
+        if rx.stop.has_changed().unwrap_or(true) || self.runtime.kill_switch_tripped() {
+            return Err(QueueError::Again);
+        }
+        let packet = rx.packets.try_recv().map_err(|err| match err {
             mpsc::error::TryRecvError::Empty => QueueError::Again,
             mpsc::error::TryRecvError::Disconnected => QueueError::Closed,
         })?;
@@ -159,6 +180,7 @@ impl Drop for UdpFlow {
 }
 
 struct Stack {
+    stop: watch::Receiver<()>,
     runtime: Arc<ProxyRuntime>,
     device: QueueDevice,
     iface: Interface,
@@ -199,6 +221,7 @@ impl Stack {
             .expect("one interface route");
         iface.set_any_ip(true);
         Ok(Self {
+            stop: runtime.traffic_guard(),
             runtime,
             device,
             iface,
@@ -209,17 +232,21 @@ impl Stack {
         })
     }
 
-    async fn run(mut self, mut input: mpsc::Receiver<Vec<u8>>, memory_pressure: Arc<Notify>) {
+    async fn run(mut self, mut input: mpsc::Receiver<QueuedPacket>, output: Arc<Mutex<OutputQueue>>,
+                 memory_pressure: Arc<Notify>) {
+        let mut wake = self.stop.clone();
         let mut ticks = interval(Duration::from_millis(10));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut reap = interval(Duration::from_secs(1));
         reap.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let waker = Waker::from(Arc::new(TickWake));
         loop {
+            let mut incoming = None;
             tokio::select! {
+                _ = wake.changed() => {}
                 packet = input.recv() => {
                     let Some(packet) = packet else { break; };
-                    self.ingress(packet);
+                    incoming = Some(packet);
                 }
                 _ = ticks.tick(), if !self.tcp.is_empty() => {}
                 _ = reap.tick(), if !self.udp.is_empty() => {
@@ -231,6 +258,22 @@ impl Stack {
                     self.udp.clear();
                     self.runtime.on_memory_warning();
                 }
+            }
+            // Check on every path: an input and a disconnect may become ready
+            // in the same poll, including immediately after a reset.
+            if self.stop.has_changed().unwrap_or(true) {
+                self.stop.borrow_and_update();
+                self.udp.clear();
+                self.tcp.clear();
+                self.sockets = SocketSet::new(Vec::new());
+                self.device.frame = None;
+                let (outgoing, packets) = mpsc::channel(PACKET_QUEUE);
+                self.device.output = outgoing;
+                *output.lock() = OutputQueue { stop: self.stop.clone(), packets };
+            }
+            if let Some((stop, packet)) = incoming {
+                if stop.has_changed().unwrap_or(true) { continue; }
+                self.ingress(packet);
             }
             self.drive_tcp(&waker);
         }
@@ -244,6 +287,10 @@ impl Stack {
     }
 
     fn ingress(&mut self, packet: Vec<u8>) {
+        if self.runtime.kill_switch_tripped() || self.stop.has_changed().unwrap_or(true) {
+            self.runtime.telemetry().record_rejected();
+            return;
+        }
         let Some(ip) = IpPacket::parse(&packet) else {
             return;
         };
@@ -357,9 +404,14 @@ impl Stack {
             self.device.output.clone(),
             self.device.mtu,
         );
-        let task = tokio::spawn(
-            cn_dns::resolver::TUN_PROTECTOR.scope(self.runtime.socket_protector(), flow),
-        );
+        let mut stop = self.stop.clone();
+        let task = tokio::spawn(cn_dns::resolver::TUN_PROTECTOR.scope(self.runtime.socket_protector(), async move {
+            tokio::select! {
+                biased;
+                _ = stop.changed() => (),
+                _ = flow => (),
+            }
+        }));
         self.udp.insert(
             key,
             UdpFlow {
@@ -387,7 +439,7 @@ impl Stack {
                     continue;
                 }
                 State::Established | State::CloseWait if flow.bridge.is_none() => {
-                    flow.bridge = Some(Bridge::start(Arc::clone(&self.runtime), *key));
+                    flow.bridge = Some(Bridge::start(Arc::clone(&self.runtime), *key, self.stop.clone()));
                 }
                 _ => {}
             }
@@ -416,12 +468,16 @@ impl Wake for TickWake {
 }
 
 impl Bridge {
-    fn start(runtime: Arc<ProxyRuntime>, key: FlowKey) -> Self {
+    fn start(runtime: Arc<ProxyRuntime>, key: FlowKey, mut stop: watch::Receiver<()>) -> Self {
         let (stream, client) = async_io::duplex(TCP_BUFFER);
         let (result_tx, result) = oneshot::channel();
         let protector = runtime.socket_protector();
         let task = tokio::spawn(cn_dns::resolver::TUN_PROTECTOR.scope(protector, async move {
-            let result = forward_tcp(client, runtime, key).await;
+            let result = tokio::select! {
+                biased;
+                _ = stop.changed() => Err(io::ErrorKind::Interrupted.into()),
+                result = forward_tcp(client, runtime, key) => result,
+            };
             let _ = result_tx.send(result);
         }));
         Self {

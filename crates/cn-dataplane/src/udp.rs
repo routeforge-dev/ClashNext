@@ -168,6 +168,36 @@ mod tests {
         response.await.unwrap();
     }
     #[tokio::test]
+    async fn kill_switch_cancels_pending_l3_and_rejects_udp_before_dispatch() {
+        let (socket, service) = listener().await;
+        let profile = import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
+        let rt = ProxyRuntime::from_profile(&profile).unwrap();
+        rt.set_kill_switch(true);
+        let frame = request(service);
+        let mut buf = [0; 32];
+        let pending = exchange_runtime(&frame, &rt, 1500, WAIT);
+        tokio::pin!(pending);
+        tokio::select! {
+            result = &mut pending => panic!("unexpected early reply: {result:?}"),
+            incoming = socket.recv_from(&mut buf) => assert_eq!(incoming.unwrap().0, 4),
+        }
+        rt.trip_kill_switch("offline");
+        assert!(matches!(exchange_runtime(&frame, &rt, 1500, WAIT).await, Err(ExchangeError::Denied)));
+        let direct = Request { host: Host::Ip((*service.ip()).into()), port: service.port() };
+        assert!(matches!(rt.dispatch_udp_datagram(direct, 53000, b"blocked", WAIT).await, Err(Reply::NotAllowed)));
+        rt.reset_kill_switch();
+        assert!(matches!(pending.await, Err(ExchangeError::Denied)));
+        assert_eq!(socket.try_recv(&mut buf).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let echo = async {
+            let (n, peer) = socket.recv_from(&mut buf).await.unwrap();
+            assert_eq!(&buf[..n], b"ping");
+            socket.send_to(b"new", peer).await.unwrap();
+        };
+        let (reply, ()) = timeout(WAIT, async { tokio::join!(exchange_runtime(&frame, &rt, 1500, WAIT), echo) }).await.unwrap();
+        assert_eq!(Datagram::parse(&reply.unwrap()).unwrap().payload, b"new");
+    }
+
+    #[tokio::test]
     async fn cancelled_reply_wait_still_charges_direct_upload_to_selected_group() {
         let (socket, service) = listener().await;
         let profile = import_clash_yaml(

@@ -237,7 +237,8 @@ impl MixedServer {
                 accepted = listener.accept(), if sessions.len() < limits.max_connections.get() => {
                     match accepted {
                         Ok((client, peer)) if peer.ip().is_loopback() => {
-                            sessions.spawn(serve_client(
+                            let mut stop = runtime.traffic_guard();
+                            let session = serve_client(
                                 client,
                                 peer,
                                 Arc::clone(&runtime),
@@ -245,7 +246,16 @@ impl MixedServer {
                                 request_hook.clone(),
                                 response_hook.clone(),
                                 rule_hook.clone(),
-                            ));
+                            );
+                            // Also covers handshakes and UDP, including upstream
+                            // waits that never enter a stream-copy loop.
+                            sessions.spawn(async move {
+                                tokio::select! {
+                                    biased;
+                                    _ = stop.changed() => (),
+                                    _ = session => (),
+                                }
+                            });
                         }
                         Ok(_) => {},
                         Err(error) => break Err(error),
@@ -325,12 +335,18 @@ async fn serve_client(
     let mut guard = runtime.telemetry().enter_session();
     guard.src_ip = Some(peer.ip());
     guard.in_port = client.local_addr().ok().map(|a| a.port());
+    let mut cancel_rx = guard.cancel_receiver();
     let opening = handshake_mixed(
         &mut client, peer.port(), &runtime, &mut guard,
         request_hook.as_ref(), response_hook.as_ref(),
         rule_hook.as_ref(),
     );
-    match timeout(limits.handshake_timeout, opening).await {
+    let opened = tokio::select! {
+        biased;
+        _ = cancel_rx.changed() => return,
+        result = timeout(limits.handshake_timeout, opening) => result,
+    };
+    match opened {
         Ok(Ok(Some(SessionMode::Stream {
             initial_client_bytes,
             mut upstream,
@@ -344,7 +360,6 @@ async fn serve_client(
                     let roots = runtime.tls_roots_clone();
                     let upstream = guard.observe_upstream(upstream);
                     let rewrite_plan = runtime.active_rewrite_plan().map(|s| Arc::clone(&s.plan));
-                    let mut cancel_rx = guard.cancel_receiver();
                     tokio::select! {
                         _ = mitm::relay_mitm_tunnel(guard.wrap_session_stream(prefixed), upstream, &host, port, &authority, roots, rewrite_plan) => {}
                         _ = cancel_rx.changed() => {}
@@ -361,7 +376,6 @@ async fn serve_client(
             let tapped = guard.request_tap(prefixed, status);
             let mut counted_client = guard.wrap_session_stream(tapped);
             let mut upstream = guard.observe_upstream(upstream);
-            let mut cancel_rx = guard.cancel_receiver();
             // EOF shuts down the opposite write half while the reverse copy continues;
             // controller `DELETE /connections` cancels the relay immediately.
             tokio::select! {
@@ -382,7 +396,11 @@ async fn serve_client(
             let _ = upstream.shutdown().await;
         }
         Ok(Ok(Some(SessionMode::UdpAssociate { udp_relay }))) => {
-            serve_udp_association(&mut client, udp_relay, &runtime, limits.handshake_timeout).await;
+            tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => (),
+                _ = serve_udp_association(&mut client, udp_relay, &runtime, limits.handshake_timeout) => (),
+            }
         }
         _ => {}
     }
@@ -545,6 +563,11 @@ async fn handshake_socks5(
     client.write_all(&[VERSION, NO_AUTH]).await?;
 
     match read_request(client).await? {
+        Ok(_) if runtime.kill_switch_tripped() => {
+            runtime.telemetry().record_rejected();
+            send_reply(client, Reply::NotAllowed, None).await?;
+            Ok(None)
+        }
         Ok(Socks5Command::Connect(request)) => {
             let should_sniff = runtime.sniff_enabled()
                 && matches!(&request.host, Host::Ip(ip) if !runtime.is_fake_ip(*ip));
@@ -673,6 +696,12 @@ async fn handshake_http(
         let _ = send_http_error(client, "400 Bad Request").await;
         return Ok(None);
     };
+
+    if runtime.kill_switch_tripped() {
+        runtime.telemetry().record_rejected();
+        send_http_error(client, "403 Forbidden").await?;
+        return Ok(None);
+    }
 
     // Absolute-form proxy requests (`GET http://…`) already carry the full request head.
     let forward_ctx = match http_head::parse_request_head(&buf[..header_end]) {

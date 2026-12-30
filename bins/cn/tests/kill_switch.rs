@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
-    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
@@ -64,6 +64,33 @@ fn proxy_get(proxy: SocketAddr, origin: SocketAddr) -> String {
     let mut out = Vec::new();
     let _ = s.read_to_end(&mut out);
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn negotiate(proxy: SocketAddr) -> TcpStream {
+    let mut control = TcpStream::connect_timeout(&proxy, WAIT).unwrap();
+    control.set_read_timeout(Some(WAIT)).unwrap();
+    control.write_all(&[5, 1, 0]).unwrap();
+    let mut auth = [0; 2];
+    control.read_exact(&mut auth).unwrap();
+    assert_eq!(auth, [5, 0]);
+    control
+}
+
+fn associate(proxy: SocketAddr, expected: u8) -> (TcpStream, u16) {
+    let mut control = negotiate(proxy);
+    control.write_all(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+    let mut reply = [0; 10];
+    control.read_exact(&mut reply).unwrap();
+    assert_eq!(&reply[..4], &[5, expected, 0, 1]);
+    (control, u16::from_be_bytes([reply[8], reply[9]]))
+}
+
+fn closed(mut control: TcpStream) {
+    match control.read(&mut [0]) {
+        Ok(0) => (),
+        Err(err) if matches!(err.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted) => (),
+        result => panic!("old client is still active: {result:?}"),
+    }
 }
 
 fn ctrl_req(ctrl: SocketAddr, method: &str, path: &str, secret: &str, body: Option<&str>) -> (u16, Value) {
@@ -137,13 +164,28 @@ fn kill_switch_distinguishes_voluntary_disconnect_fault_trip_and_recovery() {
     assert!(proxy_get(proxy, origin).starts_with("HTTP/1.1 200 OK"));
 
     // 2. Voluntary disconnect does NOT trip the Kill Switch.
+    let (old, port) = associate(proxy, 0);
+    assert_ne!(port, 0);
     let (code, disc) = ctrl_req(ctrl, "PUT", "/v2/kill-switch", secret, Some(r#"{"action":"disconnect"}"#));
     assert_eq!(code, 200);
     assert_eq!(disc["enabled"], true);
     assert_eq!(disc["tripped"], false);
+    closed(old);
     assert!(proxy_get(proxy, origin).starts_with("HTTP/1.1 200 OK"));
 
     // 3. Abnormal fault trips the Kill Switch: even DIRECT is rejected with 403 Forbidden.
+    let (relay, port) = associate(proxy, 0);
+    let stalled = negotiate(proxy);
+    let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    peer.set_read_timeout(Some(WAIT)).unwrap();
+    let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut datagram = vec![0, 0, 0, 1, 127, 0, 0, 1];
+    datagram.extend_from_slice(&peer.local_addr().unwrap().port().to_be_bytes());
+    datagram.extend_from_slice(b"ping");
+    client.send_to(&datagram, (Ipv4Addr::LOCALHOST, port)).unwrap();
+    let mut data = [0; 32];
+    let (n, _) = peer.recv_from(&mut data).unwrap();
+    assert_eq!(&data[..n], b"ping");
     let (code, tripped) = ctrl_req(
         ctrl,
         "PUT",
@@ -153,6 +195,10 @@ fn kill_switch_distinguishes_voluntary_disconnect_fault_trip_and_recovery() {
     );
     assert_eq!(code, 200);
     assert_eq!(tripped["tripped"], true);
+    closed(relay);
+    closed(stalled);
+    assert_eq!(associate(proxy, 2).1, 0);
+    let blocked_handshake = negotiate(proxy);
     let blocked = proxy_get(proxy, origin);
     assert!(blocked.starts_with("HTTP/1.1 403 Forbidden"), "{blocked}");
     let (_, snap) = ctrl_req(ctrl, "GET", "/v2/snapshot", secret, None);
@@ -175,6 +221,15 @@ fn kill_switch_distinguishes_voluntary_disconnect_fault_trip_and_recovery() {
     assert_eq!(code, 200);
     assert_eq!(reset["enabled"], true);
     assert_eq!(reset["tripped"], false);
+    closed(blocked_handshake);
+    let (_fresh, port) = associate(proxy, 0);
+    client.set_read_timeout(Some(WAIT)).unwrap();
+    client.send_to(&datagram, (Ipv4Addr::LOCALHOST, port)).unwrap();
+    let (n, source) = peer.recv_from(&mut data).unwrap();
+    assert_eq!(&data[..n], b"ping");
+    peer.send_to(b"pong", source).unwrap();
+    let (n, _) = client.recv_from(&mut data).unwrap();
+    assert_eq!(&data[10..n], b"pong");
     assert_eq!(delay(origin.port()).0, 200);
     assert!(proxy_get(proxy, origin).starts_with("HTTP/1.1 200 OK"));
 
