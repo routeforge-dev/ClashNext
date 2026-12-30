@@ -54,7 +54,7 @@ public sealed partial class MainWindow
         await Toggle(v6);
         Check(PreferenceExport.IsEnabled && PreferenceImport.IsEnabled && SelectedPreferences().Length == 2, "explicit selection");
         var selected = SelectedPreferences();
-        var process = PreferenceCommand(fixture, true, file, key, selected, null);
+        var process = PreferenceCommand(fixture, true, key, selected, null);
         Check(!process.ArgumentList.Contains(key) && process.Environment["CN_SYNC_PASSWORD"] == key &&
             !process.Environment.ContainsKey("AWS_SECRET_ACCESS_KEY") && !process.Environment.ContainsKey("CN_WEBDAV_PASSWORD"), "credentials");
         await TransferPreferences(true, file, key, selected, () => Task.FromResult(false));
@@ -125,6 +125,9 @@ public sealed partial class MainWindow
         Check(local.Matches(DnsFile) && dns.HasSameValues(local) && SelectedMode == "rule" && previousPreferences == null &&
             !runtime.Running && SyncSlot.Hash(fixture) == source && records.Count == Directory.GetFiles(slot, "*", SearchOption.AllDirectories).Length &&
             records.All(pair => SyncSlot.Hash(pair.Key) == pair.Value), "offline undo or baseline");
+        await ExerciseRemotePreferences(theme, commit, output, sender, local, mode, v6);
+        Check(SyncSlot.Hash(fixture) == source && records.Count == Directory.GetFiles(slot, "*", SearchOption.AllDirectories).Length &&
+            records.All(pair => SyncSlot.Hash(pair.Key) == pair.Value), "preference sync changed profile or checkpoint");
         if (prior == null) File.Delete(DnsFile); else await File.WriteAllBytesAsync(DnsFile, prior);
         LoadDns();
         await PickProfile(fixture);
