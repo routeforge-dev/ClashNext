@@ -98,6 +98,22 @@ JNIEXPORT jbyteArray JNICALL METHOD(syncProfile)(JNIEnv *env, jobject self, jbyt
     return result(env, json);
 }
 
+JNIEXPORT jbyteArray JNICALL METHOD(backup)(JNIEnv *env, jobject self, jboolean restore,
+                                            jbyteArray input, jbyteArray password) {
+    const jsize overhead = CN_PROFILE_BACKUP_OVERHEAD;
+    Bytes data = borrow(env, input, CN_MAX_PROFILE_BYTES + (restore ? overhead : 0));
+    Bytes key = data.ptr ? borrow(env, password, 1024) : (Bytes){0};
+    jsize size = data.ptr ? data.len + (restore ? -overhead : overhead) : 0;
+    jbyteArray out = key.ptr && size > 0 ? (*env)->NewByteArray(env, size) : NULL;
+    jbyte *result = out ? (*env)->GetByteArrayElements(env, out, NULL) : NULL;
+    bool ok = result && cn_profile_backup(restore == JNI_TRUE, data.ptr, data.len, key.ptr, key.len,
+                                         (uint8_t *)result, size) == (size_t)size;
+    if (result) (*env)->ReleaseByteArrayElements(env, out, result, ok ? 0 : JNI_ABORT);
+    release(env, key);
+    release(env, data);
+    return ok ? out : NULL;
+}
+
 JNIEXPORT jbyteArray JNICALL METHOD(inspect)(JNIEnv *env, jobject self, jint fmt, jbyteArray p) {
     Bytes b = borrow(env, p, CN_MAX_PROFILE_BYTES);
     char *json = b.ptr ? cn_profile_inspect_json(fmt, b.ptr, b.len, NULL, 0) : NULL;
