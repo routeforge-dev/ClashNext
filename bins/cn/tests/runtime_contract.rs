@@ -241,6 +241,24 @@ rules:
 }
 
 #[test]
+fn profile_diff_reports_duplicate_replacement_without_printing_private_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("before.yaml");
+    let new = dir.path().join("after.yaml");
+    let a = "DOMAIN,private.test,DIRECT";
+    let b = "DOMAIN,other.test,REJECT";
+    fs::write(&old, format!("rules: ['{a}', '{a}', '{b}', 'MATCH,DIRECT']\n")).unwrap();
+    fs::write(&new, format!("rules: ['{a}', '{b}', '{b}', 'MATCH,DIRECT']\n")).unwrap();
+    let args = ["profile", "diff", "--old", old.to_str().unwrap(), "--new", new.to_str().unwrap()];
+    let text = String::from_utf8(run_cn(&args).stdout).unwrap();
+    assert!(text.contains("4 -> 4 (equal=false, order_changed=false, content_changed=true)"));
+    assert!(!text.contains("private.test") && !text.contains("other.test"));
+    let report = run_cn_json(&[&args[..], &["--json"]].concat());
+    assert_eq!(report["rules"]["added_lines"], serde_json::json!([b]));
+    assert_eq!(report["rules"]["removed_lines"], serde_json::json!([a]));
+}
+
+#[test]
 fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end() {
     let (origin_addr, s1_addr, s2_addr, stop_peers) = spawn_test_peers();
     let dir = tempfile::tempdir().unwrap();
