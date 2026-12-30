@@ -90,6 +90,30 @@ precondition(backupDocument(sealedDocument, restore: true, password: "test-only"
 precondition(backupDocument(Array("secret: test-only\n".utf8), restore: false, password: "test-only") == nil)
 print("CN_PROFILE_BACKUP_ABI_ROUNDTRIP_OK")
 
+func replayDesktopBackups(at url: URL) throws {
+    struct Exports: Decodable {
+        struct Sample: Decodable {
+            let profile_utf8: String
+            let vault: [UInt8]
+        }
+        let test_password: String
+        let samples: [String: Sample]
+    }
+    let exports = try JSONDecoder().decode(Exports.self, from: Data(contentsOf: url))
+    for host in ["Windows", "Linux"] {
+        let sample = exports.samples[host]!
+        var vault = sample.vault
+        precondition(backupDocument(vault, restore: true, password: "wrong") == nil)
+        let restored = backupDocument(vault, restore: true, password: exports.test_password)
+        precondition(restored == Array(sample.profile_utf8.utf8))
+        vault[vault.count - 1] ^= 1
+        precondition(backupDocument(vault, restore: true, password: exports.test_password) == nil)
+        print("CN_PROFILE_BACKUP_DESKTOP_REPLAY_OK \(host)")
+    }
+}
+try replayDesktopBackups(at: URL(fileURLWithPath: fixturePath).deletingLastPathComponent()
+    .appendingPathComponent("backup/desktop.json"))
+
 // Exchange actual files between the separately linked Swift ABI and the CLI.
 // Only generated test material is used. Neither the passphrase nor the profile
 // is placed in process arguments, CI output or an uploaded artifact.

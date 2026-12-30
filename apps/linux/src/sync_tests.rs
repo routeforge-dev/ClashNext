@@ -284,6 +284,39 @@ async fn linux_sync_file_creation_restore_recheck_and_detached_undo() {
 }
 
 #[tokio::test]
+async fn linux_sync_file_reviews_desktop_backups_and_undo_preserves_remote_checkpoint() {
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!("../../../fixtures/client-contract/backup/desktop.json")).unwrap();
+    for host in ["Windows", "Linux"] {
+        let mut sample = fixture["samples"][host].take();
+        let vault: Vec<u8> = serde_json::from_value(sample["vault"].take()).unwrap();
+        let key = fixture["test_password"].as_str().unwrap().as_bytes();
+        let yaml = sample["profile_utf8"].as_str().unwrap().as_bytes();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let remote = Object(LocalVaultStore::new(root.join("server.cns")));
+        let baseline = push(transaction(root, B, Operation::Push), &remote);
+        let path = root.join("import.CNS");
+        let name = path.to_str().unwrap();
+        let tx = |source, op| Transaction::open(session(root, source), file::target(name).unwrap(), op).unwrap();
+        fs::write(&path, &vault).unwrap();
+        let input = file::Backup::open(name, false).unwrap();
+        let open = || tx(B, Operation::Pull);
+        assert!(open().transfer(&input, b"wrong").is_err());
+        let (pending, shown) = review(open().transfer(&input, key).unwrap());
+        assert_eq!(shown.source.1.as_slice(), yaml);
+        assert!(pending.tx.store.snapshot().unwrap() == Snapshot::default());
+        let accepted = adopt(&pending, &shown, Some(&input));
+        assert_eq!(accepted.current.as_ref().unwrap().as_slice(), yaml);
+        assert_eq!(fs::read(&path).unwrap(), vault);
+        fs::remove_file(&path).unwrap();
+        let (undo, previous) = review(tx(yaml, Operation::Undo).offline().unwrap());
+        let restored = adopt(&undo, &previous, None);
+        assert_eq!(restored.current.as_ref().unwrap().as_slice(), B);
+        assert!(transaction(root, B, Operation::Inspect).before == baseline);
+    }
+}
+
+#[tokio::test]
 async fn linux_sync_file_rejects_device_bindings_on_export_and_authenticated_restore() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -342,8 +375,15 @@ async fn linux_sync_file_rejects_aliases_oversize_tampering_and_unsafe_exports()
     *vault.last_mut().unwrap() ^= 1;
     fs::write(&path, &vault).unwrap();
     assert!(tx(B, Operation::Pull).transfer(&input, PASS.as_bytes()).is_err());
-    fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(cn_sync::MAX_VAULT_LEN as u64 + 1).unwrap();
-    assert!(matches!(input.get(), Err(SyncError::InvalidVault)));
+    // This is the envelope reader, before authentication. The raw vault limit is larger.
+    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let max = (cn_client::MAX_PROFILE_BYTES + cn_sync::MIN_VAULT_LEN) as u64;
+    file.set_len(max).unwrap();
+    assert_eq!(input.get().unwrap().unwrap().0.len() as u64, max);
+    for length in [max + 1, cn_sync::MAX_VAULT_LEN as u64 + 1, cn_sync::MIN_VAULT_LEN as u64] {
+        file.set_len(length).unwrap();
+        assert!(matches!(input.get(), Err(SyncError::InvalidVault)));
+    }
 }
 
 #[tokio::test]

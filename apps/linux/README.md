@@ -22,7 +22,7 @@ Disconnect and scroll to 配置 → 手动同步 for WebDAV or S3. Enter the HTT
 
 For a removable drive or a folder managed by your own storage provider, select **加密文件**. Enter an absolute `.cns` path in an existing directory and a separate backup password. **新建加密备份** creates a new `CNS1` file containing only the applied Clash YAML. It never replaces a file. Use a new name for each backup. Wait for the provider to finish copying the file before opening it on another device. Symbolic links and multiply linked files are not accepted.
 
-**打开并审阅** authenticates the backup and shows the differences. **确认采用此版本** checks the file again before switching the disconnected session. A changed file, invalid password or cancellation leaves the session unchanged. To open the last confirmed local copy or undo a restore, enter the same path without a password; the original drive need not be connected.
+**打开并审阅** accepts a `.cns` extension in any letter case. It authenticates the backup (up to 8 MiB of YAML) and shows the differences. **确认采用此版本** checks the file again before switching the disconnected session. A changed file, invalid password or cancellation leaves the session unchanged. To open the last confirmed local copy or undo a restore, enter the same path without a password; the original drive need not be connected.
 
 On another device, start with the built-in configuration and choose 拉取并审阅. Check the destination, hashes, routing and settings before 确认采用此版本. Confirmation reads the remote object again. If its strong ETag or encrypted contents changed, the object disappeared or the read failed, the current session, baseline and rollback copy stay unchanged. Pull again to review the latest version. 保留当前配置 discards the review without a second request.
 

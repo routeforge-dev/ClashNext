@@ -1,11 +1,13 @@
 //! User-selected, portable CNS1 snapshots. Only ciphertext crosses this boundary.
 use super::{Etag, RemoteVault, SyncError, Target};
-use cn_sync::{backend::verify_vault_envelope, profile::Settings, MAX_VAULT_LEN};
+use cn_sync::{backend::verify_vault_envelope, profile::Settings, MIN_VAULT_LEN};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions}, io::{self, Read, Write},
     os::{fd::AsRawFd, unix::fs::{MetadataExt, OpenOptionsExt}}, path::{Path, PathBuf},
 };
+
+const MAX_DOCUMENT: usize = cn_client::MAX_PROFILE_BYTES + MIN_VAULT_LEN;
 
 pub(super) const PATH: &str = "请填写现有目录中的 .cns 文件绝对路径，不使用链接。";
 pub(super) const EXISTS: &str = "备份文件已存在，未覆盖。请换用新文件名。";
@@ -26,7 +28,7 @@ pub(super) fn failure(error: SyncError) -> &'static str {
 pub(super) fn target(value: &str) -> Result<Target, &'static str> {
     let path = Path::new(value);
     if value.len() > 4096 || value.chars().any(char::is_control) || !path.is_absolute()
-        || !value.ends_with(".cns") || path.extension().is_none()
+        || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cns"))
         || path.components().any(|c| c == std::path::Component::ParentDir) { return Err(PATH); }
     // A local rollback must still work with a removable drive disconnected.
     let id = format!("{:x}", Sha256::new().chain_update(b"file\0").chain_update(value.as_bytes()).finalize());
@@ -57,6 +59,7 @@ impl Backup {
 }
 
 fn revision(vault: &[u8]) -> Result<Etag, SyncError> {
+    if !(MIN_VAULT_LEN + 1..=MAX_DOCUMENT).contains(&vault.len()) { return Err(SyncError::InvalidVault); }
     let digest = verify_vault_envelope(vault)?;
     Etag::from_bytes(format!("\"{digest}\"").as_bytes()).ok_or(SyncError::Unversioned)
 }
@@ -77,9 +80,12 @@ impl RemoteVault for Backup {
             Err(_) => return Err(SyncError::Io),
         };
         let meta = file.metadata().map_err(|_| SyncError::Io)?;
-        if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_VAULT_LEN as u64 { return Err(SyncError::InvalidVault); }
+        if !meta.is_file() || meta.nlink() != 1 || meta.len() <= MIN_VAULT_LEN as u64 || meta.len() > MAX_DOCUMENT as u64 {
+            return Err(SyncError::InvalidVault);
+        }
         let mut bytes = Vec::with_capacity(meta.len() as usize);
-        file.take(MAX_VAULT_LEN as u64 + 1).read_to_end(&mut bytes).map_err(|_| SyncError::Io)?;
+        file.take(meta.len() + 1).read_to_end(&mut bytes).map_err(|_| SyncError::Io)?;
+        if bytes.len() as u64 != meta.len() { return Err(SyncError::InvalidVault); }
         let tag = revision(&bytes)?;
         Ok(Some((bytes, tag)))
     }

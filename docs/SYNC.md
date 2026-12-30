@@ -66,8 +66,9 @@ retrying: lack of a reply does not mean the server left the object untouched.
 
 ## Data and conflicts
 
-Only the encrypted bytes of the selected Clash YAML file (16 MiB maximum)
-are uploaded. The provider can observe the object name, size and access times.
+WebDAV and S3 upload only encrypted Clash YAML (up to 16 MiB with the CLI).
+Native clients and standalone documents require a profile of at most 8 MiB.
+The provider can observe the object name, size and access times.
 Sync credentials are never injected into YAML. Profiles with inline passwords,
 proxy UUIDs, authentication lists, tokens, cookies, private or pre-shared keys,
 and URLs with credentials or queries are rejected, including on download.
@@ -128,5 +129,5 @@ Backups and conflict files are **plaintext**. Protect the local directory,
 serialize local edits and sync operations, and remove old copies securely.
 Storage versioning is recommended; ETags do not prevent server rollback.
 
-The `cn-sync` `http` feature gates the transport and profile API. The standalone
-`cn-ffi` store build does not depend on it.
+The `cn-sync` `http` feature gates the transport and profile API. Opening a
+standalone file does not contact a server or require a storage account.
