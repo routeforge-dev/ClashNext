@@ -1646,6 +1646,19 @@ struct LiveConnectionsPlaneView: View {
 struct RouteTracePlaneView: View {
     @Bindable var store: ClashNextStore
     @Environment(\.dynamicTypeSize) private var typeSize
+    private enum Field { case host, port }
+    @FocusState private var focused: Field?
+
+    private var canTrace: Bool {
+        !store.isTracing && store.tracePort != nil && !store.traceTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (store.currentProfile != nil || store.isLocalRuntimeRunning || store.isSystemTunnelConnected)
+    }
+
+    private func submit() {
+        guard canTrace else { return }
+        focused = nil
+        Task { await store.runTrace() }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -1654,6 +1667,8 @@ struct RouteTracePlaneView: View {
                 let fields = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
                 fields {
                     TextField("域名或 IP 地址", text: $store.traceTarget)
+                        .focused($focused, equals: .host)
+                        .onSubmit(submit)
                         .font(.body.monospaced())
                         .autocorrectionDisabled()
                         #if os(iOS)
@@ -1662,18 +1677,22 @@ struct RouteTracePlaneView: View {
                         .instrumentField()
                         .accessibilityIdentifier("trace-target-field")
                     TextField("端口", text: $store.tracePortText)
+                        .focused($focused, equals: .port)
+                        .onSubmit(submit)
                         .instrumentReading()
                         .instrumentField()
                         .frame(width: typeSize.isAccessibilitySize ? nil : 80)
+                        .accessibilityIdentifier("trace-port-field")
+                }
+                if store.tracePort == nil {
+                    Text("请输入 1–65535 的端口号。").font(InstrumentType.text(.footnote))
+                        .accessibilityIdentifier("trace-port-error")
                 }
                 InstrumentActionRow {
-                    Button(store.isTracing ? "正在追踪…" : "执行追踪") {
-                        Task { await store.runTrace() }
-                    }
-                    .buttonStyle(InstrumentButtonStyle(treatment: .primary))
-                    .disabled(store.isTracing || store.traceTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              (store.currentProfile == nil && !store.isLocalRuntimeRunning && !store.isSystemTunnelConnected))
-                    .accessibilityIdentifier("run-trace-button")
+                    Button(store.isTracing ? "正在追踪…" : "执行追踪", action: submit)
+                        .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                        .disabled(!canTrace)
+                        .accessibilityIdentifier("run-trace-button")
                     Toggle("UDP", isOn: $store.traceIsUDP).toggleStyle(InstrumentToggleStyle())
                 }
             }
@@ -1683,6 +1702,11 @@ struct RouteTracePlaneView: View {
                 if let trace = store.lastTrace {
                     InstrumentBadge(label: trace.originBadgeText, tone: trace.isLiveObserved ? .healthy : .degraded,
                                     showDot: false, textIdentifier: "trace-origin-badge")
+                    if let input = trace.input {
+                        let port = input.port.map { " / \($0)" } ?? ""
+                        Text(verbatim: "\(input.target) │ \(input.network.uppercased())\(port)")
+                            .instrumentReading(.footnote).privacySensitive().accessibilityIdentifier("trace-submitted-target")
+                    }
                     if let error = trace.error {
                         InstrumentRule()
                         Label("追踪失败 / \(error.category)", systemImage: "exclamationmark.square")
