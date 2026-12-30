@@ -573,6 +573,7 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 10))
         let cancel = app.buttons["取消"].firstMatch
         XCTAssertTrue(cancel.isHittable && confirm.isEnabled)
+        capture(dark ? "Disconnect-large-dark" : "Disconnect-large-light", app: app)
         XCTAssertFalse(toggle.exists, "Connection switch remained accessible behind confirmation")
         XCTAssertFalse(app.buttons["home-settings"].firstMatch.exists)
         XCTAssertFalse(app.buttons["首页"].firstMatch.exists)
@@ -581,7 +582,6 @@ final class InspectorTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(cancel.frame.height, minimumTouchExtent)
         XCTAssertGreaterThanOrEqual(confirm.frame.minY, cancel.frame.maxY)
         XCTAssertTrue(app.frame.contains(confirm.frame) && app.frame.contains(cancel.frame))
-        capture(dark ? "Disconnect-large-dark" : "Disconnect-large-light", app: app)
         cancel.tap()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         XCTAssertTrue(listener.waitForExistence(timeout: 5))
@@ -843,6 +843,8 @@ final class InspectorTests: XCTestCase {
         if !wide {
             XCTAssertEqual(confirm.identifier, "confirm-disconnect")
             XCTAssertFalse(toggle.exists)
+            XCTAssertFalse(app.buttons["home-settings"].firstMatch.exists)
+            XCTAssertFalse(app.buttons["首页"].firstMatch.exists)
             XCTAssertTrue(app.buttons["取消"].firstMatch.isHittable)
         }
         capture(wide ? "Wide-disconnect" : "Portable-disconnect", app: app)
