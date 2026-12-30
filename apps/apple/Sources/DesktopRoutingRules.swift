@@ -227,6 +227,11 @@ private struct RoutingExplanation: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("测试一个域名").font(InstrumentType.text(.subheadline).bold())
+            if let port = store.tracePort {
+                Text("追踪设置：\(store.traceIsUDP ? "UDP" : "TCP") / \(String(port))").font(InstrumentType.text(.caption))
+            } else {
+                Text("请在路由追踪里填写 1–65535 的端口号。").font(InstrumentType.text(.caption))
+            }
             HStack(spacing: 10) {
                 TextField("域名或 IP 地址", text: $target).font(.body.monospaced()).instrumentField().autocorrectionDisabled()
                     #if os(iOS)
@@ -273,7 +278,7 @@ private struct RoutingExplanation: View {
     }
 
     private var canRun: Bool {
-        !store.isTracing && !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !store.isTracing && store.tracePort != nil && !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             (store.currentProfile != nil || store.isLocalRuntimeRunning || store.isSystemTunnelConnected)
     }
 
