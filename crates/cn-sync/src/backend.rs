@@ -39,6 +39,20 @@ pub trait RemoteVault {
     fn put(&self, bytes: &[u8], expected: Option<Etag>) -> Result<Etag, SyncError>;
 }
 
+/// Publish a reviewed encrypted object, reconciling a lost acknowledgement only
+/// if the winning bytes are exactly ours. An update must advance the strong tag.
+pub fn put_reviewed(remote: &dyn RemoteVault, sealed: &[u8], previous: Option<Etag>) -> Result<Etag, SyncError> {
+    let tag = match remote.put(sealed, previous.clone()) {
+        Err(SyncError::Conflict) => match remote.get()? {
+            Some((winner, tag)) if winner == sealed => tag,
+            _ => return Err(SyncError::Conflict),
+        },
+        result => result?,
+    };
+    if previous.as_ref() == Some(&tag) { return Err(SyncError::Unversioned); }
+    Ok(tag)
+}
+
 fn run_request<T, F: Future<Output = Result<T, SyncError>>>(
     mut request: impl FnMut() -> F,
 ) -> Result<T, SyncError> {
