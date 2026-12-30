@@ -34,7 +34,7 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 #[cfg(not(target_os = "ios"))]
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
-    use crate::live_cli::{block_on_cli, format_age_ms, mode_label, node_exit, optional_count, success_rate, write_stdout, LiveClient};
+    use crate::live_cli::{block_on_cli, mode_label, node_exit, optional_count, probe_reading, sample_age, success_rate, write_stdout, LiveClient};
     use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, takeover_keys, truncate_to_cols, Sample};
     use crate::tui::TitleInk;
     use cn_client::{series, GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
@@ -275,14 +275,12 @@ mod imp {
         }
     }
 
-    fn format_node_metrics(node: &RuntimeNodeSnapshotV2) -> String {
+    fn format_node_metrics(node: &RuntimeNodeSnapshotV2, hs: &str, probe: &str) -> String {
         let health = match node.observed_health() {
             Some(true) => "UP",
             Some(false) => "DOWN",
             None => MISSING,
         };
-        let hs = format_opt_ms(node.handshake_rtt_ms);
-        let probe = format_opt_ms(node.probe_rtt_ms);
         let ewma = format_opt_ms(node.ewma_rtt_ms);
         let stability = if node.success_count == 0 && node.failure_count == 0 {
             MISSING.to_owned()
@@ -805,7 +803,8 @@ mod imp {
             let label = format!("{marker} {tag}{member}");
             let node = self.snapshot.nodes.get(member);
             let hs = format_opt_ms(node.and_then(|n| n.handshake_rtt_ms));
-            let probe = format_opt_ms(node.and_then(|n| n.probe_rtt_ms));
+            let probe = probe_reading(node.and_then(|n| n.probe_rtt_ms),
+                node.and_then(|n| n.last_error.as_deref()), MISSING);
             let success = success_rate(node.and_then(|n| n.success_ewma_ppm));
             let drops = optional_count(node.and_then(|n| n.disconnect_count));
             let reading = node_exit(&self.raw["nodes"][member], self.snapshot.sampled_unix_ms);
@@ -818,13 +817,11 @@ mod imp {
                     // The first line already names the verification state. Use
                     // this space for actual activity, not a duplicate exit label.
                     None => {
-                        let age = n.last_sample_unix_ms
-                            .and_then(|at| self.snapshot.sampled_unix_ms.checked_sub(at))
-                            .map(format_age_ms).unwrap_or_else(|| MISSING.to_owned());
+                        let age = sample_age(self.snapshot.sampled_unix_ms, n.last_sample_unix_ms, MISSING);
                         format!("活动连接 {} │ 最近采样 {age}", n.active_connections)
                     }
                 };
-                (format_node_metrics(n), address)
+                (format_node_metrics(n, &hs, &probe), address)
             } else if let Some(g) = self.snapshot.groups.get(member) {
                 (format!("[GROUP: {} -> {}]", series::group_kind_label(&g.kind), g.now), String::new())
             } else {
@@ -1721,6 +1718,29 @@ mod imp {
                     for hidden in ["198.51.100.10", "AS13335", "SG", "出口不符", "■", "!"] {
                         assert!(!text.contains(hidden), "{text}");
                     }
+                }
+            }
+        }
+
+        #[test]
+        fn picker_keeps_the_timeout_in_both_the_summary_and_detail() {
+            let mut snap = sample_snapshot();
+            let node = snap.nodes.get_mut("s1-alpha").unwrap();
+            node.healthy = false;
+            node.last_error = Some("timed_out".into());
+            node.last_sample_unix_ms = Some(snap.sampled_unix_ms + 1);
+            node.exit_observation = None;
+            let model = CuiModel::new(snap, "local".into(), None).unwrap();
+            for width in [48, 80, 116] {
+                let rows = model.member_block(0, "s1-alpha", width);
+                let text = rows.iter().flatten().map(|(_, s)| s.as_str()).collect::<String>();
+                assert!(!text.contains("28ms"), "{text}");
+                assert!(text.contains("最近采样 未采样"), "{text}");
+                if width >= 72 {
+                    assert!(rows[0].iter().any(|(_, s)| s.trim() == "超时"));
+                    assert!(text.contains("PROBE=超时 EWMA=25ms"), "{text}");
+                } else {
+                    assert!(text.contains("端到端 RTT 超时"), "{text}");
                 }
             }
         }

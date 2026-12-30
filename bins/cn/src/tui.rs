@@ -323,8 +323,8 @@ mod imp {
     use super::terminal_ui::{column, query_tail, review_rows, rule_line, takeover_keys, Palette, Sample};
     use super::{TitleInk, TuiArgs, NON_TTY_TUI_HINT};
     use crate::live_cli::{
-        block_on_cli, daily_window, dns_report, format_age_ms, format_bytes, format_rate,
-        format_total, mode_label, network_scope_label, node_exit, optional_count, share, sparkline, success_rate,
+        block_on_cli, daily_window, dns_report, format_bytes, format_rate,
+        format_total, mode_label, network_scope_label, node_exit, optional_count, probe_reading, sample_age, share, sparkline, success_rate,
         traffic_chart, Breakdown, LiveClient, NodeExit, UNSAMPLED as NA, UNSAVED_TRAFFIC,
     };
     use cn_client::{series, ConnectionSnapshotV2, RouteTraceV2, RuntimeSnapshotV2};
@@ -1939,18 +1939,12 @@ mod imp {
                         .handshake_rtt_ms
                         .map(|v| format!("{v}ms"))
                         .unwrap_or_else(|| NA.into());
-                    let pr = n
-                        .probe_rtt_ms
-                        .map(|v| format!("{v}ms"))
-                        .unwrap_or_else(|| NA.into());
+                    let pr = probe_reading(n.probe_rtt_ms, n.last_error.as_deref(), NA);
                     let ew = n
                         .ewma_rtt_ms
                         .map(|v| format!("{v}ms"))
                         .unwrap_or_else(|| NA.into());
-                    let age = n
-                        .last_sample_unix_ms
-                        .map(|ts| format_age_ms(now_ms.saturating_sub(ts)))
-                        .unwrap_or_else(|| NA.into());
+                    let age = sample_age(now_ms, n.last_sample_unix_ms, NA);
                     let exit = node_exit(&state.raw["nodes"][member], now_ms);
                     let err = n
                         .last_error
@@ -2817,6 +2811,29 @@ mod imp {
                     assert_eq!(screen.contains(">* "), key == 'l');
                     assert_eq!(screen.contains("> Main"), key == 'h');
                 }
+            }
+        }
+
+        #[test]
+        fn nodes_keep_zero_rtt_and_never_report_a_future_sample_as_fresh() {
+            for (error, probe, expected) in [(Some("timed_out"), Some(25), "超时"), (None, Some(0), "0ms"), (None, None, NA)] {
+                let mut snap = fixture_snapshot();
+                let node = snap.nodes.get_mut("s1").unwrap();
+                node.last_error = error.map(str::to_owned);
+                node.healthy = error.is_none();
+                node.probe_rtt_ms = probe;
+                node.last_sample_unix_ms = Some(snap.sampled_unix_ms + 1);
+                node.exit_failed_unix_ms = Some(snap.sampled_unix_ms);
+                let state = TuiState::new(snap, String::new());
+                let mut term = Terminal::new(TestBackend::new(140, 10)).unwrap();
+                term.draw(|f| {
+                    let rect = f.area();
+                    render_nodes_pane(f, rect, &state);
+                }).unwrap();
+                let output: String = term.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+                let text = output.replace(' ', "");
+                assert!(text.contains(&format!("PROBE={expected}EWMA=24ms")), "{output}");
+                assert!(text.contains("AGE=未采样") && text.contains("核验失败"), "{output}");
             }
         }
 
