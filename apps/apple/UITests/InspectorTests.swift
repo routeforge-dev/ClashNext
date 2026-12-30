@@ -551,7 +551,28 @@ final class InspectorTests: XCTestCase {
                                "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityLarge.rawValue]
         app.launch()
         defer { app.terminate() }
-        XCTAssertTrue(app.staticTexts["local-runtime-active-badge"].firstMatch.waitForExistence(timeout: 15))
+        let listener = app.staticTexts["local-runtime-active-badge"].firstMatch
+        XCTAssertTrue(listener.waitForExistence(timeout: 15))
+        let endpoint = listener.label
+        let toggle = app.buttons["toggle-local-runtime"].firstMatch
+        XCTAssertTrue(toggle.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertEqual(toggle.label, "断开")
+        toggle.tap()
+        let confirm = app.buttons["confirm-disconnect"].firstMatch
+        XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        let cancel = app.buttons["取消"].firstMatch
+        XCTAssertTrue(cancel.isHittable && confirm.isEnabled)
+        XCTAssertFalse(toggle.exists, "Connection switch remained accessible behind confirmation")
+        XCTAssertTrue(app.staticTexts["是否断开连接？"].firstMatch.exists)
+        XCTAssertGreaterThanOrEqual(confirm.frame.height, minimumTouchExtent)
+        XCTAssertGreaterThanOrEqual(cancel.frame.height, minimumTouchExtent)
+        XCTAssertGreaterThanOrEqual(confirm.frame.minY, cancel.frame.maxY)
+        XCTAssertTrue(app.frame.contains(confirm.frame) && app.frame.contains(cancel.frame))
+        capture(dark ? "Disconnect-large-dark" : "Disconnect-large-light", app: app)
+        cancel.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(listener.waitForExistence(timeout: 5))
+        XCTAssertEqual(listener.label, endpoint)
         assertSampleChain(in: app)
         let policy = app.buttons["home-current-policy"].firstMatch
         // A visible sliver of the title already makes the entire button hittable.
@@ -804,7 +825,11 @@ final class InspectorTests: XCTestCase {
             capture("Disconnect-not-presented", app: app)
             return XCTFail("Confirmation not actionable. Session unchanged: \(badge.exists && badge.label == endpointBefore)")
         }
-        if !wide { XCTAssertEqual(confirm.identifier, "confirm-disconnect") }
+        if !wide {
+            XCTAssertEqual(confirm.identifier, "confirm-disconnect")
+            XCTAssertFalse(toggle.exists)
+            XCTAssertTrue(app.buttons["取消"].firstMatch.isHittable)
+        }
         capture(wide ? "Wide-disconnect" : "Portable-disconnect", app: app)
         confirm.tap()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 10))

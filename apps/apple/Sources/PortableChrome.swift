@@ -184,9 +184,11 @@ struct PortablePillStyle: ButtonStyle {
 }
 
 struct PortableDisconnectConfirmation: View {
+    let cancel: () -> Void
     let confirm: () -> Void
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @AccessibilityFocusState private var questionFocused: Bool
 
     var body: some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
@@ -197,30 +199,34 @@ struct PortableDisconnectConfirmation: View {
                 ScrollView { band(layout) }
             }
         }
-        .presentationBackground(.clear)
-        .accessibilityAction(.escape) { dismiss() }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape, cancel)
+        .onAppear { questionFocused = true }
     }
 
     private func band(_ layout: AnyLayout) -> some View {
-        VStack(spacing: 12) {
-            Text("断开后，流量不再经过 ClashNext。").font(InstrumentType.text(.headline)).foregroundStyle(InstrumentPalette.onSignal)
-                .accessibilityAddTraits(.isHeader)
-            Text("是否断开连接？").font(InstrumentType.text(.subheadline)).foregroundStyle(Color(white: 0.33))
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        return VStack(spacing: 12) {
+            Text("是否断开连接？").font(InstrumentType.text(.headline)).foregroundStyle(palette.inkPrimary)
+                .accessibilityAddTraits(.isHeader).accessibilityFocused($questionFocused)
+            Text("断开后，流量不再经过 ClashNext。").font(InstrumentType.text(.subheadline))
+                .foregroundStyle(palette.inkSecondary).fixedSize(horizontal: false, vertical: true)
             layout {
-                Button("取消") { dismiss() }.buttonStyle(PortablePillStyle(expands: true))
+                Button("取消", action: cancel).buttonStyle(PortablePillStyle(expands: true))
                     .keyboardShortcut(.cancelAction)
-                Button("断开连接") { dismiss(); confirm() }.buttonStyle(PortablePillStyle(primary: true, expands: true))
+                Button("断开连接", action: confirm).buttonStyle(PortablePillStyle(primary: true, expands: true))
                     .accessibilityIdentifier("confirm-disconnect")
             }.frame(maxWidth: 412)
         }
-        .multilineTextAlignment(.center).padding(.top, 40).padding(.horizontal, 16)
+        .multilineTextAlignment(.center).padding(.vertical, 24).padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
         .background {
-            Color(white: 250/255).overlay(alignment: .leading) {
-                Text("CN").font(InstrumentPalette.saira(112, weight: 900)).italic().foregroundStyle(.black.opacity(0.05))
+            palette.plane.overlay(alignment: .leading) {
+                Text("CN").font(InstrumentPalette.saira(112, weight: 900)).italic().foregroundStyle(palette.inkPrimary.opacity(0.05))
                     .padding(.leading, 8).accessibilityHidden(true)
-            }.clipped().padding(.bottom, 18)
-        }.padding(.vertical, 12)
+            }.clipped()
+        }
     }
 }
 
