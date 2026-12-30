@@ -10,7 +10,11 @@ struct CompactPhoneInstrumentView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
-    @State private var pendingDisconnect: ConnectionSwitchTarget?
+    private struct DisconnectReview: Identifiable {
+        let id = UUID()
+        let target: ConnectionSwitchTarget
+    }
+    @State private var pendingDisconnect: DisconnectReview?
     @State private var policyPage = PortablePolicyPage.groups
     @State private var unavailable = false
     @State private var subscriptionsOpen = false
@@ -47,7 +51,7 @@ struct CompactPhoneInstrumentView: View {
                         }
                         PortableHome(store: store, width: min(area.size.width, homeWidth),
                                      showPolicy: showPolicy, subscriptions: { subscriptionsOpen = true },
-                                     requestDisconnect: { pendingDisconnect = $0 })
+                                     requestDisconnect: { pendingDisconnect = DisconnectReview(target: $0) })
                     }
                     page(1) {
                         PortablePolicies(store: store, page: $policyPage, choose: showPolicy) { index in
@@ -71,7 +75,7 @@ struct CompactPhoneInstrumentView: View {
                     }
                 }
                 .toolbar(.hidden, for: .tabBar)
-                PortableTabBar(selection: tab, enhanced: capabilities.available, obscured: pendingDisconnect != nil) { index in
+                PortableTabBar(selection: tab, enhanced: capabilities.available) { index in
                     if index == 1 { showPolicy(.groups) }
                     else if index == 3 { store.selectedSection = .profiles }
                     else { select(index) }
@@ -79,24 +83,20 @@ struct CompactPhoneInstrumentView: View {
             }
             .background(palette.canvas)
         }
-        // Keep the decision outside the scrolling, live-updating tab. Do not
-        // present a second view controller from a transient connection button.
-        .disabled(pendingDisconnect != nil)
-        .allowsHitTesting(pendingDisconnect == nil)
-        .overlay {
-            if let chosen = pendingDisconnect {
-                PortableDisconnectConfirmation(cancel: { pendingDisconnect = nil }) {
-                    guard pendingDisconnect == chosen, scenePhase == .active else { return }
-                    pendingDisconnect = nil
-                    Task { await store.activateConnectionSwitch(chosen) }
-                }
+        // The stable root owns presentation. An in-tree overlay leaves controls
+        // from UIKit's tab and navigation hosts in the accessibility hierarchy.
+        .fullScreenCover(item: $pendingDisconnect) { review in
+            PortableDisconnectConfirmation(cancel: { pendingDisconnect = nil }) {
+                guard pendingDisconnect?.id == review.id, scenePhase == .active else { return }
+                pendingDisconnect = nil
+                Task { await store.activateConnectionSwitch(review.target) }
             }
-        }
-        .onChange(of: store.connectionTarget) { _, latest in
-            if let pendingDisconnect, pendingDisconnect != latest { self.pendingDisconnect = nil }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { pendingDisconnect = nil }
+            .onChange(of: store.connectionTarget, initial: true) { _, latest in
+                if latest != review.target { pendingDisconnect = nil }
+            }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase != .active { pendingDisconnect = nil }
+            }
         }
         .sheet(isPresented: $subscriptionsOpen) { SubscriptionPlane(store: store) }
         .onChange(of: store.sessionRevision) { _, _ in requestRule = nil }
@@ -165,13 +165,10 @@ struct CompactPhoneInstrumentView: View {
         let pageContent = content()
         return NavigationStack {
             VStack(spacing: 0) {
-                // TabView, NavigationStack and ScrollView can each host their own
-                // accessibility subtree. Hide the actual content, not their parent.
-                PortableHeader(store: store, index: index, capabilities: capabilities, obscured: pendingDisconnect != nil)
+                PortableHeader(store: store, index: index, capabilities: capabilities)
                 ScrollViewReader { scroll in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) { pageContent }
-                            .accessibilityHidden(pendingDisconnect != nil)
                             .frame(maxWidth: index == 0 ? homeWidth - 32 : InstrumentLayout.readingWidth, alignment: .leading)
                             .padding(.horizontal, 16)
                             .padding(.top, index == 0 ? 12 : 15)

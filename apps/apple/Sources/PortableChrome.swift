@@ -193,7 +193,7 @@ struct PortableDisconnectConfirmation: View {
     var body: some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
         ZStack {
-            Color(red: 9/255, green: 10/255, blue: 16/255).opacity(0.72).ignoresSafeArea()
+            InstrumentPalette(isDark: scheme == .dark).command.ignoresSafeArea()
             ViewThatFits(in: .vertical) {
                 band(layout)
                 ScrollView { band(layout) }
@@ -275,7 +275,6 @@ struct PortableSegment<Value: Hashable>: View {
 struct PortableTabBar: View {
     @Binding var selection: Int
     let enhanced: Bool
-    let obscured: Bool
     let action: (Int) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var scheme
@@ -321,7 +320,6 @@ struct PortableTabBar: View {
         }
         .buttonStyle(PortablePress()).accessibilityLabel(title).accessibilityIdentifier(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityHidden(obscured)
     }
 }
 
@@ -329,7 +327,6 @@ struct PortableHeader: View {
     let store: ClashNextStore
     let index: Int
     let capabilities: PortableCapabilities
-    let obscured: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var probeSheet = false
@@ -344,12 +341,10 @@ struct PortableHeader: View {
                     .foregroundStyle(InstrumentPalette.commandInk).lineLimit(1).minimumScaleFactor(0.72)
                     .accessibilityLabel("ClashNext")
                     .accessibilityValue(store.isSystemTunnelConnected ? "增强模式已连接" : (store.isLocalRuntimeRunning ? "本地代理运行中" : "代理未运行"))
-                    .accessibilityHidden(obscured)
                 Spacer(minLength: 0)
                 Button("设置") { store.selectedSection = .settings }
                     .buttonStyle(PortablePillStyle(small: true, expands: true)).frame(width: typeSize.isAccessibilitySize ? 128 : 100)
                     .accessibilityIdentifier("home-settings")
-                    .accessibilityHidden(obscured)
             }
             .padding(.leading, 16).padding(.trailing, 12).padding(.vertical, 4)
             .background(palette.command, ignoresSafeAreaEdges: [])
