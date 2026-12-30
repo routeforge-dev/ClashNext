@@ -261,13 +261,18 @@ public sealed partial class MainWindow
         }
         catch (StorageDenied)
         {
-            ClearSyncSecrets();
             result.Text = "存储服务拒绝访问。请重新授权。若刚才推送，请先重新审阅远端偏好，确认是否已写入。";
         }
         catch (Exception error) when (BackupFailure(error) || error is UriFormatException)
         {
             result.Text = target == null ? "未能确认远端偏好。请核对独立地址、口令、选择和版本。推送可能已写入，请先重新审阅。" :
                 "未能确认偏好操作。请核对口令、所选项目和文件版本，重新读取本机设置后再试。";
+        }
+        finally
+        {
+            // An account edit during review invalidates the request, but its
+            // replacement ID must not remain in the one-shot credential box.
+            if (target == null) ClearSyncSecrets();
         }
     }
 
