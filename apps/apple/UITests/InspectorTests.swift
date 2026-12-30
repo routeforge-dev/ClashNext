@@ -554,8 +554,23 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["local-runtime-active-badge"].firstMatch.waitForExistence(timeout: 15))
         assertSampleChain(in: app)
         let policy = app.buttons["home-current-policy"].firstMatch
-        for _ in 0..<4 where !policy.isHittable { app.swipeUp() }
+        // A visible sliver of the title already makes the entire button hittable.
+        // Bring its leading rows above the tab bar, not just the first pixel.
+        let top = app.buttons["home-settings"].firstMatch.frame.maxY + 12
+        let bottom = app.buttons["首页"].firstMatch.frame.minY - 12
+        let height = bottom - top
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        for _ in 0..<6 {
+            let delta = policy.frame.minY - (top + height * 0.15)
+            if abs(delta) <= height * 0.14 { break }
+            let start = origin.withOffset(CGVector(dx: app.frame.midX, dy: top + height * (delta > 0 ? 0.80 : 0.20)))
+            let shift = max(-height * 0.6, min(height * 0.6, delta))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -shift)),
+                        withVelocity: .slow, thenHoldForDuration: 0.25)
+        }
         XCTAssertTrue(policy.isHittable)
+        XCTAssertGreaterThanOrEqual(policy.frame.minY, top)
+        XCTAssertLessThanOrEqual(policy.frame.minY, top + height * 0.3)
         capture(dark ? "Policy-large-dark" : "Policy-large-light", app: app)
         try selectTab("策略", in: app)
         let list = app.buttons["列表"].firstMatch
