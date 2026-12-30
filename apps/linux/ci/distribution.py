@@ -2,11 +2,14 @@
 """Exercise the shipped Linux UI with real, completed loopback transfers in Xvfb."""
 from collections import Counter
 from contextlib import ExitStack
+from datetime import date, timedelta
 from pathlib import Path
 from PIL import Image
 from overview import pixels, verify_banks
 import faulthandler
+import json
 import os
+import select
 import socket
 import struct
 import subprocess
@@ -48,6 +51,7 @@ def transfer(proxy, origin, number):
             payload = bytes([number]) * (number * 1024)
             peer.sendall(payload)
             assert stream.read(len(payload)) == payload
+            return len(request), len(payload)
 
 
 def capture(window, out, theme, page, accept, y=None, *, ready=None):
@@ -79,12 +83,27 @@ def capture(window, out, theme, page, accept, y=None, *, ready=None):
         time.sleep(.2)
 
 
-def exercise_bars(window, out, theme, image):
+def record_idle_day(binary, profile, env, ledger):
+    # Use the shipped service to observe an idle day. Never manufacture a checkpoint.
+    args = [binary, '--headless', '--profile', profile, '--listen', '127.0.0.1:0']
+    with subprocess.Popen(args, env=env, stdout=subprocess.PIPE) as proc:
+        try:
+            assert select.select([proc.stdout], [], [], 10)[0], 'no idle service snapshot'
+            assert json.loads(proc.stdout.readline())['traffic_history_persisted']
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+    sample = json.loads(ledger.read_bytes())
+    assert sample['days'] == [{'date': sample['date'], 'uploaded': 0, 'downloaded': 0}]
+    return date.fromisoformat(sample['date'])
+
+
+def exercise_bars(window, out, theme, image, previous, prefix):
     # Inspect the plot only, not the two swatches or the daily split above it.
     colors = [tuple(bytes.fromhex(c)) for c in PALETTES[theme].split()]
     signal = tuple(bytes.fromhex('e5df19' if theme == 'light' else 'd6d119'))
     ink = tuple(bytes.fromhex('1e2027' if theme == 'light' else 'ecedef'))
-    path = out / f'traffic-selection-{theme}.png'
+    path = out / f'{prefix}traffic-selection-{theme}.png'
 
     def frame():
         subprocess.run(['import', '-window', window, path], check=True, timeout=5)
@@ -130,19 +149,35 @@ def exercise_bars(window, out, theme, image):
     hourly = columns(image)
     assert 15 < len(hourly) < 90, f'{theme}: missing two-colour hour or padded hours: {len(hourly)}'
     click(hourly[len(hourly) // 2], 415)
-    wait_for(selected_reading, 'hour click did not display both directions').save(out / f'hour-selected-{theme}.png')
+    wait_for(selected_reading, 'hour click did not display both directions').save(out / f'{prefix}hour-selected-{theme}.png')
     click(253, 281)
-    # One recorded day must occupy one of seven equal slots, not span the row.
+    # A measured zero has its own plate and solid baseline. Missing days have neither.
     # Include the four-pixel gutter when deriving the slot pitch from the hour.
+    pitch = (len(hourly) + 4) * 24 / 7
+    quiet = tuple(bytes.fromhex('5e5a60' if theme == 'light' else 'a9adb8'))
+    chip = tuple(bytes.fromhex('eceae2' if theme == 'light' else '262935'))
+
     def sparse_week(im):
         day = columns(im)
-        pitch = (len(hourly) + 4) * 24 / 7
-        return (day and abs(len(day) + 4 - pitch) < 9 and day[0] < 180 and selected_range(im, True) and
-                day[-1] - day[0] + 1 == len(day) and not selection(im))
+        if not day or not selected_range(im, True) or selection(im):
+            return False
+        if day[-1] - day[0] + 1 != len(day) or abs(len(day) + 4 - pitch) >= 9:
+            return False
+        data = im.load()
+        zero = [x for x in range(145, im.width - 24) if data[x, 465] == quiet]
+        if previous is not None:
+            if (not zero or zero[0] >= 180 or abs(len(zero) - len(day)) > 1 or
+                    zero[-1] - zero[0] + 1 != len(zero) or abs(day[0] - zero[-1] - 5) > 1):
+                return False
+        elif zero or day[0] >= 180:
+            return False
+        return (data[day[0] + 5, 474] == signal and
+                all(data[x, 467] == chip for x in day) and
+                all(data[x, 415] == chip and data[x, 464] == data[x, 466] == quiet for x in zero) and
+                not any(data[x, 467] == chip for x in range(day[-1] + 2, im.width - 50)))
 
-    week = wait_for(sparse_week, 'week stretched a single day, added data or kept the hour')
-    # In this clean history the only day is today. Focus its bar via the keyboard,
-    # not by counting tabs through a capability-dependent list of destinations.
+    week = wait_for(sparse_week, 'week lost a recorded slot, added data or kept the hour')
+    # Focus the day with traffic, even when the first focusable day was idle.
     x = columns(week)[0]
     subprocess.run(['xdotool', 'windowfocus', '--sync', window], check=True, timeout=3)
     for _ in range(32):
@@ -150,20 +185,21 @@ def exercise_bars(window, out, theme, image):
         time.sleep(.08)
         focus = frame()
         if all(focus.getpixel((x - 1, y)) == ink for y in (365, 415, 455)):
-            focus.save(out / f'week-focus-{theme}.png')
+            focus.save(out / f'{prefix}week-focus-{theme}.png')
             break
     else:
         raise AssertionError(f'{theme}: week bar not reachable by keyboard')
     subprocess.run(['xdotool', 'key', 'Return'], check=True)
-    wait_for(selected_reading, 'Enter did not show both day directions').save(out / f'week-selected-{theme}.png')
+    wait_for(selected_reading, 'Enter did not show both day directions').save(out / f'{prefix}week-selected-{theme}.png')
     click(180, 281)
     wait_for(lambda im: 15 < len(columns(im)) < 90 and selected_range(im, False) and not selection(im),
              'stale range or day selection after returning')
     print(f'{theme}: traffic bars verified both directions, pointer, keyboard and range reset; '
-          f'one measured day {len(columns(week))} px, hour {len(hourly)} px', flush=True)
+          f'{int(previous is not None)} idle days, active day x={x} width={len(columns(week))} px, '
+          f'hour {len(hourly)} px', flush=True)
 
 
-def exercise(binary, out, theme):
+def exercise(binary, out, theme, rollover):
     with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         origins = [stack.enter_context(listen()) for _ in POLICIES]
         profile = Path(root) / 'loopback.yaml'
@@ -184,7 +220,13 @@ def exercise(binary, out, theme):
         args = [binary, '--profile', profile, '--listen', f'{proxy[0]}:{proxy[1]}']
         if theme == 'dark':
             args.append('--dark')
-        env = dict(os.environ, XDG_CONFIG_HOME=root, XDG_STATE_HOME=root)
+        # The two child processes see adjacent local dates at the same real instant.
+        # Choose a pair away from midnight; never change the runner's clock or zone.
+        west, east = (12, 12) if time.gmtime().tm_hour < 11 else (10, 14)
+        env = dict(os.environ, XDG_CONFIG_HOME=root, XDG_STATE_HOME=root, TZ=f'Etc/GMT-{east}')
+        ledger = Path(root) / 'clashnext-traffic' / 'traffic-v1.json'
+        previous = record_idle_day(binary, profile, dict(env, TZ=f'Etc/GMT+{west}'), ledger) if rollover else None
+        prefix = 'rollover-' if rollover else ''
         app = subprocess.Popen(args, env=env)
         try:
             # Iced replaces its first mapped XID during startup. Wait for a drawable
@@ -202,17 +244,29 @@ def exercise(binary, out, theme):
                 time.sleep(.2)
             print(f'{theme}: listener ready, sending loopback traffic', flush=True)
             subprocess.run(['xdotool', 'mousemove', '--window', window, '125', '50'], check=True)
+            uploaded = downloaded = 0
             for number, sock in enumerate(origins, 1):
-                transfer(proxy, sock, number)
+                up, down = transfer(proxy, sock, number)
+                uploaded += up
+                downloaded += down
             # No exit probe ran: every completed connection must stay hatched
             # slate, never take its policy's colour on the measured exit dial.
-            capture(window, out, theme, 'closed-exits', lambda p: p[7] > 8000 and max(p[:7]) < 1000)
-            capture(window, out, theme, 'policy-wheel', lambda p: min(p) > 50)
+            capture(window, out, theme, prefix + 'closed-exits', lambda p: p[7] > 8000 and max(p[:7]) < 1000)
+            capture(window, out, theme, prefix + 'policy-wheel', lambda p: min(p) > 50)
             # Traffic, DNS and Rules are fixed destinations in the first two
             # groups. Visit DNS between the ledgers so no previous frame can pass.
-            daily = capture(window, out, theme, 'daily-traffic', lambda p: p[0] > 150 and p[3] > 30
+            daily = capture(window, out, theme, prefix + 'daily-traffic', lambda p: p[0] > 150 and p[3] > 30
                             and sum(n > 40 for n in p) >= 4, 180)
-            exercise_bars(window, out, theme, daily)
+            sample = json.loads(ledger.read_bytes())
+            expected = []
+            if rollover:
+                assert date.fromisoformat(sample['date']) == previous + timedelta(days=1)
+                expected.append({'date': previous.isoformat(), 'uploaded': 0, 'downloaded': 0})
+            expected.append({'date': sample['date'], 'uploaded': uploaded, 'downloaded': downloaded})
+            assert sample['days'] == expected, (theme, sample['days'], expected)
+            exercise_bars(window, out, theme, daily, previous, prefix)
+            if rollover:
+                return
             capture(window, out, theme, 'dns-matrix', lambda p: p[5] < 30 and sum(n >= 40 for n in p) == 7, 309)
             # Every policy must have a nonempty hit bar, not just a legend key.
             capture(window, out, theme, 'rule-distribution', lambda p: min(p) > 200, 269)
@@ -297,6 +351,7 @@ def exercise(binary, out, theme):
 
 if __name__ == '__main__':
     for appearance in PALETTES:
-        faulthandler.dump_traceback_later(90, exit=True)
-        exercise(sys.argv[1], Path(sys.argv[2]), appearance)
-        faulthandler.cancel_dump_traceback_later()
+        for rollover in (False, True):
+            faulthandler.dump_traceback_later(90, exit=True)
+            exercise(sys.argv[1], Path(sys.argv[2]), appearance, rollover)
+            faulthandler.cancel_dump_traceback_later()
