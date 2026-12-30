@@ -1058,6 +1058,8 @@ final class InspectorTests: XCTestCase {
         try tapEnabled("local-ca-create", in: app)
         let create = app.buttons["local-ca-confirm-create"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 5))
+        let window = app.staticTexts["local-ca-review-window"].firstMatch
+        XCTAssertTrue(window.label.contains("60 秒"))
         try tapEnabled("local-ca-cancel", in: app)
         XCTAssertTrue(create.waitForNonExistence(timeout: 5))
         try tapEnabled("local-ca-test-refresh", in: app)
@@ -1086,6 +1088,7 @@ final class InspectorTests: XCTestCase {
                 throw NSError(domain: "MissingCertificateReview", code: 1)
             }
             XCTAssertEqual(reviewed.label, original)
+            XCTAssertTrue(window.label.contains("60 秒"))
         }
         try openReview()
         try tapEnabled("local-ca-cancel", in: app)
