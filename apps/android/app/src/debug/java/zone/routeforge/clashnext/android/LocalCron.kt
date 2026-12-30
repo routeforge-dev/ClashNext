@@ -97,7 +97,13 @@ internal class CronSession(val source: String, private val schedule: String, pri
         if (minute != checked || attempted == minute) return emptyList()
         attempted = minute
         if (state == "script_error") {
-            status = "脚本执行失败"
+            status = when (reply.optString("reason")) {
+                "timeout" -> "脚本执行超时，本次写入和通知已丢弃"
+                "size" -> "脚本数据超出大小限制，本次写入和通知已丢弃"
+                "invalid_input", "invalid_output" -> "脚本输入或结果格式无效，本次未提交"
+                "storage" -> "脚本存储不可用，本次未提交"
+                else -> "脚本执行失败"
+            }
             return emptyList()
         }
         val effects = reply.getJSONObject("effects")
