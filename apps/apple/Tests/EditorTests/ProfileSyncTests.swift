@@ -67,6 +67,56 @@ final class ProfileSyncTests: XCTestCase {
             .appendingPathComponent("profile.yaml.sync.json")
     }
 
+    func testFormInvalidatesCredentialsBeforeChangingDestinationOrAccount() throws {
+        var s3 = Self.vault
+        s3.provider = "s3"
+        s3.endpoint = "https://storage.example.invalid:8443"
+        s3.bucket = "private-bucket"
+        s3.key = "private-object"
+        s3.region = "test-1"
+        XCTAssertEqual(s3.destination, "S3 / storage.example.invalid:8443")
+        let edits: [(inout ProfileSyncRequest) -> Void] = [
+            { $0.endpoint += "/" }, { $0.region = "test-2" }, { $0.bucket += "2" },
+            { $0.key += "2" }, { $0.path_style.toggle() }, { $0.provider = "webdav" },
+        ]
+        for edit in edits {
+            var form = s3
+            XCTAssertFalse(form.edit(s3))
+            XCTAssertTrue(form.ready)
+            var changed = form
+            edit(&changed)
+            XCTAssertTrue(form.edit(changed))
+            XCTAssertTrue(form.username.isEmpty && form.secret.isEmpty && form.password.isEmpty && !form.ready)
+            if changed.provider != s3.provider {
+                XCTAssertTrue(form.endpoint.isEmpty && form.region.isEmpty && form.key.isEmpty && form.bucket.isEmpty && !form.path_style)
+            }
+        }
+        for request in [s3, Self.vault] {
+            var form = request
+            var changed = form
+            changed.username += "2"
+            XCTAssertTrue(form.edit(changed))
+            XCTAssertTrue(form.username == changed.username && form.secret.isEmpty && form.password.isEmpty)
+            changed = form
+            changed.username = request.username
+            XCTAssertTrue(form.edit(changed))
+            XCTAssertFalse(form.ready)
+        }
+    }
+
+    func testRuleComparisonDistinguishesReplacementReorderAndNoSamples() throws {
+        let source = "rules: ['DOMAIN,a.test,DIRECT','DOMAIN,b.test,REJECT','MATCH,REJECT']\n"
+        let swapped = "rules: ['DOMAIN,b.test,REJECT','DOMAIN,a.test,DIRECT','MATCH,REJECT']\n"
+        for (text, expected) in [(source, "未变"), (source.replacingOccurrences(of: "a.test", with: "c.test"), "内容改变"),
+                                 (swapped, "顺序改变"), (swapped.replacingOccurrences(of: "MATCH,REJECT", with: "MATCH,DIRECT"), "内容和顺序改变")] {
+            let diff = try ProfileInspector.diffProfiles(oldData: Data(source.utf8), oldFormat: .clash,
+                                                         newData: Data(text.utf8), newFormat: .clash)
+            XCTAssertEqual(diff.rules?.changeReading, "规则 3 → 3 · \(expected)")
+        }
+        let empty = Data(#"{"schema_version":2,"origin":"offline_profile","status":"ok","mode_changed":false,"evaluated_targets":0,"target_changes":[]}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(ProfileDiffV2.self, from: empty).sampleReading, "未比较样本路由")
+    }
+
     @MainActor
     func testTwoDevicesReviewCancelReplayAndUndoRemainsALocalEdit() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -90,7 +140,7 @@ final class ProfileSyncTests: XCTestCase {
         await b.startLocalRuntime()
         XCTAssertFalse(b.isLocalRuntimeRunning)
         XCTAssertNil(b.currentProfile)
-        await b.acceptSyncReview(id: initial.id)
+        await b.acceptSyncReview(id: initial.id, request: pull, exchange: v1.transfer(local: nil, previous: nil))
         XCTAssertEqual(b.currentProfile?.bytes, Self.first)
         XCTAssertEqual(try Data(contentsOf: bState), v1.state)
 
@@ -111,10 +161,10 @@ final class ProfileSyncTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: bState), v1.state)
         await b.syncProfile(pull, session: session, exchange: update)
         let reviewed = try XCTUnwrap(b.syncReview)
-        await b.acceptSyncReview(id: cancelled.id)
+        await b.acceptSyncReview(id: cancelled.id, request: pull, exchange: update)
         XCTAssertEqual(b.syncReview?.id, reviewed.id)
         XCTAssertEqual(try Data(contentsOf: bState), v1.state)
-        await b.acceptSyncReview(id: reviewed.id)
+        await b.acceptSyncReview(id: reviewed.id, request: pull, exchange: update)
         XCTAssertEqual(b.currentProfile?.bytes, Self.second)
         XCTAssertNotEqual(b.sessionRevision, session)
         XCTAssertFalse(b.isLocalRuntimeRunning)
@@ -126,7 +176,10 @@ final class ProfileSyncTests: XCTestCase {
         let undo = try XCTUnwrap(b.syncReview)
         XCTAssertTrue(undo.reverting)
         XCTAssertEqual(undo.profile.bytes, Self.first)
-        await b.acceptSyncReview(id: undo.id)
+        await b.acceptSyncReview(id: undo.id, request: nil) { _, _ in
+            XCTFail("Offline undo must not contact storage")
+            throw ProfileSync.Failure.invalid
+        }
         XCTAssertEqual(b.currentProfile?.bytes, Self.first)
         XCTAssertNil(b.syncUndoSession)
         XCTAssertEqual(try Data(contentsOf: bState), v2.state)
@@ -164,7 +217,7 @@ final class ProfileSyncTests: XCTestCase {
         XCTAssertTrue(remote.comparisonOnly)
         XCTAssertEqual(remote.diff?.old_profile_id, v1.bytes.sha256Hex)
         XCTAssertEqual(remote.diff?.new_profile_id, v3.bytes.sha256Hex)
-        await b.acceptSyncReview(id: remote.id)
+        await b.acceptSyncReview(id: remote.id, request: nil)
         b.discardSyncReview(id: remote.id)
         XCTAssertEqual(b.currentProfile?.bytes, Self.first)
         XCTAssertEqual(try Data(contentsOf: aState), v3.state)
@@ -196,6 +249,9 @@ final class ProfileSyncTests: XCTestCase {
         XCTAssertEqual(store.syncRetry, .pull)
         XCTAssertFalse((store.syncMessage ?? "").contains(request.secret))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: state.deletingLastPathComponent().path).isEmpty)
+        store.syncFormEdited()
+        XCTAssertNil(store.syncRetry)
+        XCTAssertNil(store.syncMessage)
         await store.syncProfile(request, session: session) { stage, _ in
             XCTAssertEqual(try Data(contentsOf: stage.appendingPathComponent("profile.yaml")), Self.first)
             try Self.second.write(to: stage.appendingPathComponent("profile.remote-v2.yaml"))
@@ -212,12 +268,14 @@ final class ProfileSyncTests: XCTestCase {
         XCTAssertNotNil(review.diff)
         XCTAssertEqual(review.profile.bytes, Self.second)
         XCTAssertFalse(store.canAcceptSyncReview)
-        await store.acceptSyncReview(id: review.id)
+        await store.acceptSyncReview(id: review.id, request: nil)
         store.discardSyncReview(id: review.id)
         XCTAssertEqual(store.currentProfile?.bytes, Self.first)
         XCTAssertEqual(store.sessionRevision, session)
         XCTAssertEqual(try Data(contentsOf: file), Self.first)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: state.deletingLastPathComponent().path).isEmpty)
+        store.syncFormEdited()
+        XCTAssertFalse(store.canCompareSync(request))
         let output = review.origin + (store.syncMessage ?? "") + store.redactedDiagnosticsString() + state.path
         for credential in [request.username, request.secret, request.password] { XCTAssertFalse(output.contains(credential)) }
         print("CN_APPLE_SYNC_S3_CONFLICT_RETRY_PRIVACY_OK")
@@ -238,7 +296,8 @@ final class ProfileSyncTests: XCTestCase {
         push.action = .push
         await store.syncProfile(push, session: store.sessionRevision, exchange: v1.transfer(local: Self.first, previous: nil, push: true))
         await store.syncProfile(request, session: store.sessionRevision, exchange: v2.transfer(local: Self.first, previous: v1.state))
-        await store.acceptSyncReview(id: try XCTUnwrap(store.syncReview?.id))
+        await store.acceptSyncReview(id: try XCTUnwrap(store.syncReview?.id), request: request,
+                                     exchange: v2.transfer(local: Self.first, previous: v1.state))
         XCTAssertEqual(store.currentProfile?.bytes, Self.second)
         let session = store.sessionRevision
         let next = v3.transfer(local: Self.second, previous: v2.state)
@@ -251,7 +310,7 @@ final class ProfileSyncTests: XCTestCase {
             case "settings": try Data(#"{"ipv6":true}"#.utf8).write(to: settings)
             default: break
             }
-            let confirmation = Task { @MainActor in await store.acceptSyncReview(id: id) }
+            let confirmation = Task { @MainActor in await store.acceptSyncReview(id: id, request: request, exchange: next) }
             if change == "cancel" { confirmation.cancel() }
             await confirmation.value
             XCTAssertEqual(store.currentProfile?.bytes, Self.second)
@@ -267,8 +326,8 @@ final class ProfileSyncTests: XCTestCase {
         await store.syncProfile(request, session: session, exchange: next)
         let rejected = try XCTUnwrap(store.syncReview)
         XCTAssertFalse(store.canAcceptSyncReview)
-        await store.acceptSyncReview(id: rejected.id)
-        XCTAssertFalse((store.syncMessage ?? "").contains("已离线应用"))
+        await store.acceptSyncReview(id: rejected.id, request: request, exchange: next)
+        XCTAssertFalse((store.syncMessage ?? "").contains("已核对远端并应用"))
         XCTAssertEqual(store.currentProfile?.bytes, Self.second)
         XCTAssertEqual(try Data(contentsOf: state), v2.state)
         store.discardSyncReview(id: rejected.id)
@@ -276,6 +335,71 @@ final class ProfileSyncTests: XCTestCase {
         await store.reviewSyncUndo(session: session)
         XCTAssertEqual(store.syncReview?.profile.bytes, Self.first)
         print("CN_APPLE_SYNC_STALE_REFUSAL_PRESERVES_UNDO_OK")
+    }
+
+    @MainActor
+    func testConfirmRequiresSameDestinationVersionAndContentAndPreservesUndo() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for provider in ["webdav", "s3"] {
+            var request = Self.vault
+            if provider == "s3" {
+                request.provider = provider
+                request.endpoint = "https://storage.example.invalid"
+                request.region = "us-east-1"
+                request.bucket = "user-vault"
+                request.key = "profile.cns"
+            }
+            let dir = root.appendingPathComponent(provider)
+            let store = try await device(dir)
+            let state = try baseline(dir, request: request)
+            let first = try Version(Self.first, tag: "226122", request: request)
+            let second = try Version(Self.second, tag: "226222", request: request)
+            let third = try Version(Self.third, tag: "226322", request: request)
+            let retagged = try Version(Self.third, tag: "226422", request: request)
+            for (version, previous) in [(first, nil as Version?), (second, first)] {
+                let transfer = version.transfer(local: previous?.bytes, previous: previous?.state)
+                await store.syncProfile(request, session: store.sessionRevision, exchange: transfer)
+                await store.acceptSyncReview(id: try XCTUnwrap(store.syncReview?.id), request: request, exchange: transfer)
+                XCTAssertEqual(store.currentProfile?.bytes, version.bytes)
+            }
+            let session = store.sessionRevision
+            XCTAssertEqual(store.syncUndoSession, session)
+            let pull = third.transfer(local: second.bytes, previous: second.state)
+            for scenario in ["target", "push", "tag", "bytes", "conflict", "offline"] {
+                await store.syncProfile(request, session: session, exchange: pull)
+                let id = try XCTUnwrap(store.syncReview?.id)
+                var confirmation = request
+                if scenario == "target" { confirmation.username += "-other" }
+                if scenario == "push" { confirmation.action = .push }
+                await store.acceptSyncReview(id: id, request: confirmation) { stage, payload in
+                    switch scenario {
+                    case "tag":
+                        let changed = stage.appendingPathComponent("profile.yaml.sync.json")
+                        _ = try pull(stage, payload)
+                        try retagged.state.write(to: changed, options: .atomic)
+                        return .pulled
+                    case "bytes":
+                        _ = try pull(stage, payload)
+                        try first.bytes.write(to: stage.appendingPathComponent("profile.yaml"), options: .atomic)
+                        return .pulled
+                    case "conflict": return .conflict
+                    case "offline": throw URLError(.timedOut, userInfo: [NSLocalizedDescriptionKey: Self.vault.secret])
+                    default: XCTFail("Wrong target or action reached storage"); throw ProfileSync.Failure.invalid
+                    }
+                }
+                XCTAssertNil(store.syncReview)
+                XCTAssertEqual(store.sessionRevision, session)
+                XCTAssertEqual(store.currentProfile?.bytes, second.bytes)
+                XCTAssertEqual(try Data(contentsOf: state), second.state)
+                XCTAssertEqual(store.syncUndoSession, session)
+                XCTAssertFalse((store.syncMessage ?? "").contains(Self.vault.secret))
+                if scenario != "target" && scenario != "push" { XCTAssertEqual(store.syncRetry, .pull) }
+            }
+            await store.reviewSyncUndo(session: session)
+            XCTAssertEqual(store.syncReview?.profile.bytes, first.bytes)
+        }
+        print("CN_APPLE_SYNC_RECHECK_DESTINATION_VERSION_CONTENT_UNDO_OK")
     }
 
     @MainActor
