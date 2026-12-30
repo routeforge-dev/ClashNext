@@ -356,6 +356,9 @@ final class InspectorTests: XCTestCase {
         let confirm = app.buttons["confirm-disconnect"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
         capture("Cancel-disconnect", app: app)
+        XCTAssertFalse(toggleRuntime.exists)
+        XCTAssertFalse(app.buttons["home-settings"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["首页"].firstMatch.exists)
         try tapEnabled("取消", in: app)
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         XCTAssertEqual(runtimeBadge.label, endpoint)
