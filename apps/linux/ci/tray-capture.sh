@@ -915,12 +915,15 @@ with_rules() {
 with_rules BAB > "$work/portable/from.yaml"
 with_rules AAB | sed -e 's/^mode: rule$/mode: global/' -e 's/MATCH,Local policy$/MATCH,REJECT/' > "$work/portable/to.yaml"
 ( cd "$work/portable" && sha256sum from.yaml to.yaml ) > "$work/sources.sha256"
+for mode in prefs-save prefs-restore; do mkdir -m 700 -p "$work/portable/$mode/clashnext"; done
+printf '%s\n' '{"mode":"global","ipv6":false,"mixed-port":9134}' > "$work/portable/prefs-save/clashnext/dns-overrides.json"
+printf '%s\n' '{"mode":"rule","ipv6":true,"mixed-port":7201}' > "$work/portable/prefs-restore/clashnext/dns-overrides.json"
 phrase=$(openssl rand -hex 12)
-for mode in save restore; do
+for mode in save restore prefs-save prefs-restore; do
   kill "$app"
   wait "$app" || [[ $? == 143 ]]
   opts=(--profile "$work/portable/from.yaml")
-  if [[ $mode == restore ]]; then opts=(--dark --profile "$work/portable/to.yaml"); fi
+  if [[ $mode == *restore ]]; then opts=(--dark --profile "$work/portable/to.yaml"); fi
   XDG_CONFIG_HOME="$work/portable/$mode" "$binary" "${opts[@]}" --listen 127.0.0.1:0 &
   app=$!
   activate_window '^ClashNext$'

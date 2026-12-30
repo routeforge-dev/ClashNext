@@ -229,6 +229,7 @@ impl Dashboard {
         match event {
             Event::Focus(focused) => self.feeds.focused = focused,
             Event::Open if self.page == Page::Profile && self.can_choose_file() => {
+                self.leave_sync();
                 self.feeds.open = true;
                 self.feeds.note = "";
             }

@@ -1374,7 +1374,8 @@ impl Dashboard {
 
     fn can_start(&self) -> bool {
         !self.pins.blocked() && self.pin_confirm.is_none() && self.pending_selection.is_none()
-            && self.dns_draft.is_none() && start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting || self.service_starting)
+            && self.dns_draft.is_none() && !self.sync.choosing_preferences()
+            && start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting || self.service_starting)
     }
 
     fn can_edit_dns(&self) -> bool {
@@ -3358,6 +3359,7 @@ impl Dashboard {
 
     fn profile(&self) -> Column<'_, Message> {
         if self.feeds.open { return self.feed_page(); }
+        if self.sync.choosing_preferences() { return self.preference_page(); }
         if let Some(review) = self.sync_review() { return review; }
         let scope = if self.managed.is_some() { "托管配置" } else { "仅本次会话" };
         if let Some(Draft::Rules(draft)) = &self.draft { return self.rule_editor(draft, scope); }

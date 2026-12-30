@@ -356,6 +356,93 @@ fn linux_sync_review_account_edits_require_new_secrets() {
     }
 }
 
+#[test]
+fn linux_preferences_identity_separates_accounts_without_exposing_them() {
+    for s3 in [false, true] {
+        let mut form = fields(s3);
+        let (id, label) = preferences::object_id(&form).unwrap();
+        assert!(!label.contains("test-only") && !label.contains(".cns"));
+        form.change(if s3 { 5 } else { 1 }, "different".into());
+        assert_ne!(preferences::object_id(&form).unwrap().0, id);
+    }
+}
+
+#[tokio::test]
+async fn linux_preferences_preserve_manual_pins_recheck_ciphertext_and_undo_offline() {
+    use preferences::{Plan, Reply};
+    use cn_ir::model::RoutingMode;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let vault = root.join("selected.cns");
+    let settings = root.join("dns-overrides.json");
+    let source = b"mode: rule\nproxy-groups: [{name: Main, type: select, proxies: [DIRECT, REJECT]}]\nrules: ['MATCH,Main']\n";
+    let current = || {
+        let mut s = session(root, source);
+        s.settings = dns::Settings::read(&settings).unwrap();
+        s.runtime.select_group("Main", "REJECT").unwrap();
+        s.runtime.set_routing_mode(RoutingMode::Direct);
+        s.generation = s.runtime.policy_generation();
+        s
+    };
+    let mut form = Fields::default();
+    form.provider = Provider::File;
+    form.change(0, vault.to_str().unwrap().into());
+    form.change(7, PASS.into());
+    let keys = || vec!["mode".to_owned(), "dns.ipv6".to_owned()];
+    assert!(Plan::review(current(), keys(), &form, Operation::Push, None).is_err());
+    fs::write(&settings, br#"{"mode":"global","dns.ipv6":false,"mixed-port":9172}"#).unwrap();
+    let upload = Plan::review(current(), keys(), &form, Operation::Push, None).unwrap();
+    assert!(!vault.exists());
+    assert!(matches!(upload.prepare(&form), Ok(Reply::Uploaded)));
+    assert!(upload.prepare(&form).is_err());
+    let original = br#"{"mode":"rule","mixed-port":8213,"allow-lan":false}"#;
+    fs::write(&settings, original).unwrap();
+    let bytes = fs::read(&vault).unwrap();
+    let pull = || Plan::review(current(), vec!["dns.ipv6".into()], &form, Operation::Pull, None).unwrap();
+    let stale = pull();
+    let clear = cn_sync::decrypt(&bytes, PASS.as_bytes()).unwrap();
+    fs::write(&vault, cn_sync::encrypt(&clear, PASS.as_bytes()).unwrap()).unwrap();
+    assert!(stale.prepare(&form).is_err());
+    assert_eq!(fs::read(&settings).unwrap(), original);
+    let late = current();
+    let cancelled = late.cancelled.clone();
+    let review = Plan::review(late, keys(), &form, Operation::Pull, None).unwrap();
+    let Reply::Prepared(stage) = review.prepare(&form).unwrap() else { panic!() };
+    cancelled.store(true, Ordering::Release);
+    assert!(review.commit(&stage).is_err());
+    assert_eq!(fs::read(&settings).unwrap(), original);
+    let race = pull();
+    let Reply::Prepared(stage) = race.prepare(&form).unwrap() else { panic!() };
+    fs::write(&settings, b"{}").unwrap();
+    assert!(race.commit(&stage).is_err());
+    assert_eq!(fs::read(&settings).unwrap(), b"{}");
+    fs::write(&settings, original).unwrap();
+    let adopting = pull();
+    let Reply::Prepared(stage) = adopting.prepare(&form).unwrap() else { panic!() };
+    let adopted = adopting.commit(&stage).unwrap();
+    assert!(adopting.commit(&stage).is_err());
+    assert_eq!(adopted.runtime.manual_selections()["Main"], "REJECT");
+    assert_eq!(adopted.runtime.routing_mode(), RoutingMode::Direct);
+    assert!(!adopted.runtime.snapshot_v2_typed(false).takeover.proxy_listening);
+    assert_eq!(adopted.config.port, 8213);
+    assert_eq!(adopted.settings.mode, Some(RoutingMode::Rule));
+    assert_eq!(adopted.settings.local("dns.ipv6").and_then(serde_json::Value::as_bool), Some(false));
+    let saved = fs::read(&settings).unwrap();
+    let history = adopting.history(&adopted.settings);
+    fs::remove_file(vault).unwrap();
+    fs::write(&settings, b"{}").unwrap();
+    assert!(Plan::review(current(), vec![], &Fields::default(), Operation::Undo, Some(&history)).is_err());
+    fs::write(&settings, saved).unwrap();
+    let undo = Plan::review(current(), vec![], &Fields::default(), Operation::Undo, Some(&history)).unwrap();
+    let Reply::Prepared(stage) = undo.prepare(&Fields::default()).unwrap() else { panic!() };
+    let restored = undo.commit(&stage).unwrap();
+    assert!(restored.settings.local("dns.ipv6").is_none());
+    assert_eq!(restored.config.port, 8213);
+    assert_eq!(restored.runtime.manual_selections()["Main"], "REJECT");
+    assert_eq!(restored.runtime.routing_mode(), RoutingMode::Direct);
+    assert!(!root.join("sync").exists());
+}
+
 #[tokio::test]
 async fn linux_sync_file_creation_restore_recheck_and_detached_undo() {
     let dir = tempfile::tempdir().unwrap();
