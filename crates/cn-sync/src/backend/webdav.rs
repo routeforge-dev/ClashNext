@@ -226,7 +226,6 @@ impl WebDavClient {
             let response = self.request(Some((vault, precondition))).await?;
             match response.status {
                 200 | 201 | 204 => {}
-                401 | 403 => return Err(SyncError::Unauthorized),
                 409 | 412 => return Err(SyncError::Conflict),
                 other => return Err(SyncError::HttpStatus(other)),
             }
@@ -263,7 +262,6 @@ impl WebDavClient {
         }
         match response.status {
             200 => {}
-            401 | 403 => return Err(SyncError::Unauthorized),
             404 => return Err(SyncError::NotFound),
             other => return Err(SyncError::HttpStatus(other)),
         }
@@ -385,6 +383,11 @@ impl WebDavClient {
             let head = read_http_head(&mut reader).await?;
             let status_line = head.split(|&b| b == b'\n').next().ok_or(SyncError::Io)?;
             let status = http_status(status_line.strip_suffix(b"\r").ok_or(SyncError::Io)?)?;
+            // A denied collection probe or post-write read is just as final as
+            // a denied object request. Never retry it as I/O or inspect its body.
+            if matches!(status, 401 | 403) {
+                return Err(SyncError::Unauthorized);
+            }
             if status == 101 || status >= 200 {
                 return Ok(Response {
                     status,

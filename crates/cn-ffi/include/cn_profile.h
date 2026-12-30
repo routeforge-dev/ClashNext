@@ -75,6 +75,8 @@ char *cn_script_cron_get_tick_json(const uint8_t *source, size_t source_len,
 
 /* Blocking: use a worker thread and a trusted, private staging directory.
  * Request is UTF-8 JSON (<= 64 KiB); never accept a request from a profile.
+ * A provider 401/403 includes code="access_denied" alongside error, not status.
+ * After a push, restore access and check status before attempting another write.
  * Use cn_json_free on the returned status. NULL means invalid input/internal error. */
 char *cn_profile_sync_json(const uint8_t *directory, size_t directory_len,
                            const uint8_t *request, size_t request_len);

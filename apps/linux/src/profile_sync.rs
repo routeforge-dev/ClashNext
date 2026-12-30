@@ -23,6 +23,7 @@ const STALE: &str = "来源、会话或同步副本已变化。请重新载入�
 const INVALID: &str = "请选择有明确路由规则的 Clash YAML（最多 8 MiB），不能含内联凭据、节点网卡绑定或路由标记。";
 const ADDRESS: &str = "请核对 HTTPS 目标和账户。地址不能含认证信息、查询或片段。";
 const AUTH: &str = "无法认证，请核对账户、存储密钥和独立加密口令。";
+const DENIED: &str = "存储服务拒绝访问。请核对账户和权限，重新填写凭据。若刚才推送，请先检查状态。";
 const NETWORK: &str = "连接失败，未更新本机基线。推送可能已送达，请先检查状态再重试。";
 const RECHECK_NETWORK: &str = "无法重新读取远端，未采用。请重新拉取并审阅。";
 const REMOTE_CHANGED: &str = "远端版本已变化或被移除，未采用。请重新拉取并审阅。";
@@ -219,7 +220,8 @@ pub(super) enum Outcome {
 fn failure(error: SyncError) -> &'static str {
     match error {
         SyncError::Conflict => CONFLICT,
-        SyncError::Unauthorized | SyncError::HttpStatus(401 | 403) | SyncError::Vault(_) => AUTH,
+        SyncError::Unauthorized => DENIED,
+        SyncError::Vault(_) => "无法验证远端备份，请核对独立加密口令和文件完整性。",
         SyncError::Io | SyncError::HttpStatus(408 | 429 | 500..=599) => NETWORK,
         SyncError::InvalidState => STALE,
         SyncError::InvalidProfile => INVALID,
@@ -425,13 +427,22 @@ impl Form {
         candidate.authorize(review)?;
         Ok(candidate.clone())
     }
+    fn failed(&mut self, note: &'static str, op: Operation) {
+        if note == DENIED { self.fields.clear_auth(); }
+        self.note = note;
+        self.retry = match note {
+            NETWORK => Some(op),
+            RECHECK_NETWORK => Some(Operation::Pull),
+            _ => None,
+        };
+    }
     fn finish(&mut self, nonce: &Arc<()>, result: Result<Arc<Outcome>, &'static str>) -> Option<Arc<Outcome>> {
         let (token, op) = self.pending.as_ref()?;
         if !Arc::ptr_eq(token, nonce) { return None; }
-        self.retry = matches!(result, Err(NETWORK)).then_some(*op);
+        let op = *op;
         self.pending = None;
         match result {
-            Err(note) => { self.note = note; None }
+            Err(note) => { self.failed(note, op); None }
             Ok(reply) => Some(reply),
         }
     }

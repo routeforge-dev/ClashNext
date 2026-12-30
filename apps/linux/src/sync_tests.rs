@@ -180,7 +180,7 @@ async fn linux_sync_review_https_rechecks_etag_and_bytes_before_adoption_on_both
             // retries, is a TLS GET; the user has not authorized a remote write.
             for (status, tag, bytes) in [
                 (200, "v2", &reviewed), (200, "v1", &replacement), (404, "", &reviewed),
-                (503, "", &reviewed), (200, "v1", &reviewed),
+                (503, "", &reviewed), (401, "", &reviewed), (403, "", &reviewed), (200, "v1", &reviewed),
             ] {
                 for (code, revision, data) in [(200, "v1", &reviewed), (status, tag, bytes)] {
                     let mut stream = acceptor.accept(listener.accept().await.unwrap().0).await.unwrap();
@@ -225,10 +225,22 @@ async fn linux_sync_review_https_rechecks_etag_and_bytes_before_adoption_on_both
                 let tx = Transaction::open(active.clone(), form.target().unwrap(), Operation::Pull).unwrap();
                 review(tx.transfer(&*client, PASS.as_bytes()).unwrap())
             };
-            for expected in [REMOTE_CHANGED, REMOTE_CHANGED, REMOTE_CHANGED, RECHECK_NETWORK] {
+            for expected in [REMOTE_CHANGED, REMOTE_CHANGED, REMOTE_CHANGED, RECHECK_NETWORK, DENIED, DENIED] {
                 let (candidate, chosen) = pull();
                 assert!(chosen.source.1.as_slice() == C);
-                assert_eq!(candidate.prepare(&chosen, Some(&*client)).err(), Some(expected));
+                let reason = candidate.prepare(&chosen, Some(&*client)).err().unwrap();
+                assert_eq!(reason, expected);
+                let mut screen = Form::new(false);
+                screen.fields = form.clone();
+                screen.failed(reason, Operation::Pull);
+                if expected == DENIED {
+                    assert!(screen.retry.is_none());
+                    assert!([1, 5, 6, 7].iter().all(|i| screen.fields.values[*i].is_empty()));
+                    assert_eq!(screen.fields.values[0], form.values[0]);
+                } else if expected == RECHECK_NETWORK {
+                    assert!(screen.retry == Some(Operation::Pull));
+                    assert_eq!(screen.fields.values[7], PASS);
+                }
                 assert!(candidate.tx.store.snapshot().unwrap() == before);
                 assert_eq!(active.runtime.policy_generation(), active.generation);
             }
@@ -239,6 +251,25 @@ async fn linux_sync_review_https_rechecks_etag_and_bytes_before_adoption_on_both
             Ok(())
         }).await.unwrap();
         timeout(Duration::from_secs(5), server).await.expect("missing confirmation GET").unwrap();
+    }
+}
+
+#[test]
+fn linux_sync_denial_revokes_only_the_matching_request_and_preserves_the_target() {
+    for s3 in [false, true] {
+        let mut screen = Form::new(false);
+        screen.fields = fields(s3);
+        let target = screen.fields.values[0].clone();
+        let token = Arc::new(());
+        screen.pending = Some((token.clone(), Operation::Push));
+        screen.finish(&Arc::new(()), Err(DENIED));
+        assert_eq!(screen.fields.values[7], PASS);
+        screen.finish(&token, Err(failure(SyncError::Unauthorized)));
+        assert_eq!(screen.note, DENIED);
+        assert!(screen.pending.is_none() && screen.retry.is_none());
+        assert_eq!(screen.fields.values[0], target);
+        assert!([1, 5, 6, 7].iter().all(|i| screen.fields.values[*i].is_empty()));
+        assert_ne!(failure(SyncError::Vault(cn_sync::VaultError)), DENIED);
     }
 }
 
