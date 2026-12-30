@@ -1,6 +1,7 @@
 package zone.routeforge.clashnext.android
 
 import android.content.ActivityNotFoundException
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -18,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -31,21 +33,28 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import java.util.UUID
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import okio.utf8Size
 
 @Composable internal fun SyncEntry(inspector: ProfileInspector) {
-    Action(if (inspector.profile == null) "从 WebDAV / S3 恢复" else "加密同步", enabled = inspector.canOpenSync) {
-        inspector.openSync()
-    }
     // The picker outlives its originating dialog. Keep neither passwords nor
     // pending writes in saved-instance state; a recreated Activity cannot replay one.
     var opening by remember { mutableStateOf<BackupTicket?>(null) }
     var exporting by remember { mutableStateOf<BackupExport?>(null) }
+    var openingPreferences by remember { mutableStateOf(false) }
+    var exportingPreferences by remember { mutableStateOf<PreferenceExport?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val ticket = opening
         opening = null
-        if (uri != null && ticket != null) inspector.openBackup(ticket, BackupTarget.Restore(uri))
+        val preferences = openingPreferences
+        openingPreferences = false
+        if (uri != null && ticket != null) {
+            if (preferences) inspector.openPreferences(ticket, uri)
+            else inspector.openBackup(ticket, BackupTarget.Restore(uri))
+        }
     }
     val creator = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val pending = exporting
@@ -55,22 +64,47 @@ import okio.utf8Size
             else inspector.saveBackup(pending, uri)
         }
     }
-    val available = inspector.canOpenSync && opening == null && exporting == null
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (inspector.profile != null) Action("新建加密备份", Modifier.weight(1f), enabled = available) {
-            inspector.backupTicket()?.let { inspector.openBackup(it, BackupTarget.Export) }
-        }
-        Action("从加密文件恢复", Modifier.weight(1f), enabled = available) {
-            opening = inspector.backupTicket() ?: return@Action
-            try { picker.launch(arrayOf("*/*")) }
-            catch (_: ActivityNotFoundException) {
-                opening = null
-                inspector.feedback = "无法打开系统文件选择器。"
-            }
+    val preferenceCreator = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val pending = exportingPreferences
+        exportingPreferences = null
+        if (pending != null) {
+            if (uri == null) inspector.feedback = "已取消保存偏好文件。"
+            else inspector.savePreferences(pending, uri)
         }
     }
-    if (inspector.canRecoverSync) Action("撤销上次替换", enabled = available) {
-        inspector.openSync(undo = true)
+    fun pick(preferences: Boolean) {
+        opening = (if (preferences) inspector.preferenceTicket() else inspector.backupTicket()) ?: return
+        openingPreferences = preferences
+        try { picker.launch(arrayOf("*/*")) }
+        catch (_: ActivityNotFoundException) {
+            opening = null
+            openingPreferences = false
+            inspector.feedback = "无法打开系统文件选择器。"
+        }
+    }
+    val available = inspector.canOpenPreferences && opening == null && exporting == null && exportingPreferences == null
+    if (inspector.supportsProfileSync) {
+        Action(if (inspector.profile == null) "从 WebDAV / S3 恢复" else "加密同步", enabled = available) {
+            inspector.openSync()
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (inspector.profile != null) Action("新建加密备份", Modifier.weight(1f), enabled = available) {
+                inspector.backupTicket()?.let { inspector.openBackup(it, BackupTarget.Export) }
+            }
+            Action("从加密文件恢复", Modifier.weight(1f), enabled = available) { pick(false) }
+        }
+        if (inspector.canRecoverSync) Action("撤销上次替换", enabled = available) {
+            inspector.openSync(undo = true)
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Action("导出偏好文件", Modifier.weight(1f), enabled = available) {
+            inspector.preferenceTicket()?.let { inspector.openPreferences(it) }
+        }
+        Action("导入偏好文件", Modifier.weight(1f), enabled = available) { pick(true) }
+    }
+    if (inspector.canUndoPreferences) Action("撤销偏好导入", enabled = available) {
+        inspector.preferenceTicket()?.let { inspector.openPreferences(it, undo = true) }
     }
     val session = inspector.syncSession ?: return
     fun close() = inspector.cancelSync(session)
@@ -84,6 +118,17 @@ import okio.utf8Size
                 keyboard?.hide()
                 focus.clearFocus(force = true)
                 close()
+            }
+            if (session.document is PreferenceDocument) {
+                PreferenceForm(inspector, session, session.document, ::closeForm) { pending ->
+                    exportingPreferences = pending
+                    try { preferenceCreator.launch("ClashNext-偏好-${UUID.randomUUID().toString().take(8)}.cns") }
+                    catch (_: ActivityNotFoundException) {
+                        exportingPreferences = null
+                        inspector.feedback = "无法打开系统保存窗口。"
+                    }
+                }
+                return@CompositionLocalProvider
             }
             val review = session.review
             val undo = session.recovery != null
@@ -162,11 +207,92 @@ import okio.utf8Size
     }
 }
 
-@Composable private fun BackupPassword(create: Boolean, busy: Boolean, submit: (String) -> Unit) {
+@Composable private fun PreferenceForm(inspector: ProfileInspector, session: SyncSession, document: PreferenceDocument,
+                                      close: () -> Unit, choose: (PreferenceExport) -> Unit) {
+    val window = LocalWindowInfo.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    // Observe the secure dialog, not the activity window hidden by this dialog.
+    LaunchedEffect(session) {
+        snapshotFlow { window.isWindowFocused }.dropWhile { !it }.first { !it }
+        close()
+    }
+    LaunchedEffect(document) {
+        delay(document.expires - SystemClock.elapsedRealtime())
+        if (inspector.syncSession === session) {
+            close()
+            inspector.feedback = "偏好操作已过期，请重新打开并审阅。"
+        }
+    }
+    val review = document.review
+    val undo = document.recovery != null
+    val title = when {
+        undo -> "撤销偏好导入"
+        review != null -> "审阅所选偏好"
+        document.export -> "导出偏好文件"
+        else -> "导入偏好文件"
+    }
+    key(session, review) {
+        val scroll = rememberScrollState()
+        LaunchedEffect(session.message) { if (session.message.isNotEmpty()) scroll.scrollTo(0) }
+        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(scroll)) {
+            Panel(title, "", TitleInk.Subscriptions) {
+                if (session.message.isNotEmpty()) Text(session.message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                val before = document.before
+                if (review != null) {
+                    for (field in review.selected) {
+                        Text(field.title)
+                        Reading("当前：${field.describe(review.edit.before.value)}　将写入：${field.describe(review.edit.after.value)}")
+                    }
+                    if (review.edit.after.value.routingMode == "direct" && PortablePreference.Mode in review.selected)
+                        Reading("此模式会直连，请确认符合预期。")
+                    Reading(if (undo) "只恢复上述偏好，无需原文件和口令。"
+                        else "确认时将重新核对同一文件和本机设置。仅写入所选项，不启动连接。")
+                    Action(if (undo) "确认撤销偏好" else "确认导入偏好", Modifier.fillMaxWidth(), !inspector.busy, primary = true) {
+                        inspector.confirmPreferences(session, review)
+                    }
+                } else if (before != null && !undo) {
+                    Reading(when {
+                        !document.export -> "选择要导入的项目，右侧为本机当前值。文件中没有所选项时不会导入。"
+                        PortablePreference.entries.none { it.value(before.value) != null } ->
+                            "目前全部跟随订阅。请先在工具与设置中保存路由模式或网络与 DNS 偏好。"
+                        else -> "仅可导出本机明确设置的偏好。跟随订阅的项目不可选。"
+                    })
+                    for (field in PortablePreference.entries) {
+                        val checked = field in document.selected
+                        val enabled = !inspector.busy && (!document.export || field.value(before.value) != null)
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .toggleable(checked, enabled = enabled, role = Role.Checkbox) {
+                                document.toggle(field, it)
+                                session.message = ""
+                            }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Checkbox(checked, onCheckedChange = null, enabled = enabled)
+                            Text("${field.title} / ${field.describe(before.value)}")
+                        }
+                    }
+                    Reading("已选 ${document.selected.size} 项 / 不含配置原文、端口、地址或授权。")
+                    if (document.selected.isNotEmpty()) {
+                        BackupPassword(document.export, inspector.busy, preferences = true) { password ->
+                            keyboard?.hide()
+                            focus.clearFocus(force = true)
+                            inspector.submitPreferences(session, password, choose)
+                        }
+                    }
+                }
+                Action(if (review == null) "取消偏好操作" else "保留当前偏好", Modifier.fillMaxWidth(), onClick = close)
+            }
+        }
+    }
+}
+
+@Composable private fun BackupPassword(create: Boolean, busy: Boolean, preferences: Boolean = false, submit: (String) -> Unit) {
     var password by remember { mutableStateOf("") }
     var repeated by remember { mutableStateOf("") }
-    Reading(if (create) "只备份当前 Clash 原文，包含注释。不要在配置中放入密钥。请另存口令，丢失后无法找回。"
-        else "请输入此 .cns 文件的独立加密口令。验证后先审阅，不会自动连接。")
+    Reading(when {
+        preferences && create -> "新建独立加密偏好文件。请另存口令，丢失后无法找回。"
+        create -> "只备份当前 Clash 原文，包含注释。不要在配置中放入密钥。请另存口令，丢失后无法找回。"
+        else -> "请输入此 .cns 文件的独立加密口令。验证后先审阅，不会自动连接。"
+    })
     @Composable fun field(label: String, value: String, change: (String) -> Unit) {
         OutlinedTextField(value, change, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
             label = { Text(label) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),

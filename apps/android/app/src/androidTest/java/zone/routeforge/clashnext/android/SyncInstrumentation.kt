@@ -3,6 +3,7 @@ package zone.routeforge.clashnext.android
 import android.app.Application
 import android.app.Instrumentation
 import android.content.ContentValues
+import android.net.Uri
 import android.provider.MediaStore
 import android.util.Log
 import java.io.File
@@ -341,6 +342,171 @@ private fun Instrumentation.exerciseDocuments(root: File, first: ByteArray, seco
         check(BackupDocuments.transform(ByteArray(LIMIT + 62), password, true) == null)
         Log.i("ClashNextVPN", "profile documents: JNI, MediaStore create, readback, no overwrite, authentication, re-encryption refusal, removed file, managed source and offline undo verified")
     } finally { if (!removedFromProvider) resolver.delete(uri, null, null) }
+}
+
+private val SyncSession.preferences get() = document as PreferenceDocument
+
+internal fun Instrumentation.exercisePreferenceDocuments() {
+    val root = File(targetContext.cacheDir, UUID.randomUUID().toString())
+    val yaml = "mode: rule\nrules: ['MATCH,DIRECT']\n".encodeToByteArray()
+    val client = SyncPeer(this, root, false, yaml)
+    val model = client.model
+    val original = checkNotNull(model.profile)
+    val state = checkpoint(false, 1, yaml)
+    client.cancel(client.exchange(SyncOperation.Push, yaml, null, "pushed", next = state))
+    val calls = client.calls
+    val settings = File(root, "runtime-settings.json")
+    val choices = File(root, "selections-${original.sourceId}.json").apply { writeText("{}") }
+    val mode = PortablePreference.Mode
+    val dns = PortablePreference.DnsIPv6
+    val resolver = targetContext.contentResolver
+    val password = "fixtureonly"
+    val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, backupValues()))
+    var removed = false
+    fun open(source: Uri? = null, undo: Boolean = false): SyncSession {
+        client.act { model.openPreferences(checkNotNull(model.preferenceTicket()), source, undo) }
+        val session = checkNotNull(model.syncSession)
+        check(model.connectableProfile == null && session.preferences.before != null)
+        if (!undo) check(session.preferences.selected.isEmpty() && session.preferences.review == null)
+        return session
+    }
+    fun submit(session: SyncSession, key: String = password) = client.act {
+        model.submitPreferences(session, key) { error("Unexpected export") }
+    }
+    fun select(session: SyncSession, vararg keys: PortablePreference) = client.act {
+        for (key in keys) session.preferences.toggle(key, true)
+    }
+    fun review(vararg keys: PortablePreference): SyncSession {
+        val session = open(uri)
+        select(session, *keys)
+        submit(session)
+        check(checkNotNull(session.preferences.review).selected == keys.toSet())
+        return session
+    }
+    fun adopt(session: SyncSession, review: PreferenceReview = checkNotNull(session.preferences.review)) =
+        client.act { model.confirmPreferences(session, review) }
+    fun replace(bytes: ByteArray) = checkNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
+    fun isolated() {
+        client.retained(original, state)
+        check(client.managed.readBytes().contentEquals(yaml) && choices.readText() == "{}" && client.calls == calls)
+        check(!model.canRecoverSync && model.localOnly && Tunnel.session == null && Tunnel.state.value.phase == Phase.Offline)
+    }
+    try {
+        val values = """{"mode":"global","dns.ipv6":false,"mixed-port":20123,"dns.listen":"127.0.0.1:1055"}"""
+        settings.writeText(values)
+        val from = open()
+        submit(from)
+        select(from, PortablePreference.NetworkIPv6)
+        check(from.preferences.selected.isEmpty() && model.syncSession === from)
+        select(from, mode, dns)
+        var pending: PreferenceExport? = null
+        client.act { model.submitPreferences(from, password) { pending = it } }
+        val export = checkNotNull(pending)
+        check(model.syncSession == null && model.canOpenSync)
+        client.act { model.savePreferences(export, uri) }
+        check("已新建并回读" in model.feedback && settings.readText() == values)
+        val vault = BackupDocuments.read(resolver, uri, BackupDocuments.MAX_PREFERENCES)
+        check(vault.contentEquals(export.vault) && vault.decodeToString(0, 4) == "CNS1")
+        val decoded = JSONObject(checkNotNull(BackupDocuments.preferences(vault, setOf(mode, dns), password, true)).decodeToString())
+        check(decoded.length() == 2 && decoded.get("mode") == "global" && decoded.get("dns.ipv6") == false)
+        check(BackupDocuments.transform(vault, password, true) == null)
+        val profileVault = checkNotNull(BackupDocuments.transform(yaml, password, false))
+        check(BackupDocuments.preferences(profileVault, setOf(mode), password, true) == null)
+        val key = password.encodeToByteArray()
+        val keys = """["mode"]""".encodeToByteArray()
+        for (invalid in listOf("[]", """["mode","mode"]""", """["mixed-port"]""", " ".repeat(513))) {
+            check(NativeProfile.preferencesBackup(false, values.encodeToByteArray(), invalid.encodeToByteArray(), key) == null)
+        }
+        check(NativeProfile.preferencesBackup(true, ByteArray(65621), keys, key) == null)
+        check(NativeProfile.preferencesBackup(false, ByteArray(65537), keys, key) == null)
+        check(BackupDocuments.encryptPreferences(export.before.value, setOf(mode), "界".repeat(342)) == null)
+        val different = checkNotNull(BackupDocuments.encryptPreferences(export.before.value, setOf(mode, dns), password))
+        check(!different.contentEquals(vault))
+        replace(different)
+        client.act { model.savePreferences(export, uri) }
+        check("无法确认" in model.feedback && BackupDocuments.read(resolver, uri).contentEquals(different))
+        replace(vault)
+        val bad = open(uri)
+        submit(bad)
+        check(bad.preferences.review == null && bad.preferences.selected.isEmpty())
+        select(bad, mode)
+        submit(bad, "wrong")
+        check(bad.preferences.review == null && "无法验证偏好" in bad.message)
+        select(bad, PortablePreference.NetworkIPv6)
+        submit(bad)
+        check(bad.preferences.review == null && "无法验证偏好" in bad.message)
+        client.cancel(bad)
+        check(settings.delete())
+        val absent = review(dns)
+        check(checkNotNull(absent.preferences.review).edit.after.value.ipv6 == false)
+        settings.writeText("{}")
+        adopt(absent)
+        check(settings.readText() == "{}" && !model.canUndoPreferences && model.syncSession == null)
+        check(settings.delete())
+        adopt(review(dns))
+        check(JSONObject(settings.readText()).get("dns.ipv6") == false)
+        adopt(open(undo = true))
+        check(!settings.exists() && !model.canUndoPreferences)
+
+        val local = """{"mixed-port":21879,"ipv6":true,"dns.ipv6":true,"mode":"rule"}"""
+        settings.writeText(local)
+        val cancelled = review(mode)
+        val stale = checkNotNull(cancelled.preferences.review)
+        client.cancel(cancelled)
+        val changed = review(mode)
+        adopt(changed, stale)
+        check(model.syncSession === changed && cancelled.preferences.review == null)
+        replace(different)
+        adopt(changed)
+        check(settings.readText() == local && !model.canUndoPreferences && model.syncSession == null)
+        val modified = review(mode)
+        client.managed.writeText("# another writer\n" + yaml.decodeToString())
+        adopt(modified)
+        check(settings.readText() == local && !model.canUndoPreferences && model.syncSession == null)
+        client.managed.writeBytes(yaml)
+        val external = review(mode)
+        val newer = local.replace("21879", "21880")
+        settings.writeText(newer)
+        adopt(external)
+        check(settings.readText() == newer && !model.canUndoPreferences && model.syncSession == null)
+        settings.writeText(local)
+        val accepted = review(mode)
+        val edit = checkNotNull(accepted.preferences.review).edit
+        check(edit.before.value.routingMode == "rule" && edit.after.value == edit.before.value.copy(routingMode = "global"))
+        adopt(accepted)
+        val applied = settings.readText()
+        check(RuntimePreferences(root).snapshot().value == edit.after.value && model.runtimeSettings == edit.after.value)
+        check(JSONObject(applied).length() == 4 && model.canUndoPreferences && model.syncSession == null)
+        check(BackupDocuments.read(resolver, uri).contentEquals(different))
+        check(resolver.delete(uri, null, null) == 1)
+        removed = true
+        isolated()
+        val undo = open(undo = true)
+        settings.writeText(newer)
+        adopt(undo)
+        check(settings.readText() == newer && model.canUndoPreferences && model.syncSession == null)
+        settings.writeText(applied)
+        adopt(open(undo = true))
+        check(!model.canUndoPreferences && RuntimePreferences(root).snapshot().value == edit.before.value)
+        isolated()
+        check(root.walkTopDown().filter { it.isFile }.none { password in it.readText() })
+
+        // The inspector picks this synthetic file through DocumentsUI, not an injected URI.
+        val fixture = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, backupValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "prefs.cns")
+        }))
+        try {
+            checkNotNull(resolver.openOutputStream(fixture, "w")).use { it.write(vault) }
+            check(resolver.update(fixture, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) == 1)
+        } catch (failure: Exception) {
+            resolver.delete(fixture, null, null)
+            throw failure
+        }
+        Log.i("ClashNextVPN", "preference documents: JNI, MediaStore, explicit false, mode-only import, preserved ports and IPv6, type isolation, stale files, offline undo verified")
+    } finally {
+        if (!removed) resolver.delete(uri, null, null)
+        root.deleteRecursively()
+    }
 }
 
 internal fun Instrumentation.exerciseProfileSync() {

@@ -621,6 +621,78 @@ def exercise_settings_replacement():
     print('settings replacement: editor reread, stale save rejected, file unchanged', flush=True)
 
 
+def exercise_preference_documents():
+    adb, click, app = fixture.adb, fixture.click, fixture.app
+    settings = 'no_backup/runtime-settings.json'
+    before = json.loads(private_file(settings))
+    if 'mode' in before or 'dns.ipv6' in before:
+        raise RuntimeError('Preference UI requires inherited routing and DNS')
+
+    def row(text, checked=False, enabled=True):
+        def match(node):
+            if (node.get('package') != fixture.PACKAGE or node.get('checkable') != 'true'
+                    or node.get('checked') != str(checked).lower() or node.get('enabled') != str(enabled).lower()
+                    or (enabled and node.get('clickable') != 'true')):
+                return False
+            if not any(fixture.label(child) == text for child in node.iter('node')):
+                return False
+            left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+            return min(right - left, bottom - top) >= 48 * 2.25
+        return fixture.wait(match, 'accessible preference row ' + text)
+
+    def masked(node):
+        return (node.get('package') == fixture.PACKAGE and node.get('password') == 'true'
+                and node.get('class') == 'android.widget.EditText')
+
+    app('导入偏好文件', scroll=True)
+    fixture.choose('导入偏好文件', 'prefs.cns')
+    app('已选 0 项')
+    if any(masked(n) or fixture.label(n) == '解密并审阅' for n in fixture.tree()):
+        raise RuntimeError('Empty selection exposed a preference submission')
+    row('DNS IPv6 / 跟随订阅')
+    fixture.tap(row('路由模式 / 跟随订阅'))
+    row('路由模式 / 跟随订阅', checked=True)
+    fixture.tap(fixture.wait(masked, 'protected preference password', scroll=True))
+    # Test-only passphrase via stdin: never echo it through a failing command line.
+    subprocess.run(['adb', '-e', 'shell', '-T'], input=b'input text fixtureonly\n', check=True, timeout=30,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    click('解密并审阅', scroll=True)
+    app('审阅所选偏好')
+    app('当前：跟随订阅')
+    app('将写入：全局')
+    if json.loads(private_file(settings)) != before or any(masked(n) for n in fixture.tree()):
+        raise RuntimeError('Review saved preferences early or retained a credential field')
+    click('确认导入偏好')
+    app('已导入并回读所选偏好')
+    if json.loads(private_file(settings)) != {**before, 'mode': 'global'}:
+        raise RuntimeError('Mode-only UI import changed other overrides')
+    # Secure dialogs are never captured. Both images show only the profile-page outcome.
+    capture('preferences-imported', True, SYSTEM_CONTROLS)
+    click('导出偏好文件', scroll=True)
+    app('已选 0 项')
+    row('DNS IPv6 / 跟随订阅', enabled=False)
+    fixture.tap(row('路由模式 / 全局'))
+    app('再次输入口令', scroll=True)
+    if sum(masked(n) for n in fixture.tree()) != 2:
+        raise RuntimeError('Preference export requires two protected fields')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    fixture.wait(lambda n: 'launcher' in n.get('package', '').lower(), 'launcher after leaving preference form')
+    adb('shell', 'am', 'start', '-W', '--activity-single-top', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
+    app('已取消偏好操作，本机设置未改变。')
+    if any(masked(n) or fixture.label(n) == '取消偏好操作' for n in fixture.tree()):
+        raise RuntimeError('Preference form remained authorized after losing foreground')
+    click('撤销偏好导入', scroll=True)
+    app('当前：全局')
+    app('将写入：跟随订阅')
+    click('确认撤销偏好')
+    app('已离线撤销偏好导入。')
+    app('节点 1 · 策略组 2 · 规则 3')
+    if json.loads(private_file(settings)) != before:
+        raise RuntimeError('Preference undo did not restore inheritance')
+    capture('preferences-undone', True, SYSTEM_CONTROLS)
+    print('preference documents UI: picker, empty selection, accessible rows, mode-only review, masked export, pause cancellation and offline undo verified', flush=True)
+
+
 def exercise_overrides():
     adb, click, app = fixture.adb, fixture.click, fixture.app
     settings = 'no_backup/runtime-settings.json'
@@ -1431,7 +1503,7 @@ def main():
     fixture.publish('mode: global\nallow-lan: true\n' + profile.replace('DOMAIN,example.org,B', 'DOMAIN,updated.test,B'), 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'profile documents:', 'session probes:',
-                   'desktop backup Windows:', 'desktop backup Linux:',
+                   'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
                    'storage denial S3:', 'storage denial WebDAV:',
                    'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'VPN route requirements:', 'VPN preflight:', 'local certificate:',
@@ -1527,6 +1599,7 @@ def main():
     app('已取消文件操作，当前配置未改变。')
     app('节点 1 · 策略组 2 · 规则 3')
     print('profile documents UI: system picker cancellation and protected export form preserved the session', flush=True)
+    exercise_preference_documents()
     click('编辑源文本', scroll=True)
     click('规则列表')
     app('规则总数 / 3')

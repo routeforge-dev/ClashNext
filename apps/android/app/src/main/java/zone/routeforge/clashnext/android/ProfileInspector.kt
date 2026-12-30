@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ContentResolver
 import android.net.Uri
 import android.net.VpnService
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +27,7 @@ internal object NativeProfile {
     external fun runtimeProfile(format: Int, profile: ByteArray, settings: ByteArray, includeProfile: Boolean): ByteArray?
     external fun syncProfile(directory: ByteArray, request: ByteArray): ByteArray?
     external fun backup(restore: Boolean, input: ByteArray, password: ByteArray): ByteArray?
+    external fun preferencesBackup(restore: Boolean, input: ByteArray, selection: ByteArray, password: ByteArray): ByteArray?
     external fun manageCa(directory: ByteArray, request: ByteArray): ByteArray?
     external fun moduleLibrary(directory: ByteArray, profile: ByteArray, request: ByteArray, expected: ByteArray?): ByteArray?
     external fun moduleRemote(directory: ByteArray, profile: ByteArray, request: ByteArray, expected: ByteArray?): ByteArray?
@@ -821,6 +823,7 @@ internal class ProfileInspector internal constructor(application: Application, p
         private set(value) {
             syncSession = null
             syncRecovery = null
+            preferenceRecovery = null
             selectedProfile = value
             closeModules()
             selections = null
@@ -962,8 +965,9 @@ internal class ProfileInspector internal constructor(application: Application, p
         private set
     private var syncRecovery by mutableStateOf<SyncRecovery?>(null)
     val canRecoverSync get() = syncRecovery != null
-    val canOpenSync get() = !busy && syncSession == null && subscriptionOffline && subscriptions.review == null &&
-        profile?.let { it.format == 0 && !it.sampleOnly && it.moduleBase == null } != false
+    val supportsProfileSync get() = profile?.let { it.format == 0 && !it.sampleOnly && it.moduleBase == null } != false
+    val canOpenPreferences get() = !busy && syncSession == null && subscriptionOffline && subscriptions.review == null
+    val canOpenSync get() = canOpenPreferences && supportsProfileSync
 
     fun openSync(undo: Boolean = false) {
         if (!canOpenSync) return
@@ -985,10 +989,11 @@ internal class ProfileInspector internal constructor(application: Application, p
         }
     }
 
-    fun backupTicket(): BackupTicket? = if (canOpenSync) BackupTicket(profile, localOnly, Tunnel.generation) else null
+    fun preferenceTicket(): BackupTicket? = if (canOpenPreferences) BackupTicket(profile, localOnly, Tunnel.generation) else null
+    fun backupTicket(): BackupTicket? = if (supportsProfileSync) preferenceTicket() else null
 
     fun openBackup(ticket: BackupTicket, target: BackupTarget) {
-        if (!ticket.matches(this) || (target == BackupTarget.Export && ticket.original == null)) return
+        if (!ticket.matches(this) || target is PreferenceDocument || (target == BackupTarget.Export && ticket.original == null)) return
         syncSession = SyncSession(ticket.original, ticket.local, ticket.generation, document = target)
     }
 
@@ -1054,14 +1059,150 @@ internal class ProfileInspector internal constructor(application: Application, p
         }
     }
 
+    private var preferenceRecovery by mutableStateOf<PreferenceRecovery?>(null)
+    val canUndoPreferences get() = preferenceRecovery != null
+
+    fun openPreferences(ticket: BackupTicket, uri: Uri? = null, undo: Boolean = false) {
+        if (!ticket.matchesPreferences(this) || (undo && uri != null)) return
+        val recovery = if (undo) preferenceRecovery ?: return else null
+        val document = PreferenceDocument(uri, recovery)
+        val session = SyncSession(ticket.original, ticket.local, ticket.generation, document = document)
+        syncSession = session
+        syncWork(session) {
+            val before = withContext(Dispatchers.IO) {
+                document.revision = session.original?.let { syncRevision(it.bytes) }
+                checkSyncSource(session, document.revision)
+                if (recovery == null) preferences.snapshot(saved) else {
+                    if (recovery.revision != document.revision) throw SettingsConflict()
+                    preferences.checkVersion(recovery.expected)
+                    recovery.expected
+                }
+            }
+            checkSyncSession(session)
+            saved = before
+            document.before = before
+            if (recovery != null) {
+                val edit = withContext(Dispatchers.IO) {
+                    preferences.preview(session.original, before) { it.mergePortable(recovery.previous) }
+                }
+                checkSyncSession(session)
+                document.review = PreferenceReview(edit, document.selected, null)
+            }
+            session.message = ""
+        }
+    }
+
+    fun submitPreferences(session: SyncSession, password: String, choose: (PreferenceExport) -> Unit) {
+        val document = session.document as? PreferenceDocument ?: return
+        val before = document.before ?: return
+        val selected = document.selected
+        if (selected.isEmpty() || document.recovery != null || document.review != null) return
+        syncWork(session) {
+            val uri = document.uri
+            if (uri == null) {
+                val vault = withContext(Dispatchers.IO) {
+                    val encrypted = BackupDocuments.encryptPreferences(before.value, selected, password)
+                        ?: throw InputFailure("无法加密，请核对口令和所选本机偏好。")
+                    checkSyncSource(session, document.revision)
+                    preferences.checkVersion(before)
+                    encrypted
+                }
+                checkSyncSession(session)
+                if (document.selected != selected) throw SettingsConflict()
+                syncSession = null
+                feedback = "请选择新偏好文件的保存位置。"
+                choose(PreferenceExport(BackupTicket(session.original, session.local, session.generation),
+                    document.revision, before, vault, document.expires))
+            } else {
+                val review = withContext(Dispatchers.IO) {
+                    val vault = BackupDocuments.read(getApplication<Application>().contentResolver, uri, BackupDocuments.MAX_PREFERENCES)
+                    val bytes = BackupDocuments.preferences(vault, selected, password, restore = true)
+                        ?: throw InputFailure("无法验证偏好，请核对口令、文件和所选项目。文件必须包含全部所选项。")
+                    val json = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
+                    check(json.length() == selected.size)
+                    val values = selected.associateWith { json.get(it.key) }
+                    val edit = preferences.preview(session.original, before) { it.mergePortable(values) }
+                    checkSyncSource(session, document.revision)
+                    preferences.checkVersion(before)
+                    PreferenceReview(edit, selected, vault)
+                }
+                checkSyncSession(session)
+                if (document.selected != selected) throw SettingsConflict()
+                document.review = review
+                session.message = ""
+            }
+        }
+    }
+
+    fun savePreferences(export: PreferenceExport, uri: Uri) {
+        val ticket = export.ticket
+        if (!ticket.matchesPreferences(this)) {
+            feedback = "配置或连接已变化，未写入偏好文件。"
+            return
+        }
+        work {
+            try {
+                withContext(Dispatchers.IO) {
+                    BackupDocuments.write(getApplication<Application>().contentResolver, uri, export.vault) {
+                        ticket.original?.let { checkManagedVersion(it) }
+                        preferences.checkVersion(export.before)
+                        if (profile !== ticket.original || ticket.original?.let { syncRevision(it.bytes) } != export.revision ||
+                            ticket.generation != Tunnel.generation || !subscriptionOffline || ticket.local != preferences.localOnly() ||
+                            ticket.local != localOnly || SystemClock.elapsedRealtime() >= export.expires) throw SettingsConflict()
+                    }
+                }
+                feedback = "已新建并回读加密偏好文件。"
+            } catch (e: CancellationException) { throw e }
+            catch (_: SettingsConflict) { feedback = "偏好导出已过期或设置已变化，未写入。" }
+            catch (_: Exception) { feedback = "无法确认偏好文件保存结果，未覆盖非空文件。请检查新文件。" }
+        }
+    }
+
+    fun confirmPreferences(session: SyncSession, review: PreferenceReview) {
+        val document = session.document as? PreferenceDocument ?: return
+        if (document.review !== review) return
+        val recovery = document.recovery
+        val before = review.edit.before
+        syncWork(session) {
+            withContext(Dispatchers.IO) {
+                preferences.publishPortable(session.original, review.edit, recovery?.missing == true, checkFiles = {
+                    document.uri?.let { uri ->
+                        val current = BackupDocuments.read(getApplication<Application>().contentResolver, uri, BackupDocuments.MAX_PREFERENCES)
+                        if (!current.contentEquals(review.vault)) throw SettingsConflict()
+                    }
+                    checkSyncSource(session, document.revision)
+                }, checkSession = {
+                    checkSyncSession(session)
+                    if (document.review !== review || document.selected != review.selected || document.before !== before ||
+                        saved !== before || (recovery != null && recovery !== preferenceRecovery)) throw SettingsConflict()
+                }) { after ->
+                    saved = after
+                    settingsFeedback = ""
+                    preferenceRecovery = if (recovery != null) null else PreferenceRecovery(after, document.revision,
+                        !before.present, review.selected.associateWith { it.value(before.value) })
+                    document.review = null
+                    syncSession = null
+                    feedback = if (recovery == null) "已导入并回读所选偏好，下次连接时生效。" else "已离线撤销偏好导入。"
+                }
+            }
+        }
+    }
+
     fun cancelSync(session: SyncSession) {
         if (syncSession !== session) return
         session.review = null
+        (session.document as? PreferenceDocument)?.review = null
         syncSession = null
-        feedback = if (session.document == null) "已关闭同步，当前配置未改变。" else "已取消文件操作，当前配置未改变。"
+        feedback = when (session.document) {
+            null -> "已关闭同步，当前配置未改变。"
+            is PreferenceDocument -> "已取消偏好操作，本机设置未改变。"
+            else -> "已取消文件操作，当前配置未改变。"
+        }
     }
 
     private fun checkSyncSession(session: SyncSession) {
+        val document = session.document as? PreferenceDocument
+        if (document != null && SystemClock.elapsedRealtime() >= document.expires) throw SettingsConflict()
         if (syncSession !== session || profile !== session.original || session.local != localOnly || !subscriptionOffline ||
             session.generation != Tunnel.generation || subscriptions.review != null) throw SettingsConflict()
     }
@@ -1093,10 +1234,21 @@ internal class ProfileInspector internal constructor(application: Application, p
         catch (_: SettingsConflict) {
             if (syncSession === session) {
                 cancelSync(session)
-                feedback = "配置、连接或同步版本已变化，未采用。请重新打开并审阅。"
+                feedback = if (session.document is PreferenceDocument) "操作已过期或文件、配置、本机设置已变化，请重新审阅。"
+                    else "配置、连接或同步版本已变化，未采用。请重新打开并审阅。"
             }
         } catch (e: Exception) {
             if (syncSession !== session) return@work
+            if (session.document is PreferenceDocument &&
+                (e !is InputFailure || session.document.review != null || session.document.before == null)) {
+                cancelSync(session)
+                if (e is SettingsReadbackFailure) {
+                    saved = null
+                    preferenceRecovery = null
+                    feedback = "无法确认写入结果，请重新读取本机设置。"
+                } else feedback = "无法核对偏好文件或本机设置，未采用。请重新打开并审阅。"
+                return@work
+            }
             session.review = null
             session.retry = op
             session.message = when {
@@ -1110,6 +1262,11 @@ internal class ProfileInspector internal constructor(application: Application, p
                 else -> "同步失败，本机未更改。请检查网络、地址、凭据和配置后重试。"
             }
         } catch (_: LinkageError) {
+            if (session.document is PreferenceDocument && syncSession === session) {
+                cancelSync(session)
+                feedback = "运行库不可用，偏好未采用。"
+                return@work
+            }
             session.review = null
             session.message = "运行库不可用，未采用。"
         }

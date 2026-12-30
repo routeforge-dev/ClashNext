@@ -2,16 +2,23 @@ package zone.routeforge.clashnext.android
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import android.system.Os
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 // A document picker can pause the host. Never take credentials or a live sync
 // authorization across it, and never apply its result to a replacement profile.
 internal class BackupTicket(val original: Profile?, val local: Boolean, val generation: Long) {
-    fun matches(inspector: ProfileInspector) = inspector.canOpenSync && inspector.profile === original &&
+    fun matches(inspector: ProfileInspector) = inspector.supportsProfileSync && matchesPreferences(inspector)
+    fun matchesPreferences(inspector: ProfileInspector) = inspector.canOpenPreferences && inspector.profile === original &&
         inspector.localOnly == local && Tunnel.generation == generation
 }
 
@@ -22,6 +29,28 @@ internal sealed interface BackupTarget {
     class Restore(val uri: Uri) : BackupTarget
 }
 
+internal class PreferenceRecovery(val expected: SettingsSnapshot, val revision: String?, val missing: Boolean,
+                                  val previous: Map<PortablePreference, Any?>)
+internal class PreferenceReview(val edit: SettingsEdit, val selected: Set<PortablePreference>, val vault: ByteArray?)
+internal class PreferenceExport(val ticket: BackupTicket, val revision: String?, val before: SettingsSnapshot,
+                                val vault: ByteArray, val expires: Long)
+
+internal class PreferenceDocument(val uri: Uri?, val recovery: PreferenceRecovery?) : BackupTarget {
+    val export get() = uri == null && recovery == null
+    val expires = SystemClock.elapsedRealtime() + 120_000L
+    var revision: String? = null
+    var before by mutableStateOf<SettingsSnapshot?>(null)
+    var selected by mutableStateOf(recovery?.previous?.keys ?: emptySet<PortablePreference>())
+        private set
+    var review by mutableStateOf<PreferenceReview?>(null)
+
+    fun toggle(field: PortablePreference, checked: Boolean) {
+        val settings = before?.value ?: return
+        if (recovery != null || review != null || (export && field.value(settings) == null)) return
+        selected = if (checked) selected + field else selected - field
+    }
+}
+
 internal object BackupDocuments {
     private const val MAX_DOCUMENT = LIMIT + 61 // CNS1 v1 header and authentication tag
 
@@ -30,11 +59,26 @@ internal object BackupDocuments {
         return try { NativeProfile.backup(restore, bytes, key) } finally { key.fill(0) }
     }
 
-    fun read(resolver: ContentResolver, uri: Uri): ByteArray {
+    const val MAX_PREFERENCES = 65620
+
+    fun preferences(bytes: ByteArray, selected: Set<PortablePreference>, password: String, restore: Boolean): ByteArray? {
+        if (selected.isEmpty() || password.length !in 1..1024) return null
+        val keys = JSONArray(selected.map { it.key }).toString().encodeToByteArray()
+        val key = password.encodeToByteArray(throwOnInvalidSequence = true)
+        return try { NativeProfile.preferencesBackup(restore, bytes, keys, key) } finally { key.fill(0) }
+    }
+
+    fun encryptPreferences(before: RuntimeSettings, selected: Set<PortablePreference>, password: String): ByteArray? {
+        val sparse = JSONObject()
+        for (field in selected) sparse.put(field.key, field.value(before) ?: return null)
+        return preferences(sparse.toString().encodeToByteArray(), selected, password, restore = false)
+    }
+
+    fun read(resolver: ContentResolver, uri: Uri, limit: Int = MAX_DOCUMENT): ByteArray {
         require(uri.scheme == ContentResolver.SCHEME_CONTENT)
         return checkNotNull(resolver.openAssetFileDescriptor(uri, "r")).use { fd ->
             val length = fd.length
-            require(length == -1L || length in 1L..MAX_DOCUMENT.toLong())
+            require(length == -1L || length in 1L..limit.toLong())
             DataInputStream(fd.createInputStream()).use { input ->
                 if (length >= 0) {
                     ByteArray(length.toInt()).also { input.readFully(it); check(input.read() == -1) }
@@ -45,7 +89,7 @@ internal object BackupDocuments {
                     while (true) {
                         val count = input.read(chunk)
                         if (count == -1) break
-                        require(count > 0 && out.size() + count <= MAX_DOCUMENT)
+                        require(count > 0 && out.size() + count <= limit)
                         out.write(chunk, 0, count)
                     }
                     require(out.size() > 0)
@@ -57,9 +101,10 @@ internal object BackupDocuments {
 
     // ACTION_CREATE_DOCUMENT grants a new item. Do not open it with truncation:
     // reject a provider returning an existing nonempty or unverifiable object.
-    suspend fun write(resolver: ContentResolver, uri: Uri, vault: ByteArray) {
+    suspend fun write(resolver: ContentResolver, uri: Uri, vault: ByteArray, validate: () -> Unit = {}) {
         require(uri.scheme == ContentResolver.SCHEME_CONTENT)
         checkNotNull(resolver.openFileDescriptor(uri, "rw")).use { document ->
+            validate()
             check(document.statSize == 0L)
             val fd = document.fileDescriptor
             var offset = 0
@@ -71,6 +116,6 @@ internal object BackupDocuments {
             }
             Os.fsync(fd)
         }
-        check(read(resolver, uri).contentEquals(vault))
+        check(read(resolver, uri, vault.size).contentEquals(vault))
     }
 }

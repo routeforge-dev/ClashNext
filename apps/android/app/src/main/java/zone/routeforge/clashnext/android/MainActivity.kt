@@ -480,9 +480,7 @@ internal val Phase.label: String get() = when (this) {
                                     val current = inspector.profile
                                     var confirming by remember(current) { mutableStateOf(false) }
                                     Action("打开托管副本", enabled = !inspector.busy, onClick = inspector::openManaged)
-                                    if (current == null || (current.format == 0 && !current.sampleOnly && current.moduleBase == null)) {
-                                        SyncEntry(inspector)
-                                    }
+                                    SyncEntry(inspector)
                                     if (current != null && current.format == 0 && !current.sampleOnly) {
                                         if (current.sourceId != null) {
                                             Action("本地模块", enabled = !inspector.busy) { inspector.openModules(current) }

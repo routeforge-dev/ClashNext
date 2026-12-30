@@ -34,7 +34,9 @@ internal class RuntimeProfile(val format: Int, val bytes: ByteArray, val mode: S
     val localPort = networkSettings.overrides[RuntimeField.Port]?.toInt() ?: 0
     val vpnMtu = networkSettings.overrides[RuntimeField.Mtu]?.toInt() ?: 1500
 }
-internal class SettingsSnapshot(val data: ByteArray, val value: RuntimeSettings)
+internal class SettingsSnapshot(val data: ByteArray, val value: RuntimeSettings, val present: Boolean = true) {
+    fun matches(bytes: ByteArray?) = if (present) data.contentEquals(bytes) else bytes == null
+}
 internal class SettingsEdit(val before: SettingsSnapshot, val after: SettingsSnapshot,
                             val revision: String, val effectiveMode: String?, val candidateSummary: String?,
                             val lanBlocked: Boolean, val vpnWarning: String?)
@@ -108,7 +110,7 @@ internal fun File.privateInput(): java.io.FileInputStream? {
     }
 }
 
-internal fun File.replacePrivate(data: ByteArray, validate: () -> Unit = {}) {
+private inline fun File.withStagedBytes(data: ByteArray, publish: (File) -> Unit) {
     val temp = File.createTempFile("runtime-", ".tmp", parentFile)
     try {
         temp.outputStream().use { out ->
@@ -116,9 +118,13 @@ internal fun File.replacePrivate(data: ByteArray, validate: () -> Unit = {}) {
             out.write(data)
             out.fd.sync()
         }
-        validate()
-        Os.rename(temp.path, path)
+        publish(temp)
     } finally { temp.delete() }
+}
+
+internal fun File.replacePrivate(data: ByteArray, validate: () -> Unit = {}) = withStagedBytes(data) { temp ->
+    validate()
+    Os.rename(temp.path, path)
 }
 
 internal enum class DnsFormat { Scalar, Lines, Domains }
@@ -252,6 +258,38 @@ internal data class RuntimeSettings(
     override fun toString() = "RuntimeSettings(redacted)"
 }
 
+// Explicit local values only. A missing key is inheritance, never a false switch.
+internal enum class PortablePreference(val key: String, val title: String) {
+    Mode("mode", "路由模式"), NetworkIPv6("ipv6", "网络 IPv6"), DnsIPv6("dns.ipv6", "DNS IPv6"),
+    DnsMode("dns.enhanced-mode", "DNS 解析模式"),
+    ExcludeSimple("dns.x-clashnext-exclude-simple-hostnames", "Fake-IP 排除单标签主机名");
+
+    fun value(settings: RuntimeSettings): Any? = when (this) {
+        Mode -> settings.routingMode
+        NetworkIPv6 -> settings.networkIPv6
+        DnsIPv6 -> settings.ipv6
+        DnsMode -> settings.mode
+        ExcludeSimple -> settings.excludeSimple
+    }
+
+    fun describe(settings: RuntimeSettings): String = when (val v = value(settings)) {
+        null -> "跟随订阅"
+        true -> "开启"
+        false -> "关闭"
+        "fake-ip" -> "Fake-IP"
+        "redir-host" -> "Redir-Host"
+        else -> modeTitle(v as String)
+    }
+}
+
+internal fun RuntimeSettings.mergePortable(values: Map<PortablePreference, Any?>) = copy(
+    routingMode = values.getOrDefault(PortablePreference.Mode, routingMode) as String?,
+    networkIPv6 = values.getOrDefault(PortablePreference.NetworkIPv6, networkIPv6) as Boolean?,
+    ipv6 = values.getOrDefault(PortablePreference.DnsIPv6, ipv6) as Boolean?,
+    mode = values.getOrDefault(PortablePreference.DnsMode, mode) as String?,
+    excludeSimple = values.getOrDefault(PortablePreference.ExcludeSimple, excludeSimple) as Boolean?,
+)
+
 /** Only preferences are persisted. Neither source nor composed bytes enter this file. */
 internal class RuntimePreferences(private val directory: File) {
     private val file = File(directory, "runtime-settings.json")
@@ -273,17 +311,10 @@ internal class RuntimePreferences(private val directory: File) {
         if (localOnly() != local) throw SettingsReadbackFailure()
     }
 
-    private fun read(): ByteArray {
-        if (!file.exists()) return "{}".encodeToByteArray()
-        require(file.isFile && file.canonicalFile == File(directory.canonicalFile, file.name))
-        return file.inputStream().use { input ->
-            val size = input.channel.size()
-            require(size in 1L..65536L)
-            val data = ByteArray(size.toInt())
-            java.io.DataInputStream(input).readFully(data)
-            require(input.read() == -1)
-            data
-        }
+    private fun read(): ByteArray = file.bounded(65536) ?: "{}".encodeToByteArray()
+
+    fun checkVersion(expected: SettingsSnapshot) {
+        if (!expected.matches(file.bounded(65536))) throw SettingsConflict()
     }
 
     private fun report(source: Profile?, settings: ByteArray, includeProfile: Boolean = false): JSONObject {
@@ -425,11 +456,12 @@ internal class RuntimePreferences(private val directory: File) {
     }
 
     fun snapshot(previous: SettingsSnapshot? = null): SettingsSnapshot {
-        val data = read()
-        if (previous != null && data.contentEquals(previous.data)) return previous
+        val stored = file.bounded(65536)
+        if (previous != null && previous.matches(stored)) return previous
+        val data = stored ?: "{}".encodeToByteArray()
         // Validate before Android's lenient parser can normalize or drop invalid input.
         if (data.size != 2 || data[0] != '{'.code.toByte() || data[1] != '}'.code.toByte()) report(null, data)
-        return SettingsSnapshot(data, fields(JSONObject(data.decodeToString(throwOnInvalidSequence = true))))
+        return SettingsSnapshot(data, fields(JSONObject(data.decodeToString(throwOnInvalidSequence = true))), stored != null)
     }
 
     fun requiresLan(profile: Profile, saved: SettingsSnapshot): Boolean =
@@ -490,11 +522,37 @@ internal class RuntimePreferences(private val directory: File) {
         if (report(profile, data).getString("revision") != edit.revision) throw SettingsConflict()
         file.replacePrivate(data) {
             checkSource()
-            if (!read().contentEquals(edit.before.data)) throw SettingsConflict()
+            checkVersion(edit.before)
         }
-        val saved = try { read() } catch (_: Exception) { throw SettingsReadbackFailure() }
-        if (!saved.contentEquals(data)) throw SettingsReadbackFailure()
+        verifySaved(edit.after)
         edit.after
+    }
+
+    private fun verifySaved(expected: SettingsSnapshot) {
+        val saved = try { file.bounded(65536) } catch (_: Exception) { throw SettingsReadbackFailure() }
+        if (!expected.matches(saved)) throw SettingsReadbackFailure()
+    }
+
+    // Stage on IO, then serialize the last foreground check, rename, readback and
+    // model update with Tunnel.begin. No suspension between publishing and accepting.
+    suspend fun publishPortable(profile: Profile?, edit: SettingsEdit, restoreMissing: Boolean,
+                                checkFiles: () -> Unit, checkSession: () -> Unit, accept: (SettingsSnapshot) -> Unit) {
+        if (report(profile, edit.after.data).getString("revision") != edit.revision) throw SettingsConflict()
+        suspend fun publish(temp: File?, target: SettingsSnapshot) {
+            checkFiles()
+            commitSync(checkSession) {
+                synchronized(lock) {
+                    checkVersion(edit.before)
+                    if (temp == null) Os.unlink(file.path) else Os.rename(temp.path, file.path)
+                    verifySaved(target)
+                    accept(target)
+                }
+            }
+        }
+        if (restoreMissing) {
+            check(edit.after.data.decodeToString() == "{}")
+            publish(null, SettingsSnapshot(edit.after.data, edit.after.value, present = false))
+        } else file.withStagedBytes(edit.after.data) { publish(it, edit.after) }
     }
 
     fun update(profile: Profile?, before: SettingsSnapshot,
