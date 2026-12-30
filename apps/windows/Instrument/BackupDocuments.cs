@@ -68,8 +68,10 @@ public sealed partial class MainWindow
                 !same && repeat?.Password.Length > 0 ? "两次口令不一致，请重新核对。" :
                 create ? "请单独保存口令。忘记口令将无法恢复。" : "仅用于本次解密。确认采用前不会切换配置。";
         }
-        key.PasswordChanged += (_, _) => Validate();
-        if (repeat != null) repeat.PasswordChanged += (_, _) => Validate();
+        // Update before either field paints; a routed PasswordChanged can arrive
+        // after the user has already edited the other field or tried to submit.
+        key.PasswordChanging += (_, _) => Validate();
+        if (repeat != null) repeat.PasswordChanging += (_, _) => Validate();
         Validate();
         try
         {

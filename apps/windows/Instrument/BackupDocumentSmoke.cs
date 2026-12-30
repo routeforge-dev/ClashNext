@@ -38,8 +38,14 @@ public sealed partial class MainWindow
         keys[1].Password = "different";
         Check(!dialog.IsPrimaryButtonEnabled, "unequal passphrases");
         keys[1].Password = password;
-        Check(dialog.IsPrimaryButtonEnabled && ValidBackupKey(new string('界', 341) + "x") &&
-            !ValidBackupKey(new string('界', 342)), "password length or repeat");
+        Check(dialog.IsPrimaryButtonEnabled, "equal passphrases left submit disabled");
+        keys[0].Password = "changed";
+        Check(!dialog.IsPrimaryButtonEnabled, "editing the first field retained approval");
+        keys[1].Password = keys[0].Password;
+        Check(dialog.IsPrimaryButtonEnabled, "corrected repeat did not enable submission");
+        var maximum = new string('界', 341) + "x";
+        Check(ValidBackupKey(maximum) && !ValidBackupKey(maximum + "y") && !ValidBackupKey(new string('界', 342)),
+            "1024-byte UTF-8 document password boundary");
         SetForeground(false);
         Check(await prompt == null && keys.All(k => k.Password == "") && backupPrompt == null, "password retained after focus loss");
         SetForeground(true);
