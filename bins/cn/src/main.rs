@@ -582,6 +582,9 @@ struct Proxy {
 }
 #[derive(Subcommand)]
 enum SyncAction {
+    /// Create a portable CNS1 profile backup or restore it to a new plaintext file.
+    #[command(subcommand)]
+    File(sync_cli::Document),
     /// Sync a Clash YAML profile to a user-owned WebDAV object.
     #[command(subcommand)]
     Webdav(sync_cli::Command<sync_cli::Webdav>),
@@ -1872,6 +1875,7 @@ fn read_bounded_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 
 fn run_sync(action: SyncAction) -> Result<Option<Value>, String> {
     match action {
+        SyncAction::File(cmd) => sync_cli::document(cmd).map(Some),
         SyncAction::Webdav(cmd) => sync_cli::run(cmd).map(Some),
         SyncAction::S3(cmd) => sync_cli::run(cmd).map(Some),
         SyncAction::Push {

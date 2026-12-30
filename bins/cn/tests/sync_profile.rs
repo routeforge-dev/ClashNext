@@ -4,6 +4,74 @@ use tokio::{
     net::TcpListener,
 };
 
+#[test]
+fn portable_file_sync_creates_only_new_files_and_rejects_unsafe_authenticated_profiles() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let source = b"# keep private-comment\nmode: rule\nrules: ['MATCH,REJECT']\n";
+    let key = "file-test-password";
+    let run = |action: &str, file: &str, vault: &str, password: &str, success: bool| {
+        let result = Command::new(env!("CARGO_BIN_EXE_cn"))
+            .current_dir(dir)
+            .args(["sync", "file", action, "--profile", file, "--target", vault])
+            .env("CN_SYNC_PASSWORD", password)
+            .output().unwrap();
+        assert_eq!(result.status.success(), success, "{action}: {}", String::from_utf8_lossy(&result.stderr));
+        for output in [&result.stdout, &result.stderr] {
+            let text = String::from_utf8_lossy(output);
+            assert!(!text.contains("private-comment") && !text.contains(key) && !text.contains(vault));
+        }
+        if success {
+            let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(report["status"], if action == "push" { "pushed" } else { "pulled" });
+            use sha2::{Digest, Sha256};
+            assert_eq!(report["profile_sha256"], hex::encode(Sha256::digest(source)));
+            assert_eq!(report["vault_sha256"], hex::encode(Sha256::digest(fs::read(dir.join(vault)).unwrap())));
+        }
+    };
+    fs::write(dir.join("source.yml"), source).unwrap();
+    run("push", "source.yml", "portable.cns", key, true);
+    let sealed = fs::read(dir.join("portable.cns")).unwrap();
+    assert_eq!(cn_sync::decrypt(&sealed, key.as_bytes()).unwrap().as_slice(), source);
+    run("push", "source.yml", "portable.cns", key, false);
+    assert_eq!(fs::read(dir.join("portable.cns")).unwrap(), sealed);
+    run("pull", "new.yaml", "portable.cns", "wrong", false);
+    assert!(!dir.join("new.yaml").exists());
+    run("pull", "new.yaml", "portable.cns", key, true);
+    let bound = b"proxies: [{name: x, type: http, server: edge.test, port: 80, routing-mark: 0}]\n";
+    fs::write(dir.join("source.yml"), bound).unwrap();
+    run("pull", "source.yml", "portable.cns", key, false);
+    assert_eq!(fs::read(dir.join("source.yml")).unwrap().as_slice(), bound);
+    run("push", "source.yml", "unsafe.cns", key, false);
+    assert!(!dir.join("unsafe.cns").exists());
+    fs::write(dir.join("unsafe.cns"), cn_sync::encrypt(bound, key.as_bytes()).unwrap()).unwrap();
+    run("pull", "other.yaml", "unsafe.cns", key, false);
+    assert!(!dir.join("other.yaml").exists());
+    assert_eq!(fs::read(dir.join("new.yaml")).unwrap().as_slice(), source);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 4);
+
+    let mut changed = sealed;
+    *changed.last_mut().unwrap() ^= 1;
+    fs::write(dir.join("portable.cns"), changed).unwrap();
+    run("pull", "other.yaml", "portable.cns", key, false);
+    fs::File::create(dir.join("large.cns")).unwrap()
+        .set_len((cn_client::MAX_PROFILE_BYTES + cn_sync::MIN_VAULT_LEN + 1) as u64).unwrap();
+    run("pull", "other.yaml", "large.cns", key, false);
+    assert!(!dir.join("other.yaml").exists());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("new.yaml", dir.join("link.yaml")).unwrap();
+        run("push", "link.yaml", "link.cns", key, false);
+        assert!(!dir.join("link.cns").exists());
+    }
+    let stale = Command::new(env!("CARGO_BIN_EXE_cn"))
+        .current_dir(dir)
+        .args(["sync", "file", "push", "--profile", "new.yaml", "--target", "stale.cns", "--expected", &"0".repeat(64)])
+        .env("CN_SYNC_PASSWORD", key).output().unwrap();
+    assert!(!stale.status.success() && String::from_utf8_lossy(&stale.stderr).contains("reviewed profile changed"));
+    assert!(!dir.join("stale.cns").exists());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn webdav_two_devices() {
     let dir = tempfile::tempdir().unwrap();
