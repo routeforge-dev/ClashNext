@@ -235,7 +235,7 @@ fn failure(error: SyncError) -> &'static str {
 impl Transaction {
     fn open(session: Session, target: Target, op: Operation) -> Result<Self, &'static str> {
         let root = session.settings_path.parent().ok_or(FAILED)?;
-        let store = Store::open(root, &target.id)?;
+        let store = Store::open(root, &target)?;
         let before = store.snapshot()?;
         if session.source.0 != "clash" || (session.builtin && op == Operation::Push) { return Err(INVALID); }
         if matches!(op, Operation::Push | Operation::Pull) {
