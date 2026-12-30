@@ -69,7 +69,7 @@ activate_window() {
     [[ $candidate =~ ^[0-9]+$ ]] || continue
     xprop -id "$candidate" _NET_WM_PID WM_STATE _NET_WM_STATE >&2 || true
     xwininfo -id "$candidate" -stats | grep -E 'Width:|Height:|Map State:' >&2 || true
-  done < <(timeout 4 xdotool search --all --pid "$app" --name "$name")
+  done < <(timeout 4 xdotool search --pid "$app")
   [[ ! -f $frame ]] || identify -format 'Last capture: %wx%h, %k colors\n' "$frame" >&2
   ps -p "$app" -o pid,stat,comm >&2 || true
   [[ ! -f $frame ]] || cp "$frame" "$out/missing-window.png"
@@ -836,23 +836,26 @@ restore_lan_window() {
   check_lan_blocked
   echo "LXQt LAN restored: $state, same window $window, no listener or saved override."
 }
+open_lan_window() {
+  local capture=$1
+  shift
+  XDG_CONFIG_HOME="$work/lan-config" "$binary" "$@" --profile "$work/lan.yaml" --listen "127.0.0.1:$port" &
+  app=$!
+  # search uses legacy WM_NAME. Verify the full UTF-8 _NET_WM_NAME separately.
+  activate_window '^ClashNext / '
+  [[ $(xdotool getwindowname "$window") == 'ClashNext / 运行覆写' ]]
+  expect_text 局域网 无法启动
+  cp "$work/page.png" "$out/$capture.png"
+}
 # With no system-theme query or runtime telemetry, even the static warning must
 # repaint after the window manager has discarded its original backing store.
-XDG_CONFIG_HOME="$work/lan-config" "$binary" --dark --profile "$work/lan.yaml" --listen "127.0.0.1:$port" &
-app=$!
-activate_window '^ClashNext / 运行覆写$'
-expect_text 局域网 无法启动
-cp "$work/page.png" "$out/lan-blocked-dark.png"
+open_lan_window lan-blocked-dark --dark
 restore_lan_window dark 局域网 无法启动
 focus_action 2
 timeout 8 tail --pid="$app" -f /dev/null
 wait "$app"
 check_lan_blocked
-XDG_CONFIG_HOME="$work/lan-config" "$binary" --profile "$work/lan.yaml" --listen "127.0.0.1:$port" &
-app=$!
-activate_window '^ClashNext / 运行覆写$'
-expect_text 局域网 无法启动
-cp "$work/page.png" "$out/lan-blocked.png"
+open_lan_window lan-blocked
 restore_lan_window blocked 局域网 无法启动
 focus_action 1
 # Read the decision itself, not the same phrase in the warning above it.
