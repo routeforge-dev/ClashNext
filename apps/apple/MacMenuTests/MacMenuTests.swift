@@ -72,6 +72,7 @@ final class MacMenuTests: XCTestCase {
             let window = app.windows.containing(.button, identifier: "cell-" + names[0]).firstMatch
             // A SwiftUI heading is not necessarily an AXStaticText on macOS.
             let readout = window.descendants(matching: .any)["node-readout-name"].firstMatch
+            let badge = window.descendants(matching: .any)["node-readout-protocol"].firstMatch
             for (index, name) in names.enumerated() {
                 let cell = window.buttons["cell-" + name].firstMatch
                 XCTAssertTrue(cell.waitForExistence(timeout: 20))
@@ -85,8 +86,12 @@ final class MacMenuTests: XCTestCase {
                 XCTAssertEqual(result, .completed, "\(name): \(readout.debugDescription)")
                 XCTAssertGreaterThan(readout.frame.minX, cell.frame.maxX)
                 XCTAssertTrue(window.frame.contains(readout.frame))
+                let proto = try XCTUnwrap(name.split(separator: " ").last.map(String.init))
+                XCTAssertTrue(badge.exists && (badge.label == proto || badge.title == proto || badge.value as? String == proto))
+                XCTAssertGreaterThanOrEqual(badge.frame.minY, readout.frame.maxY)
+                XCTAssertTrue(window.frame.contains(badge.frame))
             }
-            print("Node grid / \(appearance): selected three live tiles, complete names in readout")
+            print("Node grid / \(appearance): selected three live tiles, complete names in readout above protocol badges")
         }
     }
 
