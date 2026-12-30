@@ -563,6 +563,27 @@
                 <TextBlock Text="恢复前可核对差异。确认后只切换本次会话的明文副本，不改变远端同步记录。" Style="{StaticResource Caption}"/>
                 <Button x:Name="BackupUndo" Content="撤销本次文件恢复…" Visibility="Collapsed" Style="{StaticResource CutButton}" Click="UndoBackupClick"/>
                 <TextBlock x:Name="BackupReport" Style="{StaticResource Reading}" AutomationProperties.LiveSetting="Polite"/>
+                <Button x:Name="PreferenceToggle" Content="选择偏好…" Style="{StaticResource CutButton}" Click="PreferenceToggleClick"/>
+                <StackPanel x:Name="PreferenceFields" Visibility="Collapsed" Spacing="8">
+                  <Border Height="1" Background="{ThemeResource LineBrush}"/>
+                  <TextBlock x:Name="PreferenceHeading" Text="// PREFERENCES" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource SubscriptionsInk}"/>
+                  <TextBlock Text="选择偏好" Style="{StaticResource Section}" Foreground="{ThemeResource SubscriptionsInk}"/>
+                  <TextBlock Text="只传所选覆写，不含配置原文、节点手选或接管权限。跟随订阅的项目只能导入。" Style="{StaticResource Caption}"/>
+                  <StackPanel x:Name="PreferenceChoices">
+                    <CheckBox Tag="mode" MinHeight="44" Click="PreferenceChanged"/>
+                    <CheckBox Tag="ipv6" MinHeight="44" Click="PreferenceChanged"/>
+                    <CheckBox Tag="dns.ipv6" MinHeight="44" Click="PreferenceChanged"/>
+                    <CheckBox Tag="dns.enhanced-mode" MinHeight="44" Click="PreferenceChanged"/>
+                    <CheckBox Tag="dns.x-clashnext-exclude-simple-hostnames" MinHeight="44" Click="PreferenceChanged"/>
+                  </StackPanel>
+                  <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                    <Button x:Name="PreferenceExport" Content="导出偏好…" HorizontalAlignment="Stretch" Style="{StaticResource CutButton}" Click="PreferenceExportClick"/>
+                    <Button x:Name="PreferenceImport" Grid.Column="1" Content="导入偏好…" HorizontalAlignment="Stretch" Style="{StaticResource PrimaryButton}" Click="PreferenceImportClick"/>
+                  </Grid>
+                  <Button x:Name="PreferenceUndo" Content="撤销导入…" Style="{StaticResource CutButton}" Click="PreferenceUndoClick"/>
+                  <TextBlock x:Name="PreferenceReport" Style="{StaticResource Reading}" AutomationProperties.LiveSetting="Polite"/>
+                </StackPanel>
                 <Border Height="1" Background="{ThemeResource LineBrush}" Margin="0,8"/>
                 <TextBlock Text="// PROFILE SYNC" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource SubscriptionsInk}"/>
                 <TextBlock Text="手动同步" Style="{StaticResource Section}" Foreground="{ThemeResource SubscriptionsInk}"/>

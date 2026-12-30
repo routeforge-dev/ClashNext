@@ -50,6 +50,8 @@ In **配置文件 → 加密备份**, disconnect and choose **新建加密备份
 
 A backup passphrase must be 1–1024 UTF-8 bytes, with no NUL character. If either entry exceeds the limit, correct it before saving. Pasting a longer value does not select its first 1024 characters.
 
+To exchange local preferences separately, open a reviewed profile while disconnected, expand **选择偏好** and check the desired rows. **导出偏好** creates a new encrypted preference file for explicitly saved values. **导入偏好** lets you review and pin only the selected values, including rows that currently inherit. The window verifies the reviewed file and local settings again before saving. **撤销导入** restores the previous values without the original media while the same profile and settings are still selected. These operations never connect the proxy or change the profile, group choices or its sync checkpoint.
+
 While disconnected, **配置 → 手动同步** backs up only the selected, reviewed Clash YAML (up to 8 MiB) to a [WebDAV or S3 object](../../docs/SYNC.md). Local copies are plaintext; remote storage receives encrypted bytes, including comments. Keep credentials out of the file. Check the displayed host, port and object identifier before you enter credentials. Changing the destination or account, leaving the profile page or switching away from the window clears the associated secrets. Changing the destination also discards the previous retry. After an uncertain push, check the status before retrying.
 
 Retry with the original S3 access ID. If you switch accounts, select a new operation instead of retrying the previous one. Profile reviews distinguish unchanged rules, changed content, reordering and combined changes, even when the rule count stays the same.

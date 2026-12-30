@@ -510,6 +510,7 @@ public sealed partial class MainWindow : Window
         BackupCreate.IsEnabled = BackupRestore.IsEnabled && profilePath != null;
         BackupUndo.Visibility = Show(previousBackup != null);
         BackupUndo.IsEnabled = BackupRestore.IsEnabled && previousBackup != null;
+        PaintPreferenceChoices();
         PaintPeriodicHealth();
         LocalModules.IsEnabled = EditCopy.IsEnabled && profilePath != null && Format(profilePath) == "clash" && ruleStore == null;
         PaintRewriteControls();

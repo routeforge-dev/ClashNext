@@ -28,6 +28,7 @@ public sealed partial class MainWindow
             ExerciseReadingBoundaries();
             await ExerciseSyncReview(args[2], theme, commit, output);
             await ExerciseBackupDocuments(args[2], theme, commit, output);
+            await ExercisePreferenceDocuments(args[2], theme, commit, output);
             await ExerciseSourceEdit(args[2]);
             await ExerciseModuleLibrary(args[2]);
             await ExerciseSubscriptionSelections(args[2], theme, commit, output);
@@ -1795,7 +1796,7 @@ public sealed partial class MainWindow
             scale = element.XamlRoot.RasterizationScale, source = "WinUI RenderTargetBitmap",
             origin = view switch { "certificate" => "isolated_local_certificate", "subscriptions" => "isolated_subscription_recovery",
                 "sync-destination" => "isolated_profile_sync",
-                "backup-document" => "isolated_profile_file",
+                "backup-document" or "preference-document" => "isolated_profile_file",
                 "override-protocols" => "offline_settings_preview",
                 "overview-empty" or "navigation-empty" or "flyout-empty" => "unconfigured", _ => "live_runtime" } }));
         if (!visible) throw new InvalidDataException($"Clipped or missing content in {name}");

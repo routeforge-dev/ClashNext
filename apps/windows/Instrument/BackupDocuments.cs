@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
@@ -25,6 +26,11 @@ public sealed partial class MainWindow
         if (previousBackup != null) CryptographicOperations.ZeroMemory(previousBackup.Bytes);
         previousBackup = null;
         BackupReport.Text = "";
+        previousPreferences = null;
+        PreferenceReport.Text = "";
+        PreferenceFields.Visibility = Visibility.Collapsed;
+        PreferenceToggle.Content = "选择偏好…";
+        foreach (var item in PreferenceChoices.Children.OfType<CheckBox>()) item.IsChecked = false;
     }
 
     private async Task<bool> ShowBackupPrompt(ContentDialog dialog)
@@ -40,7 +46,7 @@ public sealed partial class MainWindow
         catch (System.Text.EncoderFallbackException) { return false; }
     }
 
-    private async Task<string?> BackupPassword(bool create)
+    private async Task<string?> BackupPassword(bool create, bool preferences = false)
     {
         // MaxLength trims pasted input by UTF-16 units. Reject the whole value
         // instead, or two different passwords could silently share a prefix.
@@ -57,8 +63,8 @@ public sealed partial class MainWindow
         var dialog = new ContentDialog
         {
             XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
-            Title = create ? "新建加密备份" : "打开加密备份",
-            Content = new ScrollViewer { Content = fields }, PrimaryButtonText = create ? "加密并保存" : "解密并审阅",
+            Title = preferences ? (create ? "导出偏好" : "导入偏好") : (create ? "新建加密备份" : "打开加密备份"),
+            Content = new ScrollViewer { Content = fields }, PrimaryButtonText = preferences ? "查看差异" : create ? "加密并保存" : "解密并审阅",
             CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, IsPrimaryButtonEnabled = false
         };
         void Validate()
@@ -96,12 +102,13 @@ public sealed partial class MainWindow
     private async void UndoBackupClick(object sender, RoutedEventArgs e) =>
         await Action(() => ApplyBackup(null, null));
 
-    private Task ChooseBackup(bool create) => Action(async () =>
+    private Task ChooseBackup(bool create, string[]? preferences = null) => Action(async () =>
     {
         ClearSyncSecrets();
         var scope = selections;
         var window = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        BackupReport.Text = "";
+        var report = preferences == null ? BackupReport : PreferenceReport;
+        report.Text = "";
         string? target;
         if (create)
         {
@@ -109,7 +116,8 @@ public sealed partial class MainWindow
             WinRT.Interop.InitializeWithWindow.Initialize(picker, window);
             picker.FileTypeFilter.Add("*");
             var folder = await picker.PickSingleFolderAsync();
-            target = folder == null ? null : Path.Combine(folder.Path, $"ClashNext-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..8]}.cns");
+            var prefix = preferences == null ? "ClashNext" : "ClashNext-Preferences";
+            target = folder == null ? null : Path.Combine(folder.Path, $"{prefix}-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..8]}.cns");
         }
         else
         {
@@ -118,13 +126,14 @@ public sealed partial class MainWindow
             picker.FileTypeFilter.Add(".cns");
             target = (await picker.PickSingleFileAsync())?.Path;
         }
-        if (target == null || currentPage != "profiles") { BackupReport.Text = "已取消文件操作。"; return; }
+        if (target == null || currentPage != "profiles") { report.Text = "已取消文件操作。"; return; }
         if (!Path.IsPathFullyQualified(target) || !string.Equals(Path.GetExtension(target), ".cns", StringComparison.OrdinalIgnoreCase))
-        { BackupReport.Text = "请选择可在本机访问的目录或 .cns 文件。"; return; }
-        var key = await BackupPassword(create);
-        if (key == null) { BackupReport.Text = "已取消文件操作。"; return; }
-        if (!ReferenceEquals(scope, selections)) { BackupReport.Text = "配置已变化，请重新选择文件。"; return; }
-        if (create) await ExportBackup(target, key);
+        { report.Text = "请选择可在本机访问的目录或 .cns 文件。"; return; }
+        var key = await BackupPassword(create, preferences != null);
+        if (key == null) { report.Text = "已取消文件操作。"; return; }
+        if (!ReferenceEquals(scope, selections)) { report.Text = "配置已变化，请重新选择文件。"; return; }
+        if (preferences != null) await TransferPreferences(create, target, key, preferences);
+        else if (create) await ExportBackup(target, key);
         else await ApplyBackup(target, key);
     });
 
