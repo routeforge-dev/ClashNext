@@ -1114,27 +1114,28 @@ fn rule_changes(old: &[RuleSpec], new: &[RuleSpec]) -> RulesDiffSummaryV2 {
         return diff;
     }
 
-    // Match the nth occurrence of a line to the nth occurrence on the other
-    // side. Keep the queues in a single array, not a heap allocation per rule.
-    // old.len() ends a queue; taking its link marks an occurrence as matched.
+    // Queue occurrences in file order. Compare the same parsed fields as `equal`;
+    // only the bounded, unmatched details need to be rendered as Clash lines.
+    const MATCHED: usize = usize::MAX;
     let mut first = HashMap::new();
-    let mut next = vec![None; old.len()];
+    let mut next = vec![old.len(); old.len()]; // old.len() terminates each queue
     for (i, rule) in old.iter().enumerate().rev() {
-        next[i] = Some(first.insert(rule.to_clash_line(), i).unwrap_or(old.len()));
+        if let Some(later) = first.insert(rule, i) {
+            next[i] = later;
+        }
     }
     let mut previous = 0;
     for rule in new {
-        let line = rule.to_clash_line();
-        if let Some(i) = first.get_mut(&line).filter(|i| **i < old.len()) {
+        if let Some(i) = first.get_mut(rule).filter(|i| **i < old.len()) {
             diff.order_changed |= *i < previous;
             previous = *i;
-            *i = next[*i].take().expect("unmatched occurrence");
+            *i = std::mem::replace(&mut next[previous], MATCHED);
         } else if diff.added_lines.len() < MAX_DIFF_RULE_LINES {
-            diff.added_lines.push(line);
+            diff.added_lines.push(rule.to_clash_line());
         }
     }
     diff.removed_lines = old.iter().zip(next)
-        .filter(|(_, link)| link.is_some())
+        .filter(|(_, link)| *link != MATCHED)
         .take(MAX_DIFF_RULE_LINES)
         .map(|(rule, _)| rule.to_clash_line())
         .collect();
