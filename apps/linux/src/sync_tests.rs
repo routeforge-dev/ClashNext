@@ -289,19 +289,26 @@ async fn linux_sync_file_rejects_device_bindings_on_export_and_authenticated_res
     let root = dir.path();
     let path = root.join("device.cns");
     let name = path.to_str().unwrap();
-    let tx = |profile: &[u8], op| Transaction::open(session(root, profile), file::target(name).unwrap(), op).unwrap();
+    let original = root.join("input.yaml");
     for binding in ["interface-name: private-adapter", "routing-mark: 0"] {
         let source = format!("proxies: [{{name: x, type: http, server: edge.test, port: 80, {binding}}}]\nrules: ['MATCH,x']\n");
-        let export = tx(source.as_bytes(), Operation::Push);
-        let store = export.store.clone();
-        let before = store.snapshot().unwrap();
+        // The runtime rejects these socket options before a window can open.
+        // Independently exercise the real file writer with that same input.
+        let ir = profile::parse("clash", source.as_bytes()).unwrap();
+        assert!(dns::local_runtime(&ir).is_err());
+        fs::write(&original, &source).unwrap();
         let output = file::Backup::open(name, true).unwrap();
-        assert!(matches!(export.transfer(&output, PASS.as_bytes()), Err(INVALID)));
-        assert!(!path.exists());
+        let settings = file::target(name).unwrap().settings;
+        assert!(matches!(sync(&output, &original, settings, PASS.as_bytes(), Action::Push), Err(SyncError::InvalidProfile)));
+        assert!(fs::read(&original).unwrap() == source.as_bytes());
+        assert!(!path.exists() && !root.join("input.yaml.sync.json").exists());
         let vault = cn_sync::encrypt(source.as_bytes(), PASS.as_bytes()).unwrap();
         fs::write(&path, &vault).unwrap();
         let input = file::Backup::open(name, false).unwrap();
-        assert!(matches!(tx(A, Operation::Pull).transfer(&input, PASS.as_bytes()), Err(INVALID)));
+        let restore = Transaction::open(session(root, A), file::target(name).unwrap(), Operation::Pull).unwrap();
+        let store = restore.store.clone();
+        let before = store.snapshot().unwrap();
+        assert!(matches!(restore.transfer(&input, PASS.as_bytes()), Err(INVALID)));
         assert!(store.snapshot().unwrap() == before && fs::read(&path).unwrap() == vault);
         fs::remove_file(&path).unwrap();
     }
