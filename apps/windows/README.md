@@ -56,6 +56,8 @@ Retry with the original S3 access ID. If you switch accounts, select a new opera
 
 On a second device, use **拉取并审阅** before selecting a different file. Review the source, fingerprints and changes. Only confirmation switches the private copy, never the original file or a running connection. **对照远端** compares without adopting or forcing a write, even on conflict. **离线撤销上次采用** restores the previous local version when available, using the same target fields (including WebDAV username) without passwords. This leaves the remote version intact and counts as a local edit on the next sync.
 
+If storage denies access, check the account and permissions. The rejected operation cannot be retried with its old authorization. Re-enter credentials and check status first, especially after an upload with an uncertain outcome.
+
 In **配置 → HTTPS 订阅**, enter an HTTPS address, choose the format and select **添加订阅**. Repeat for each source. Windows protects addresses for the current user; configuration copies are plaintext in the app’s local user directory. If Windows protection is unavailable, the new subscription lasts only until the main window loses focus. Addresses with embedded user credentials or fragments and redirects are rejected. Downloads are limited to 8 MiB and 20 seconds.
 
 Select a numbered source to see its health and usage. **刷新订阅** checks now, even while connected. **自动检查此订阅** is off by default. When enabled, the main window checks while in the foreground, at most once per hour per source, pausing while a candidate awaits review. Neither action changes the selected configuration or connection.
