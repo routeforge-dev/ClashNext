@@ -1,5 +1,8 @@
 package zone.routeforge.clashnext.android
 
+import android.content.ActivityNotFoundException
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
@@ -27,13 +30,46 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import java.util.UUID
 import org.json.JSONObject
+import okio.utf8Size
 
 @Composable internal fun SyncEntry(inspector: ProfileInspector) {
-    Action(if (inspector.profile == null) "从加密备份恢复" else "加密同步", enabled = inspector.canOpenSync) {
+    Action(if (inspector.profile == null) "从 WebDAV / S3 恢复" else "加密同步", enabled = inspector.canOpenSync) {
         inspector.openSync()
     }
-    if (inspector.canRecoverSync) Action("撤销上次拉取", enabled = inspector.canOpenSync) {
+    // The picker outlives its originating dialog. Keep neither passwords nor
+    // pending writes in saved-instance state; a recreated Activity cannot replay one.
+    var opening by remember { mutableStateOf<BackupTicket?>(null) }
+    var exporting by remember { mutableStateOf<BackupExport?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val ticket = opening
+        opening = null
+        if (uri != null && ticket != null) inspector.openBackup(ticket, BackupTarget.Restore(uri))
+    }
+    val creator = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val pending = exporting
+        exporting = null
+        if (pending != null) {
+            if (uri == null) inspector.feedback = "已取消保存，当前配置未改变。"
+            else inspector.saveBackup(pending, uri)
+        }
+    }
+    val available = inspector.canOpenSync && opening == null && exporting == null
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (inspector.profile != null) Action("新建加密备份", Modifier.weight(1f), enabled = available) {
+            inspector.backupTicket()?.let { inspector.openBackup(it, BackupTarget.Export) }
+        }
+        Action("从加密文件恢复", Modifier.weight(1f), enabled = available) {
+            opening = inspector.backupTicket() ?: return@Action
+            try { picker.launch(arrayOf("*/*")) }
+            catch (_: ActivityNotFoundException) {
+                opening = null
+                inspector.feedback = "无法打开系统文件选择器。"
+            }
+        }
+    }
+    if (inspector.canRecoverSync) Action("撤销上次替换", enabled = available) {
         inspector.openSync(undo = true)
     }
     val session = inspector.syncSession ?: return
@@ -54,8 +90,11 @@ import org.json.JSONObject
             // Form and review share one foreground-only authorization, never a saved state.
             val form = remember(session) { SyncFields(session) }
             DisposableEffect(form) { onDispose { form.clear() } }
+            val document = session.document
             val title = when {
-                undo -> "撤销上次拉取"
+                undo -> "撤销上次替换"
+                document == BackupTarget.Export -> "新建加密备份"
+                document != null -> if (review == null) "打开加密文件" else "审阅备份版本"
                 review?.readOnly == true -> "远端版本对照"
                 review != null -> "审阅拉取版本"
                 else -> "加密同步"
@@ -74,7 +113,7 @@ import org.json.JSONObject
                             val counts = review.candidate.counts
                             Reading("候选 / ${review.candidate.bytes.size} 字节 / 节点 ${counts.field("nodes")} / 策略组 ${counts.field("groups")} / 规则 ${counts.field("rules")}")
                             review.diff?.let { Diff(it) }
-                            if (!undo) RemoteYaml(review.candidate.bytes)
+                            if (!undo) ReviewYaml(review.candidate.bytes, if (document != null) "备份原文" else "远端原文")
                             if (review.readOnly) {
                                 Text("仅供对照。请保留本地修改，核对远端差异后再手动编辑，不能强制覆盖。")
                             } else {
@@ -82,19 +121,40 @@ import org.json.JSONObject
                                 if (review.mode == "direct") Text("此模式会直连，请确认符合预期。")
                                 Reading(when {
                                     undo -> "仅恢复本次会话的离线配置，不修改远端、同步基线或托管文件。下次同步会识别为本地修改。"
+                                    document != null -> "确认时将重新读取同一文件，内容变化则不会采用。仅恢复到本次会话，不修改原文件或同步基线。"
                                     session.original == null -> "仅采用为本次会话的离线配置并保存同步基线。需要长期保留时，请另存托管副本。"
                                     else -> "仅替换本次会话的离线配置并保存同步基线。切换配置或退出前，可在配置页撤销。"
                                 })
-                                if (!undo) Reading("确认时会重新读取远端。版本或内容已变化时，请重新拉取并审阅。")
-                                Action(if (undo) "确认离线撤销" else "确认采用远端版本", Modifier.fillMaxWidth(),
-                                    enabled = !inspector.busy, primary = true) {
-                                    inspector.confirmSync(session, review, if (undo) null else form.request())
+                                if (!undo && document == null) Reading("确认时会重新读取远端。版本或内容已变化时，请重新拉取并审阅。")
+                                val confirm = when {
+                                    undo -> "确认离线撤销"
+                                    document != null -> "核对文件并恢复"
+                                    else -> "确认采用远端版本"
                                 }
+                                Action(confirm, Modifier.fillMaxWidth(), enabled = !inspector.busy, primary = true) {
+                                    inspector.confirmSync(session, review, if (undo || document != null) null else form.request())
+                                }
+                            }
+                        } else if (document != null) {
+                            BackupPassword(document == BackupTarget.Export, inspector.busy) { password ->
+                                keyboard?.hide()
+                                focus.clearFocus(force = true)
+                                if (document == BackupTarget.Export) {
+                                    inspector.prepareBackup(session, password) { pending ->
+                                        exporting = pending
+                                        try { creator.launch("ClashNext-${UUID.randomUUID().toString().take(8)}.cns") }
+                                        catch (_: ActivityNotFoundException) {
+                                            exporting = null
+                                            inspector.feedback = "无法打开系统保存窗口。"
+                                        }
+                                    }
+                                } else inspector.readBackup(session, password)
                             }
                         } else if (!undo) {
                             SyncForm(inspector, session, form)
                         }
-                        Action(if (review == null) "关闭同步" else "保留当前配置", Modifier.fillMaxWidth(), onClick = ::closeForm)
+                        val closeLabel = if (review != null) "保留当前配置" else if (document != null) "取消文件操作" else "关闭同步"
+                        Action(closeLabel, Modifier.fillMaxWidth(), onClick = ::closeForm)
                     }
                 }
             }
@@ -102,12 +162,36 @@ import org.json.JSONObject
     }
 }
 
+@Composable private fun BackupPassword(create: Boolean, busy: Boolean, submit: (String) -> Unit) {
+    var password by remember { mutableStateOf("") }
+    var repeated by remember { mutableStateOf("") }
+    Reading(if (create) "只备份当前 Clash 原文，包含注释。不要在配置中放入密钥。请另存口令，丢失后无法找回。"
+        else "请输入此 .cns 文件的独立加密口令。验证后先审阅，不会自动连接。")
+    @Composable fun field(label: String, value: String, change: (String) -> Unit) {
+        OutlinedTextField(value, change, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+            label = { Text(label) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            visualTransformation = PasswordVisualTransformation())
+    }
+    field("独立加密口令", password) { password = it }
+    if (create) field("再次输入口令", repeated) { repeated = it }
+    val match = !create || password == repeated
+    val tooLong = remember(password) { password.length > 1024 || password.utf8Size() > 1024 }
+    if (tooLong) Reading("口令不能超过 1024 字节。")
+    else if (!match && repeated.isNotEmpty()) Reading("两次口令不一致。")
+    Action(if (create) "加密并选择保存位置" else "解密并审阅", Modifier.fillMaxWidth(),
+        enabled = !busy && password.isNotEmpty() && !tooLong && match, primary = true) {
+        submit(password)
+        password = ""
+        repeated = ""
+    }
+}
+
 // The semantic diff cannot show changes to every rule, comment or extension. Let the user
 // inspect the authenticated bytes without putting a large YAML into a text field or clipboard.
-@Composable private fun RemoteYaml(bytes: ByteArray) {
+@Composable private fun ReviewYaml(bytes: ByteArray, title: String) {
     var page by remember(bytes) { mutableIntStateOf(-1) }
     if (page < 0) {
-        Action("查看远端原文", Modifier.fillMaxWidth()) { page = 0 }
+        Action("查看$title", Modifier.fillMaxWidth()) { page = 0 }
         return
     }
     val pageSize = 2048
@@ -120,7 +204,7 @@ import org.json.JSONObject
         }
         bytes.decodeToString(boundary(page), boundary(page + 1), throwOnInvalidSequence = true)
     }
-    Reading("远端原文 / ${page + 1} / ${last + 1}")
+    Reading("$title / ${page + 1} / ${last + 1}")
     Text(text, Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(key(page) { rememberScrollState() }),
         fontFamily = FontFamily.Monospace)
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -20,17 +20,18 @@ internal enum class SyncOperation(val wire: String, val title: String) {
 
 // One dialog = one authorization. The credentials live only in the non-saveable form.
 internal class SyncSession(val original: Profile?, val local: Boolean, val generation: Long,
-                           val recovery: SyncRecovery? = null) {
+                           val recovery: SyncRecovery? = null, val document: BackupTarget? = null) {
     var message by mutableStateOf("")
     var retry by mutableStateOf<SyncOperation?>(null)
     var conflict by mutableStateOf<SyncBaseline?>(null)
     var review by mutableStateOf<SyncReview?>(null)
 }
 
-internal class SyncRecovery(val previous: Profile, val baseline: SyncBaseline)
+internal class SyncRecovery(val previous: Profile, val baseline: SyncBaseline?)
 internal class SyncReview(val candidate: Profile, val revision: String, val originalRevision: String?,
-                          val source: String, val diff: JSONObject?, val baseline: SyncBaseline,
-                          val settings: SettingsSnapshot?, val choices: SelectionSnapshot?, val mode: String?) {
+                          val source: String, val diff: JSONObject?, val baseline: SyncBaseline?,
+                          val settings: SettingsSnapshot?, val choices: SelectionSnapshot?, val mode: String?,
+                          val documentRevision: String? = null) {
     val readOnly get() = mode == null
 }
 
@@ -39,6 +40,16 @@ internal fun syncRevision(bytes: ByteArray): String = MessageDigest.getInstance(
 
 private const val SIDECAR = "profile.yaml.sync.json"
 private const val STATE_LIMIT = 65536
+
+internal suspend fun commitSync(checkSession: () -> Unit, accept: () -> Unit) {
+    withContext(Dispatchers.Main.immediate) {
+        synchronized(Tunnel) {
+            ensureActive()
+            checkSession()
+            accept()
+        }
+    }
+}
 
 /** The sidecar is the core's opaque local checkpoint. Never send it to another installation
  * or replace it with an older checkpoint on undo. A null prior version means create-only. */
@@ -65,14 +76,10 @@ internal class SyncBaseline(private val file: File, private val before: ByteArra
         }
         try {
             checkFiles()
-            withContext(Dispatchers.Main.immediate) {
-                synchronized(Tunnel) {
-                    ensureActive()
-                    checkSession()
-                    checkCurrent()
-                    if (pending != null) Os.rename(pending.path, file.path)
-                    accept()
-                }
+            commitSync(checkSession) {
+                checkCurrent()
+                if (pending != null) Os.rename(pending.path, file.path)
+                accept()
             }
         } finally { pending?.delete() }
     }
@@ -88,11 +95,12 @@ internal class ProfileSync(private val root: File,
         transfer(session, op, request, null)
 
     fun recheck(session: SyncSession, review: SyncReview, request: JSONObject) {
-        review.baseline.checkCurrent()
+        val baseline = checkNotNull(review.baseline)
+        baseline.checkCurrent()
         val fresh = transfer(session, SyncOperation.Pull, request, review)
         // The opaque Rust checkpoint binds the strong ETag, destination and
         // authenticated YAML digest. Also compare the exact bytes the user saw.
-        if (fresh.status != "pulled" || !review.baseline.matchesReview(fresh.baseline)) throw SettingsConflict()
+        if (fresh.status != "pulled" || !baseline.matchesReview(fresh.baseline)) throw SettingsConflict()
     }
 
     private fun transfer(session: SyncSession, op: SyncOperation, request: JSONObject, review: SyncReview?): SyncResult {
@@ -113,7 +121,7 @@ internal class ProfileSync(private val root: File,
         val compare = op == SyncOperation.Compare
         if (compare && session.conflict?.sameTarget(baseline) != true) throw SettingsConflict()
         val originalRevision = old?.let { syncRevision(it.bytes) }
-        if (review != null && (!review.baseline.sameTarget(baseline) || originalRevision != review.originalRevision))
+        if (review != null && (review.baseline?.sameTarget(baseline) != true || originalRevision != review.originalRevision))
             throw SettingsConflict()
         val stage = File(dir, UUID.randomUUID().toString())
         check(stage.mkdir())

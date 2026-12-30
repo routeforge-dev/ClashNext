@@ -1392,7 +1392,7 @@ def main():
     fixture.publish(profile, 0)
     fixture.publish('mode: global\nallow-lan: true\n' + profile.replace('DOMAIN,example.org,B', 'DOMAIN,updated.test,B'), 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
-    for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'session probes:',
+    for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'profile documents:', 'session probes:',
                    'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'VPN route requirements:', 'VPN preflight:', 'local certificate:',
                    'cron grants:', 'rule plans:', 'module library:', 'module remote:', 'module rewrite:', 'session rewrite:'):
@@ -1425,7 +1425,14 @@ def main():
     click('跟随系统')
     click('返回配置')
     exercise_settings_replacement()
-    click('从加密备份恢复', scroll=True)
+    click('从加密文件恢复', scroll=True)
+    fixture.wait(lambda n: 'documentsui' in n.get('package', ''), 'encrypted backup system picker')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '从加密文件恢复',
+                 'profile page after cancelling the system picker')
+    if any(n.get('password') == 'true' or fixture.label(n) == '核对文件并恢复' for n in fixture.tree()):
+        raise RuntimeError('Cancelled picker opened an authorization')
+    click('从 WebDAV / S3 恢复', scroll=True)
     app('HTTPS 文件地址')
     click('S3')
     def addressing(checked, scroll=False):
@@ -1472,6 +1479,16 @@ def main():
     if any(fixture.label(n) == '关闭同步' or n.get('password') == 'true' for n in fixture.tree()):
         raise RuntimeError('Sync form still visible after cancellation')
     print('profile sync UI: empty restore, S3 addressing, masked WebDAV credentials and cancellation verified', flush=True)
+    click('新建加密备份', scroll=True)
+    app('再次输入口令')
+    fields = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE and n.get('password') == 'true'
+              and n.get('class') == 'android.widget.EditText']
+    if len(fields) != 2:
+        raise RuntimeError('Expected two protected backup password fields')
+    click('取消文件操作', scroll=True)
+    app('已取消文件操作，当前配置未改变。')
+    app('节点 1 · 策略组 2 · 规则 3')
+    print('profile documents UI: system picker cancellation and protected export form preserved the session', flush=True)
     click('编辑源文本', scroll=True)
     click('规则列表')
     app('规则总数 / 3')
