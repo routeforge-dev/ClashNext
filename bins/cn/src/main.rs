@@ -582,6 +582,8 @@ struct Proxy {
 }
 #[derive(Subcommand)]
 enum SyncAction {
+    /// Preview or confirm a separate encrypted snapshot of selected preferences.
+    Preferences(settings::preferences::Args),
     /// Create a portable CNS1 profile backup or restore it to a new plaintext file.
     #[command(subcommand)]
     File(sync_cli::Document),
@@ -1875,6 +1877,7 @@ fn read_bounded_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 
 fn run_sync(action: SyncAction) -> Result<Option<Value>, String> {
     match action {
+        SyncAction::Preferences(cmd) => settings::preferences::run(cmd).map(Some),
         SyncAction::File(cmd) => sync_cli::document(cmd).map(Some),
         SyncAction::Webdav(cmd) => sync_cli::run(cmd).map(Some),
         SyncAction::S3(cmd) => sync_cli::run(cmd).map(Some),
