@@ -216,6 +216,42 @@ static napi_value profile_backup(napi_env env, napi_callback_info info) {
     return result;
 }
 
+// The Rust vault accepts arbitrary bytes. Keep this text-only boundary strict
+// without materializing a second, non-erasable JS string for the password.
+static bool password_utf8(const uint8_t *p, size_t n) {
+    for (size_t i = 0; i < n;) {
+        uint8_t a = p[i++];
+        if (a < 0x80) continue;
+        if (a < 0xc2 || a > 0xf4) return false;
+        size_t rest = a < 0xe0 ? 1 : a < 0xf0 ? 2 : 3;
+        if (rest > n - i || (a == 0xe0 && p[i] < 0xa0) || (a == 0xed && p[i] >= 0xa0) ||
+            (a == 0xf0 && p[i] < 0x90) || (a == 0xf4 && p[i] >= 0x90)) return false;
+        for (size_t j = 0; j < rest; j++) if ((p[i++] & 0xc0) != 0x80) return false;
+    }
+    return true;
+}
+
+static napi_value preferences_backup(napi_env env, napi_callback_info info) {
+    napi_value args[5], result;
+    size_t count = 5, length, selection_len, key_len;
+    void *input, *selection, *key, *out;
+    bool restore;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 4 ||
+        napi_get_value_bool(env, args[0], &restore) != napi_ok ||
+        !profile_arg(env, args[1], &input, &length) || length > (restore ? 65620u : 65536u) ||
+        !profile_arg(env, args[2], &selection, &selection_len) || selection_len > 512 ||
+        !profile_arg(env, args[3], &key, &key_len) || key_len > 1024 || !password_utf8(key, key_len) ||
+        input == selection || input == key || selection == key)
+        return error(env, "Invalid preference input");
+    uint8_t buffer[512];
+    size_t used = cn_preferences_backup(restore, input, length, selection, selection_len,
+                                        key, key_len, buffer, sizeof(buffer));
+    if (!used || used > sizeof(buffer) || napi_create_arraybuffer(env, used, &out, &result) != napi_ok || !out)
+        return error(env, "Preferences unavailable");
+    memcpy(out, buffer, used);
+    return result;
+}
+
 static napi_value manage_ca(napi_env env, napi_callback_info info) {
     return directory_request(env, info, true);
 }
@@ -427,6 +463,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "moduleRemote", .method = module_remote },
         { .utf8name = "syncProfile", .method = sync_profile },
         { .utf8name = "profileBackup", .method = profile_backup },
+        { .utf8name = "preferencesBackup", .method = preferences_backup },
         { .utf8name = "manageCa", .method = manage_ca },
         { .utf8name = "sample", .method = sample },
         { .utf8name = "trace", .method = trace },

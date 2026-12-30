@@ -94,18 +94,19 @@ export function saveSelections(dir: string, original: Selections, next: Selectio
 export function readProfile(path: string, limit: number = MAX_BYTES): ArrayBuffer {
   const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
   try {
-    const size = fs.statSync(file.fd).size;
-    if (size < 1 || size > limit) {
-      throw new Error('Private file size out of bounds.');
-    }
-    const data = new ArrayBuffer(size);
-    if (fs.readSync(file.fd, data) !== size || fs.readSync(file.fd, new ArrayBuffer(1)) !== 0) {
-      throw new Error('Profile changed during import.');
-    }
-    return data;
+    return readBoundedFile(file.fd, fs.statSync(file.fd).size, limit);
   } finally {
     fs.closeSync(file);
   }
+}
+
+export function readBoundedFile(fd: number, size: number, limit: number): ArrayBuffer {
+  if (size < 1 || size > limit) throw new Error('Private file size out of bounds.');
+  const data = new ArrayBuffer(size);
+  if (fs.readSync(fd, data) !== size || fs.readSync(fd, new ArrayBuffer(1)) !== 0) {
+    throw new Error('Profile changed during import.');
+  }
+  return data;
 }
 
 // Both abilities use the entry module's sandbox. Rename publishes a complete file.

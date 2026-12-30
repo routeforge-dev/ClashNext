@@ -1,7 +1,7 @@
 import fs from '@ohos.file.fs';
 import util from '@ohos.util';
 import core from 'libclashnext.so';
-import { decodeText, encodeText, moduleProfile, readProfile, replaceFile, revisionOf } from './Profile';
+import { decodeText, encodeText, hashText, moduleProfile, readBoundedFile, readProfile, replaceFile, revisionOf } from './Profile';
 import { SyncFiles, syncStatus } from './SyncSlot';
 import { reviewRewrites } from './SourceEdit';
 
@@ -35,8 +35,9 @@ export function rewriteWorker(dir: string, path: string | ArrayBuffer, importSco
 }
 
 @Concurrent
-export function backupWorker(restore: boolean, data: ArrayBuffer, key: ArrayBuffer): ArrayBuffer {
+export function backupWorker(restore: boolean, data: ArrayBuffer, key: ArrayBuffer, selection?: ArrayBuffer): ArrayBuffer {
   try {
+    if (selection !== undefined) return core.preferencesBackup(restore, data, selection, key);
     return core.profileBackup(restore, data, key);
   } finally {
     new Uint8Array(key).fill(0);
@@ -51,6 +52,26 @@ export function readBackupWorker(uri: string): ArrayBuffer {
   const vault = readProfile(uri, 8 * 1024 * 1024 + 61);
   if (vault.byteLength <= 61) throw new Error('invalid document');
   return vault;
+}
+
+export interface PreferenceFile {
+  vault: ArrayBuffer;
+  identity: string;
+}
+
+@Concurrent
+export function readPreferenceWorker(uri: string): PreferenceFile {
+  if (!uri.startsWith('file://')) throw new Error('invalid document');
+  const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+  try {
+    const stat = fs.statSync(file.fd);
+    if (!stat.isFile() || stat.size <= 61) throw new Error('invalid preference file');
+    const vault = readBoundedFile(file.fd, stat.size, 65620);
+    // Bind the bytes and the provider's file identity from the same open handle.
+    return { vault: vault, identity: `${hashText(uri)}:${stat.dev}:${stat.ino}:${revisionOf(vault)}` };
+  } finally {
+    fs.closeSync(file);
+  }
 }
 
 @Concurrent
