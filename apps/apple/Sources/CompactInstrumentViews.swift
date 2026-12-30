@@ -15,6 +15,10 @@ struct CompactPhoneInstrumentView: View {
         let target: ConnectionSwitchTarget
     }
     @State private var pendingDisconnect: DisconnectReview?
+    @State private var legendExpanded = false
+    @State private var highlightedPolicy: String?
+    @State private var trafficDimension = PortableTrafficDimension.policy
+    @State private var returnToConnection = false
     @State private var policyPage = PortablePolicyPage.groups
     @State private var unavailable = false
     @State private var subscriptionsOpen = false
@@ -38,6 +42,66 @@ struct CompactPhoneInstrumentView: View {
 
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
+        // Mount exactly one interactive tree. TabView and NavigationStack may
+        // expose their controls even behind an opaque full-screen presentation.
+        Group {
+            if let review = pendingDisconnect {
+                PortableDisconnectConfirmation(cancel: {
+                    guard pendingDisconnect?.id == review.id else { return }
+                    returnToConnection = true
+                    pendingDisconnect = nil
+                }) {
+                    guard pendingDisconnect?.id == review.id, scenePhase == .active,
+                          store.connectionTarget == review.target else { return }
+                    pendingDisconnect = nil
+                    Task { await store.activateConnectionSwitch(review.target) }
+                }
+                .transition(.identity)
+            } else {
+                workbench(palette).transition(.identity)
+            }
+        }
+        .onChange(of: store.connectionTarget) { _, latest in
+            if let review = pendingDisconnect, latest != review.target { pendingDisconnect = nil }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { pendingDisconnect = nil; returnToConnection = false }
+        }
+        .onChange(of: store.snapshot?.traffic.daily?.date) { _, _ in highlightedPolicy = nil }
+        .sheet(isPresented: $subscriptionsOpen) { SubscriptionPlane(store: store) }
+        .onChange(of: store.sessionRevision) { _, _ in
+            requestRule = nil
+            legendExpanded = false
+            highlightedPolicy = nil
+            trafficDimension = .policy
+        }
+        .onChange(of: store.snapshot?.captureTicket) { _, _ in requestRule = nil }
+        .onChange(of: capabilities, initial: true) { _, caps in
+            guard store.selectedCompactTab == 5 else { return }
+            if !caps.contains(store.selectedSection) {
+                select(0)
+                unavailable = true
+            }
+        }
+        .onChange(of: store.selectedSection, initial: true) { _, section in
+            if store.selectedCompactTab != 0 { pendingDisconnect = nil; returnToConnection = false }
+            if section != .connections { requestRule = nil }
+            if store.selectedCompactTab == 5 && !capabilities.contains(section) {
+                select(0)
+                unavailable = true
+                return
+            }
+            switch section {
+            case .rules: policyPage = .rules
+            case .nodes: policyPage = .nodes
+            case .policies: if policyPage != .dns { policyPage = .groups }
+            case .subscriptions: subscriptionsOpen = true
+            default: break
+            }
+        }
+    }
+
+    private func workbench(_ palette: InstrumentPalette) -> some View {
         GeometryReader { area in
             VStack(spacing: 0) {
                 TabView(selection: tab) {
@@ -51,7 +115,9 @@ struct CompactPhoneInstrumentView: View {
                         }
                         PortableHome(store: store, width: min(area.size.width, homeWidth),
                                      showPolicy: showPolicy, subscriptions: { subscriptionsOpen = true },
-                                     requestDisconnect: { pendingDisconnect = DisconnectReview(target: $0) })
+                                     requestDisconnect: { pendingDisconnect = DisconnectReview(target: $0) },
+                                     expanded: $legendExpanded, highlighted: $highlightedPolicy,
+                                     dimension: $trafficDimension, restoreFocus: $returnToConnection)
                     }
                     page(1) {
                         PortablePolicies(store: store, page: $policyPage, choose: showPolicy) { index in
@@ -82,47 +148,6 @@ struct CompactPhoneInstrumentView: View {
                 }
             }
             .background(palette.canvas)
-        }
-        // The stable root owns presentation. An in-tree overlay leaves controls
-        // from UIKit's tab and navigation hosts in the accessibility hierarchy.
-        .fullScreenCover(item: $pendingDisconnect) { review in
-            PortableDisconnectConfirmation(cancel: { pendingDisconnect = nil }) {
-                guard pendingDisconnect?.id == review.id, scenePhase == .active else { return }
-                pendingDisconnect = nil
-                Task { await store.activateConnectionSwitch(review.target) }
-            }
-            .onChange(of: store.connectionTarget, initial: true) { _, latest in
-                if latest != review.target { pendingDisconnect = nil }
-            }
-            .onChange(of: scenePhase, initial: true) { _, phase in
-                if phase != .active { pendingDisconnect = nil }
-            }
-        }
-        .sheet(isPresented: $subscriptionsOpen) { SubscriptionPlane(store: store) }
-        .onChange(of: store.sessionRevision) { _, _ in requestRule = nil }
-        .onChange(of: store.snapshot?.captureTicket) { _, _ in requestRule = nil }
-        .onChange(of: capabilities, initial: true) { _, caps in
-            guard store.selectedCompactTab == 5 else { return }
-            if !caps.contains(store.selectedSection) {
-                select(0)
-                unavailable = true
-            }
-        }
-        .onChange(of: store.selectedSection, initial: true) { _, section in
-            if store.selectedCompactTab != 0 { pendingDisconnect = nil }
-            if section != .connections { requestRule = nil }
-            if store.selectedCompactTab == 5 && !capabilities.contains(section) {
-                select(0)
-                unavailable = true
-                return
-            }
-            switch section {
-            case .rules: policyPage = .rules
-            case .nodes: policyPage = .nodes
-            case .policies: if policyPage != .dns { policyPage = .groups }
-            case .subscriptions: subscriptionsOpen = true
-            default: break
-            }
         }
     }
 
@@ -183,7 +208,8 @@ struct CompactPhoneInstrumentView: View {
                     })
                     .id(index == 4 ? store.selectedSection.rawValue : String(index))
                     .onChange(of: store.selectedSection, initial: true) { _, section in
-                        if index == 0 && section == .traffic { scroll.scrollTo(WorkbenchSection.traffic, anchor: .top) }
+                        if index == 0 && returnToConnection { scroll.scrollTo("home-connection", anchor: .center) }
+                        else if index == 0 && section == .traffic { scroll.scrollTo(WorkbenchSection.traffic, anchor: .top) }
                         else if index == store.selectedCompactTab { scroll.scrollTo(index, anchor: .top) }
                     }
                 }
