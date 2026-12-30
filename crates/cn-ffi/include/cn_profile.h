@@ -104,6 +104,14 @@ size_t cn_preferences_backup(bool restore, const uint8_t *input, size_t input_le
                              const uint8_t *password, size_t password_len,
                              uint8_t *out, size_t capacity);
 
+/* Blocking HTTPS preference transfer, worker only. Request (1..65536 UTF-8
+ * bytes): {storage: profile sync request with action push/pull, selection:
+ * [keys], local: selected sparse JSON as a string, context: host revision,
+ * expect_revision?: preview revision}. No directory or profile. Omitting
+ * expect_revision is read-only. A pulled subset still needs the host's
+ * checked local transaction. Never log the payload. Free with cn_json_free. */
+char *cn_preferences_sync_json(const uint8_t *request, size_t request_len);
+
 /* Returns the shared teaching sample profile (Clash YAML, fictional nodes, no secrets)
  * as static NUL-terminated UTF-8. Valid for the life of the process; do not free it.
  * Hosts load it as a separate profile named "示例配置 Sample" and never auto-connect. */

@@ -1,7 +1,7 @@
 //! Storage adapters for preference snapshots. Never open the profile's sync sidecar.
 use super::{publish_document, read_document, secret, Provider, S3, Webdav};
 use cn_client::runtime_config::portable::{Preferences, MAX_BYTES};
-use cn_sync::backend::{Etag, RemoteVault, SyncError};
+use cn_sync::backend::{put_reviewed, Etag, RemoteVault, SyncError};
 use ring::digest::{digest, SHA256};
 use serde_json::json;
 use std::{fs, io::ErrorKind, path::PathBuf};
@@ -107,17 +107,10 @@ impl Snapshot {
         match self.store {
             Store::File(path) => publish_document(&path, &sealed)?,
             Store::Remote(client) => {
-                // Reconcile a lost acknowledgement only for the exact bytes we sent.
-                let tag = match client.put(&sealed, self.tag.clone()) {
-                    Ok(tag) => tag,
-                    Err(SyncError::Conflict) => {
-                        let Some((winner, tag)) = client.get().map_err(|e| e.to_string())? else { return Err(CHANGED.into()) };
-                        if winner != sealed { return Err(CHANGED.into()); }
-                        tag
-                    }
-                    Err(err) => return Err(err.to_string()),
-                };
-                if self.tag.as_ref() == Some(&tag) { return Err(SyncError::Unversioned.to_string()); }
+                put_reviewed(&*client, &sealed, self.tag).map_err(|error| match error {
+                    SyncError::Conflict => CHANGED.into(),
+                    other => other.to_string(),
+                })?;
             }
         }
         Ok(sha(&sealed))
