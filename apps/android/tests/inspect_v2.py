@@ -490,6 +490,36 @@ def page_feedback(text):
     fixture.app(text)
 
 
+def check_cron_grant(granted):
+    # Showing the address can scroll the network switch above the viewport.
+    # Sample the switch and its dependent controls together. Never tap to find it.
+    deadline = time.monotonic() + 35
+    while time.monotonic() < deadline:
+        nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+        pane = next((n for n in nodes if n.get('scrollable') == 'true'), None)
+        if pane is None:
+            time.sleep(.3)
+            continue
+        rows = {fixture.label(n): n for n in pane.iter('node')}
+        switch = rows.get('本次网络授权')
+        address = any('完整 HTTPS 地址' in label for label in rows)
+        if switch is not None:
+            if switch.get('checkable') != 'true' or switch.get('checked') != ('true' if granted else 'false'):
+                raise RuntimeError('Wrong foreground network grant state')
+            if not granted and address:
+                raise RuntimeError('Address remained visible after revocation')
+            if (granted and address) or (not granted and '已停止' in rows):
+                return
+        # The notification switch and stopped reading follow the network row.
+        # Use short gestures in the same settings pane even after the IME resizes it.
+        above = switch is None and (address or '本次通知授权' in rows or '已停止' in rows or '启动脚本' in rows)
+        left, top, right, bottom = map(int, re.findall(r'\d+', pane.get('bounds')))
+        x, mid = str((left + right) // 2), (top + bottom) // 2
+        step = (bottom - top) // 6
+        fixture.adb('shell', 'input', 'swipe', x, str(mid), x, str(mid + step if above else mid - step), '450')
+    raise RuntimeError('Missing foreground network grant and its dependent state')
+
+
 def exercise_settings_replacement():
     settings = 'no_backup/runtime-settings.json'
     open_tools()
@@ -1343,15 +1373,15 @@ def main():
     click('关闭')
     app('本地定时脚本', scroll=True)
     click('本次网络授权', scroll=True)
-    app('完整 HTTPS 地址', scroll=True)
+    check_cron_grant(True)
     adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
     # Do not race the launcher's transition: an immediate start may leave the
     # activity resumed throughout, never exercising the ON_PAUSE revocation.
     fixture.wait(lambda n: 'launcher' in n.get('package', '').lower(), 'emulator home screen')
     adb('shell', 'am', 'start', '-W', '--activity-single-top', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
-    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '本次网络授权' and
-                 n.get('checked') == 'false', 'cleared foreground network grant')
-    app('已停止', scroll=True)
+    check_cron_grant(False)
+    (SYSTEM_CONTROLS / 'cron-revoked.png').write_bytes(
+        subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
     print('cron foreground: unscheduled network grant cleared on pause', flush=True)
     adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
     app('本地配置')
