@@ -5,6 +5,8 @@ There is no ClashNext-hosted service. WebDAV and S3 sync runs on request,
 not in the background. These examples use the CLI. iCloud Drive, OneDrive and Google Drive are
 host-side document providers and are not implemented in the core.
 
+On iOS and macOS, review a downloaded profile in **配置同步 → WebDAV / S3**. **核对并采用** reads the same destination again and compares its strong version and authenticated profile to what you reviewed. If the read fails or the object changes, pull again to review a fresh copy. The current session and saved baseline stay unchanged. **确认离线撤销** restores the previous session without contacting storage or rolling back the baseline. Closing the panel or sending the app to the background clears the credentials.
+
 ## Set up
 
 Inject `CN_SYNC_PASSWORD` from a password manager into the process environment
