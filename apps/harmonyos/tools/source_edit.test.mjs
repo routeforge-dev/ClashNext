@@ -393,7 +393,7 @@ async function loadLive() {
   });
   try { return await import(live.href); } finally { hooks.deregister(); }
 }
-const { project, describeRoute, homePolicyGroup, matchingMembers, matchingNodes } = await loadLive();
+const { project, describeRoute, homePolicyGroup, matchingMembers, matchingNodes, memberGrid, memberWidth, availability } = await loadLive();
 
 test('Home and the card follow rule groups, never a synthetic GLOBAL or a stale group from another mode', () => {
   const group = name => ({ name, kind: 'select', all: ['DIRECT'], now: 'DIRECT' });
@@ -437,6 +437,44 @@ function published(nodes, groups = {}, connections = []) {
     traffic: { daily: dailyCounters } }, 'session', '', '');
   return JSON.parse(JSON.stringify(view));
 }
+
+test('node availability needs route evidence, counts shared nodes once and keeps an independent exit failure', () => {
+  const idle = { ...exitNode(null, null), healthy: true, handshake_rtt_ms: 0, last_sample_unix_ms: sampledAt };
+  const failedExit = { ...exitNode(null, null, sampledAt), healthy: true };
+  const fresh = published({ idle, failedExit, verified: { ...exitNode('jp'), healthy: true } });
+  assert.equal(fresh.availableCount, undefined);
+  assert.deepEqual(fresh.ungrouped.map(availability), ['未采样', '未采样', '未采样']);
+  const timeout = { ...idle, healthy: false, failure_count: 1, probe_rtt_ms: 1, last_rtt_ms: 1, last_error: 'timed_out' };
+  assert.equal(published({ timeout, idle }).availableCount, 0);
+  const group = { name: 'Office', all: ['timeout', 'zero', 'DIRECT'], now: 'zero', kind: 'select' };
+  const mixed = published({ timeout, zero: { ...failedExit, probe_rtt_ms: 0 },
+    passive: { ...idle, last_rtt_ms: 0 }, connected: { ...idle, success_count: 1 },
+    failed: { ...idle, healthy: false, failure_count: 1 }, idle }, { Office: group, GLOBAL: { ...group, name: 'GLOBAL' } });
+  assert.deepEqual([mixed.availableCount, mixed.nodeCount], [3, 6]);
+  const [zero, expired, passive, connected, failed] = matchingNodes(mixed, '', true, '', false);
+  assert.deepEqual([zero.name, zero.probe, availability(zero), zero.verified, zero.samples], ['zero', 0, '可用', '核验失败', undefined]);
+  assert.deepEqual([expired.name, expired.probe, expired.latest, availability(expired)], ['timeout', null, 1, '不可用（超时）']);
+  assert.deepEqual([passive.latest, passive.probe, availability(passive), availability(connected), availability(failed)],
+    [0, null, '可用', '可用', '不可用']);
+});
+
+test('enlarged member layouts follow the system until chosen and fit the measured reading pane', () => {
+  assert.deepEqual([1, 1.2, 1.5, 1].map(scale => memberGrid(scale, null, false)), [true, true, false, true]);
+  assert.equal(memberGrid(1.5, true, false), true);
+  assert.equal(memberGrid(1, false, false), false);
+  assert.equal(memberGrid(1.5, false, true), true);
+  for (const pane of [328, 358, 398]) {
+    assert.equal(memberWidth(pane, 1, 5, true, false), '33.333%');
+    assert.equal(memberWidth(pane, 1, 5, true, true), '66.666%');
+    assert.equal(memberWidth(pane, 1.5, 5, true, false), '100%');
+    assert.equal(memberWidth(pane, 1.5, 5, true, true), '100%');
+  }
+  assert.equal(memberWidth(535, 1.5, 2, true, false), '100%');
+  assert.equal(memberWidth(536, 1.5, 2, true, false), '50%');
+  assert.equal(memberWidth(688, 1.5, 1, true, false), '100%');
+  assert.equal(memberWidth(688, 1.5, 5, true, true), '100%');
+  assert.equal(memberWidth(688, 1, 5, false, false), '100%');
+});
 
 test('node search separates declared and current regions and sorts zero before timed out readings', () => {
   const members = published({

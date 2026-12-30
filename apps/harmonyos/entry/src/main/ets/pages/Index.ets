@@ -4,7 +4,8 @@ import { KeyCode } from '@kit.InputKit';
 import bundleManager from '@ohos.bundle.bundleManager';
 import picker from '@ohos.file.picker';
 import util from '@ohos.util';
-import { classifiedTotal, COMMAND, Command, ConnectionRow, Group, homePolicyGroup, LIVE, matchingMembers, matchingNodes, Member, Snapshot, TUN_V4, TUN_V6, View } from '../Live';
+import { availability, classifiedTotal, COMMAND, Command, ConnectionRow, Group, homePolicyGroup, LIVE, matchingMembers,
+  matchingNodes, Member, memberGrid, memberWidth, Snapshot, TUN_V4, TUN_V6, View } from '../Live';
 import { EMPTY, fresh, MAX_AGE, publicationPhase, VpnPublication, vpnReply } from '../ConnectionState';
 import { CardPublisher } from '../form/CardPublisher';
 import { Bar, DailyWindow, Day, DnsMatrix, PathHop, PathSpan, PathSummary, ResultRow, Ring, RuleHit, Slice, TrafficChart,
@@ -47,6 +48,7 @@ interface Inspection {
 const PLAINTEXT = '完整配置（可能包含密码和密钥）将以明文保存在应用私有目录，不会自动连接。';
 
 PersistentStorage.persistProp('appearance', 'system');
+Environment.envProp('fontScale', 1);
 
 // Names, controls and reading text use 55W for both Chinese and Latin.
 const BODY = 'HYTangMeiRen,HarmonyOS Sans';
@@ -455,7 +457,9 @@ struct Index {
   @State today: string = dateLabel(new Date());
   @State toolTab: boolean = false;
   @State policyPage: string = 'groups';
-  @State gridMembers: boolean = true;
+  @StorageProp('fontScale') fontScale: number = 1;
+  @State preferredGrid: boolean | null = null;
+  @State memberPane: number = 0;
   @State exitMap: boolean = false;
   @State expanded: string[] = [];
   @State ruleRows: EditField[] = [];
@@ -2861,6 +2865,14 @@ struct Index {
   }
 
   @Builder
+  nodeMetric(label: string, value: string) {
+    Text() {
+      Span(label + ' ').fontFamily(BODY)
+      Span(value).fontFamily(value === EMPTY || value === '超时' ? BODY : DISPLAY)
+    }.fontSize(13).fontColor($r('app.color.secondary')).margin({ right: 10, bottom: 3 })
+  }
+
+  @Builder
   currentMember(member: Member | undefined) {
     if (member && member.protocol) {
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
@@ -2878,10 +2890,15 @@ struct Index {
             .border({ width: 1, color: $r('app.color.outline'), style: member.verified === '已核验' ? BorderStyle.Solid : BorderStyle.Dashed })
         }
       }.width('100%')
-      Text(`握手 ${this.latency(member.handshake)} │ 端到端 ${this.probeLabel(member)} │ EWMA RTT ${this.latency(member.ewma)}`)
-        .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.secondary'))
-      Text(`EWMA 成功率 ${successRate(member.success)} │ 掉线 ${this.count(member.disconnects, ' 次')}`)
-        .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.secondary'))
+      Text('可用性：' + availability(member)).fontFamily(BODY).fontSize(13).fontColor($r('app.color.ink'))
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+        this.nodeMetric('握手 RTT', this.latency(member.handshake))
+        this.nodeMetric('端到端 RTT', this.probeLabel(member))
+        this.nodeMetric('RTT EWMA', this.latency(member.ewma))
+        this.nodeMetric('最近 RTT', this.latency(member.latest ?? null))
+        this.nodeMetric('成功率 EWMA', successRate(member.success))
+        this.nodeMetric('掉线', this.count(member.disconnects, ' 次'))
+      }.width('100%')
       if (this.view?.paths) {
         Text('路径　' + pathLabel(this.view.paths['node:' + member.name])).fontFamily(BODY).fontSize(12).fontColor($r('app.color.secondary'))
           .wordBreak(WordBreak.BREAK_ALL)
@@ -3110,14 +3127,23 @@ struct Index {
     }.width('100%').border({ width: 1, color: $r('app.color.ink') })
   }
 
+  private get gridMembers(): boolean {
+    return memberGrid(this.fontScale, this.preferredGrid, this.exitMap);
+  }
+
   @Builder
   layoutButton(grid: boolean, label: string, map: boolean) {
-    Button(label, { type: ButtonType.Capsule }).fontFamily(BODY).fontSize(14).constraintSize({ minHeight: 48, minWidth: 48 })
+    Button({ type: ButtonType.Capsule }) {
+      Text(label).fontFamily(BODY).fontSize(14).textAlign(TextAlign.Center)
+        .fontColor(this.exitMap === map && this.gridMembers === grid ? $r('app.color.command') : $r('app.color.command_text'))
+    }.constraintSize({ minHeight: 48, minWidth: 48 }).layoutWeight(this.fontScale > 1.2 ? 1 : 0)
       .padding({ left: 9, right: 9 })
       .backgroundColor(this.exitMap === map && this.gridMembers === grid ? $r('app.color.command_text') : Color.Transparent)
-      .fontColor(this.exitMap === map && this.gridMembers === grid ? $r('app.color.command') : $r('app.color.command_text'))
       .accessibilityText(label + (this.exitMap === map && this.gridMembers === grid ? '，已选中' : ''))
-      .onClick(() => { this.gridMembers = grid; this.exitMap = map; })
+      .onClick(() => {
+        if (!map) this.preferredGrid = grid;
+        this.exitMap = map;
+      })
   }
 
   @Builder
@@ -3129,7 +3155,7 @@ struct Index {
         this.layoutButton(true, '格子', false)
         if (this.policyPage === 'nodes') { this.layoutButton(true, '出口图', true) }
         this.layoutButton(false, '列表', false)
-      }.padding(2).borderRadius(32).backgroundColor($r('app.color.command_button'))
+      }.width(this.fontScale > 1.2 ? '100%' : 'auto').padding(2).borderRadius(32).backgroundColor($r('app.color.command_button'))
     }.width('100%')
     if (this.policyPage === 'nodes') {
       Row() {
@@ -3138,6 +3164,8 @@ struct Index {
         this.segment('出口不符', () => this.nodeFilter === 'mismatch', () => { this.nodeFilter = 'mismatch'; })
         this.segment('未确认', () => this.nodeFilter === 'unknown', () => { this.nodeFilter = 'unknown'; })
       }.width('100%').border({ width: 1, color: $r('app.color.ink') })
+      Detail({ value: this.view?.availableCount === undefined ? '可用性：未采样' :
+        `实测可用 ${quantity(this.view.availableCount)} / ${quantity(this.view.nodeCount)} 个节点` })
       Detail({ value: `IP 已核验 ${quantity(this.view?.verifiedCount)} / ${quantity(this.view?.nodeCount)} │ ` +
         (this.view?.comparedCount ? `地区可比 ${quantity(this.view.comparedCount)} │ 出口不符 ${quantity(this.view.mismatchCount)}` : '暂无可比较地区') })
       Detail({ value: (this.exitMap ? '底色和顶边按当前实测地区着色，斜纹表示实测地区未知。' : '顶边按标称地区着色，不代表实测出口。') +
@@ -3232,8 +3260,10 @@ struct Index {
       return member.name + (action || '，查看策略组');
     }
     const claimed = member.claimed ? '，名称地区 ' + region(member.claimed) : '';
-    return `${member.name}，${protocolLabel(member.protocol)}${claimed}，握手 ${this.latency(member.handshake)}，端到端 ${this.probeLabel(member)}，` +
-      `EWMA 成功率 ${successRate(member.success)}，掉线 ${this.count(member.disconnects, ' 次')}，${this.exitReading(member)}` +
+    return `${member.name}，${protocolLabel(member.protocol)}${claimed}，可用性：${availability(member)}，` +
+      `握手 RTT ${this.latency(member.handshake)}，端到端 RTT ${this.probeLabel(member)}，` +
+      `RTT EWMA ${this.latency(member.ewma)}，最近 RTT ${this.latency(member.latest ?? null)}，` +
+      `成功率 EWMA ${successRate(member.success)}，掉线 ${this.count(member.disconnects, ' 次')}，${this.exitReading(member)}` +
       (action || '，查看详情');
   }
 
@@ -3260,9 +3290,15 @@ struct Index {
             if (member.mismatch) { seriesTag('出口不符', 'orange') }
             Text(this.measuredLabel(member)).fontFamily(BODY).fontSize(12).fontColor($r('app.color.ink')).textAlign(TextAlign.End)
             seriesTag(protocolLabel(member.protocol), protocolColor(member.protocol))
-            Text(`EWMA ${successRate(member.success)}`).fontFamily(DISPLAY).fontSize(11).fontColor($r('app.color.secondary')).textAlign(TextAlign.End)
-            Text(this.probeLabel(member)).fontFamily(DISPLAY).fontWeight(FontWeight.Bolder).fontSize(17)
-              .fontColor($r('app.color.ink'))
+            Text() {
+              Span('EWMA ').fontFamily(DISPLAY)
+              Span(successRate(member.success)).fontFamily(member.success === undefined ? BODY : DISPLAY)
+            }.fontSize(11).fontColor($r('app.color.secondary')).textAlign(TextAlign.End)
+            Text('可用性：' + availability(member)).fontFamily(BODY).fontSize(11).fontColor($r('app.color.ink')).textAlign(TextAlign.End)
+            Text() {
+              if (this.fontScale > 1.2) { Span('端到端 RTT ').fontFamily(BODY).fontSize(13) }
+              Span(this.probeLabel(member)).fontFamily(member.probe === null ? BODY : DISPLAY)
+            }.fontWeight(FontWeight.Bolder).fontSize(17).textAlign(TextAlign.End).fontColor($r('app.color.ink'))
           }
         } else if (member.name === 'DIRECT' || member.name === 'REJECT' || member.name === 'REJECT-DROP') {
           Text(member.name === 'DIRECT' ? '直连' : '拦截').fontFamily(BODY).fontSize(13).fontColor($r('app.color.secondary'))
@@ -3374,26 +3410,33 @@ struct Index {
   }
 
   @Builder
+  mapTint(color: string) {
+    Row().width('100%').height('100%').backgroundColor(series(color)).opacity(0.24)
+  }
+
+  @Builder
   measuredCell(member: Member, color: string) {
     Button({ type: ButtonType.Normal }) {
-      Stack({ alignContent: Alignment.BottomEnd }) {
-        Row().width('100%').height('100%').backgroundColor(series(color)).opacity(0.24)
-        Column({ space: 4 }) {
-          if (!member.measured) {
-            Path({ width: 50, height: 12, commands: pixelPath('M0 12 L12 0 M6 12 L18 0 M12 12 L24 0 M18 12 L30 0 M24 12 L36 0 M30 12 L42 0 M36 12 L48 0') })
-              .fill(Color.Transparent).stroke($r('app.color.ink')).opacity(0.5)
-              .strokeWidth(1.5).accessibilityLevel('no')
-          }
-          if (member.mismatch) { seriesTag('出口不符', 'orange') }
-          Text(member.name).fontFamily(BODY).fontSize(13).fontWeight(FontWeight.Bold).textAlign(TextAlign.End)
-            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.ink'))
-          Text(this.measuredLabel(member)).fontFamily(BODY).fontSize(13).fontColor($r('app.color.ink'))
-        }.alignItems(HorizontalAlign.End).padding(8).width('100%')
-      }.width('100%').height(112)
+      Column({ space: 4 }) {
+        if (!member.measured) {
+          Path({ width: 50, height: 12, commands: pixelPath('M0 12 L12 0 M6 12 L18 0 M12 12 L24 0 M18 12 L30 0 M24 12 L36 0 M30 12 L42 0 M36 12 L48 0') })
+            .fill(Color.Transparent).stroke($r('app.color.ink')).opacity(0.5)
+            .strokeWidth(1.5).accessibilityLevel('no')
+        }
+        if (member.mismatch) { seriesTag('出口不符', 'orange') }
+        Text(member.name).fontFamily(BODY).fontSize(13).fontWeight(FontWeight.Bold).textAlign(TextAlign.End)
+          .wordBreak(WordBreak.BREAK_ALL).fontColor($r('app.color.ink'))
+        Text(this.measuredLabel(member)).fontFamily(BODY).fontSize(13).fontColor($r('app.color.ink'))
+      }.alignItems(HorizontalAlign.End).justifyContent(FlexAlign.End).padding(8).width('100%')
+        .constraintSize({ minHeight: 112 }).background(this.mapTint(color))
     }.width('100%').padding(0).borderRadius(0).backgroundColor($r('app.color.surface'))
       .border({ width: { top: 4 }, color: series(color) })
       .accessibilityText(`${member.name}，${this.exitReading(member)}，查看详情`)
       .onClick(() => this.pickMember(member, null))
+  }
+
+  private memberInset(count: number): number {
+    return memberWidth(this.memberPane, this.fontScale, count, true, false) === '100%' ? 0 : 4;
   }
 
   @Builder
@@ -3406,8 +3449,9 @@ struct Index {
           } else {
             this.memberCard(member, group, member.name === group?.now)
           }
-        }.width(this.gridMembers ? !group && this.exitMap && member.mismatch ? '66.666%' : '33.333%' : '100%')
-          .padding(this.gridMembers ? 4 : 0)
+        }.width(memberWidth(this.memberPane, this.fontScale, rows.length, this.gridMembers,
+          !group && this.exitMap && member.mismatch === true))
+          .padding(this.gridMembers ? { top: 4, bottom: 4, left: this.memberInset(rows.length), right: this.memberInset(rows.length) } : 0)
       })
     }.width('100%')
   }
@@ -3619,7 +3663,9 @@ struct Index {
         if (this.imported) { Detail({ value: this.summary }) }
         if (!this.imported) { EfAction({ label: '导入配置', onPress: () => this.goProfile(false) }) }
       }
-    }.width('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(HorizontalAlign.Start).onAreaChange((_old: Area, area: Area) => {
+      this.memberPane = Number(area.width);
+    })
   }
 
   @Builder
