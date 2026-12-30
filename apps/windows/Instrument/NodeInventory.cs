@@ -196,6 +196,28 @@ public sealed partial class MainWindow
             Alias(key, "Node").Contains(query, ignoreCase);
     }
 
+    private void ResizeInventory(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width != e.PreviousSize.Width && currentPage == "nodes") ArrangeInventory();
+    }
+
+    private void ArrangeInventory()
+    {
+        bool inspect = InspectorViewport.Visibility == Visibility.Visible;
+        bool paired = inspect && splitContent;
+        double reader = paired ? Math.Max(280, Math.Round(InventoryBody.ActualWidth * .26)) : 0;
+        if (InspectorTrack.Width.Value != reader) InspectorTrack.Width = new GridLength(reader);
+        InventoryBody.ColumnSpacing = paired ? 20 : 0;
+        InventoryBody.RowSpacing = inspect && !paired ? 20 : 0;
+        Grid.SetColumn(InspectorViewport, paired ? 1 : 0);
+        Grid.SetRow(InspectorViewport, paired ? 0 : 1);
+        // The viewport reflects both the actual page insets and the capped body width.
+        double gap = NodeCards.ColumnSpacing;
+        double minimum = Scroller.ActualWidth <= 1000 ? 102 : 116;
+        int columns = inspect ? Math.Max(1, (int)((NodeViewport.ActualWidth + gap) / (minimum + gap))) : 1;
+        LayoutGrid(NodeCards, columns);
+    }
+
     private void PaintInventory()
     {
         bool inventory = currentPage == "nodes";
@@ -230,14 +252,9 @@ public sealed partial class MainWindow
         NodePrev.Visibility = NodeNext.Visibility = Show(visible.Length > NodePageSize);
         NodePrev.IsEnabled = offset > 0; NodeNext.IsEnabled = offset + count < visible.Length;
         bool inspect = grid && count > 0;
-        bool paired = inspect && splitContent;
-        InspectorTrack.Width = new GridLength(paired ? 310 : 0);
-        InventoryBody.ColumnSpacing = paired ? 16 : 0;
-        InventoryBody.RowSpacing = inspect && !paired ? 16 : 0;
-        Grid.SetColumn(InspectorViewport, paired ? 1 : 0); Grid.SetRow(InspectorViewport, paired ? 0 : 1);
+        bool narrow = Scroller.ActualWidth <= 1000;
         InspectorViewport.Visibility = Show(inspect);
         if (inspect && !visible.Skip(offset).Take(count).Any(n => n.Key == inventoryKey)) inventoryKey = visible[offset].Key;
-        int columns = grid ? Math.Max(1, (int)((Surface.ActualWidth - RailTrack.ActualWidth - (paired ? 436 : 86)) / 154)) : 1;
         while (NodeCards.Children.Count > count) NodeCards.Children.RemoveAt(count);
         string? current = Groups.SelectedItem is Choice group ? (string?)sample?["groups"]?[group.Key]?["now"] : null;
         for (int i = 0; i < count; i++)
@@ -248,7 +265,7 @@ public sealed partial class MainWindow
                 face.Children.Add(new Border());
                 face.Children.Add(new Microsoft.UI.Xaml.Shapes.Path { Stretch = Microsoft.UI.Xaml.Media.Stretch.Fill,
                     Opacity = 0.18, StrokeThickness = 1, IsHitTestVisible = false });
-                var body = new StackPanel { Spacing = 5, Margin = new Thickness(10), VerticalAlignment = VerticalAlignment.Center };
+                var body = new StackPanel { Spacing = 4, Margin = new Thickness(8), VerticalAlignment = VerticalAlignment.Center };
                 body.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap });
                 body.Children.Add(new Border { Padding = new Thickness(7, 0, 0, 0), BorderThickness = new Thickness(5, 0, 0, 0),
                     Child = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap } });
@@ -257,7 +274,7 @@ public sealed partial class MainWindow
                 body.Children.Add(new Border { HorizontalAlignment = HorizontalAlignment.Left, BorderThickness = new Thickness(6, 0, 0, 0),
                     Padding = new Thickness(6, 0, 0, 0), Child = new TextBlock { Text = "出口不符", FontSize = 13 } });
                 face.Children.Add(body);
-                var cell = new Button { Content = face, Padding = new Thickness(0), CornerRadius = new CornerRadius(0),
+                var cell = new Button { Content = face, Padding = new Thickness(0), CornerRadius = new CornerRadius(0), UseSystemFocusVisuals = true,
                     HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
                 cell.Click += PickNodeCard;
@@ -269,10 +286,13 @@ public sealed partial class MainWindow
             string label = Alias(key, "Node");
             string chosen = current == key ? " / 当前" : "";
             bool selected = grid && inventoryKey == key;
-            button.BorderThickness = grid ? new Thickness(selected ? 2 : 0, 6, selected ? 2 : 0, selected ? 2 : 0) : new Thickness(0, 1, 0, 0);
+            button.BorderThickness = new Thickness(0, grid ? 6 : 1, 0, 0);
             button.BorderBrush = SeriesBrush(exit.Slot(map));
-            button.MinHeight = map ? 112 : grid ? 96 : 0;
+            button.MinHeight = map ? 112 : !grid ? 0 : narrow ? 108 : 116;
             var surface = (Grid)button.Content;
+            if (selected && surface.Children.Count == 3)
+                surface.Children.Add((Grid)((DataTemplate)Application.Current.Resources["NodeSelection"]).LoadContent());
+            if (surface.Children.Count > 3) surface.Children[3].Visibility = Show(selected);
             var background = (Border)surface.Children[0];
             background.Background = button.BorderBrush;
             background.Opacity = HighContrast ? 0 : map && exit.Measured != null ? (selected ? 0.24 : 0.14) : selected ? 0.10 : 0;
@@ -282,14 +302,19 @@ public sealed partial class MainWindow
             hatch.Stroke = NodeCount.Foreground;
             if (grid && unsampled && hatch.Data == null) hatch.Data = CellHatching();
             var content = (StackPanel)surface.Children[2];
-            ((TextBlock)content.Children[0]).Text = label + chosen;
+            var title = (TextBlock)content.Children[0];
+            title.Text = label + chosen;
+            title.FontSize = !grid ? 14 : narrow ? 12 : 13;
             var protocol = (Border)content.Children[1];
             protocol.BorderBrush = SeriesBrush(ProtocolColor((string?)data["protocol"]));
             string metadata = ProtocolLabel(data["protocol"]) + (grid ? $" │ {exit.ClaimLabel}" : "");
             ((TextBlock)protocol.Child).Text = metadata;
             string reading = !grid ? $"{ExitDetail(exit, data)}\n{NodeMetrics(data)}" : map ? $"{exit.Label}\n状态 {HealthLabel(data)}" :
                 $"状态 {HealthLabel(data)}\n测速 {EndToEnd(data)}\n{exit.Label}";
-            ((TextBlock)content.Children[2]).Text = reading;
+            var metrics = (TextBlock)content.Children[2];
+            metrics.Text = reading;
+            metrics.FontSize = grid && narrow ? 12 : 14;
+            metrics.TextAlignment = grid ? TextAlignment.Right : TextAlignment.Left;
             var flag = (Border)content.Children[3];
             bool alert = grid && exit.Mismatch == true;
             flag.Visibility = Show(alert);
@@ -297,9 +322,12 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(button, $"{label}{chosen}，{metadata}，{reading}{(alert ? "，出口不符" : "")}");
             AutomationProperties.SetItemStatus(button, selected ? "已选中，查看读数" : grid ? "查看读数" : "查看详情");
         }
-        LayoutGrid(NodeCards, columns);
+        ArrangeInventory();
         if (inspect && inventoryKey is string selectedKey && sample?["nodes"]?[selectedKey] is JsonObject node)
         {
+            // A new selection starts at its heading. A heartbeat must not interrupt reading.
+            if (InventoryDetails.Tag as string != selectedKey && InspectorViewport.IsLoaded)
+                InspectorViewport.ChangeView(null, 0, null, true);
             InventoryName.Text = $"{Alias(selectedKey, "Node")}　{ProtocolLabel(node["protocol"])}";
             SetReadout(InventoryRtt, EndToEnd(node));
             InventoryReading.Text = $"{NodeMetrics(node)}\n出口 │ {NodeExit(selectedKey, node)}\n路径 │ {PathReading(node["path"])}";

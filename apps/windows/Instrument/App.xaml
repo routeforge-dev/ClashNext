@@ -320,6 +320,14 @@
         <Setter Property="Padding" Value="6,4"/>
         <Setter Property="FontSize" Value="13"/>
       </Style>
+      <DataTemplate x:Key="NodeSelection">
+        <Grid IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+          <Border Width="12" Height="12" HorizontalAlignment="Left" VerticalAlignment="Top" BorderBrush="{ThemeResource InkBrush}" BorderThickness="2,2,0,0"/>
+          <Border Width="12" Height="12" HorizontalAlignment="Right" VerticalAlignment="Top" BorderBrush="{ThemeResource InkBrush}" BorderThickness="0,2,2,0"/>
+          <Border Width="12" Height="12" HorizontalAlignment="Left" VerticalAlignment="Bottom" BorderBrush="{ThemeResource InkBrush}" BorderThickness="2,0,0,2"/>
+          <Border Width="12" Height="12" HorizontalAlignment="Right" VerticalAlignment="Bottom" BorderBrush="{ThemeResource InkBrush}" BorderThickness="0,0,2,2"/>
+        </Grid>
+      </DataTemplate>
       <DataTemplate x:Key="icon-overview"><Path Data="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" StrokeThickness="1.8"/></DataTemplate>
       <DataTemplate x:Key="icon-requests"><Path Data="M3 7h18l-4 -4M21 17H3l4 4" StrokeThickness="1.8"/></DataTemplate>
       <DataTemplate x:Key="icon-traffic"><Path Data="M3 20h18M6 16v-5m6 5V3m6 13V7" StrokeThickness="1.8"/></DataTemplate>

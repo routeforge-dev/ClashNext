@@ -363,10 +363,12 @@
               <TextBlock x:Name="NodeHealthSummary" Style="{StaticResource Caption}" FontFamily="{StaticResource HubFont}"/>
               <TextBlock Text="{Binding Text, ElementName=ExitCounts}" Style="{StaticResource Caption}"/>
             </StackPanel>
-            <Grid Grid.Row="3" x:Name="InventoryBody">
+            <Grid Grid.Row="3" x:Name="InventoryBody" SizeChanged="ResizeInventory">
               <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition x:Name="InspectorTrack" Width="0"/></Grid.ColumnDefinitions>
               <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-              <ScrollViewer x:Name="NodeViewport" AutomationProperties.Name="节点读数"><Grid x:Name="NodeCards" ColumnSpacing="8" RowSpacing="6"/></ScrollViewer>
+              <ScrollViewer x:Name="NodeViewport" AutomationProperties.Name="节点读数" SizeChanged="ResizeInventory">
+                <Grid x:Name="NodeCards" ColumnSpacing="12" RowSpacing="12"/>
+              </ScrollViewer>
               <ScrollViewer x:Name="InspectorViewport" Grid.Column="1" Visibility="Collapsed" AutomationProperties.Name="所选节点">
                 <StackPanel Spacing="9">
                   <TextBlock x:Name="InventoryName" Style="{StaticResource Section}" Foreground="{ThemeResource NodesInk}"/>
