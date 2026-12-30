@@ -300,6 +300,31 @@ async fn linux_sync_review_distinguishes_rule_replacement_reordering_and_local_m
     }
 }
 
+#[tokio::test]
+async fn linux_sync_review_distinguishes_duplicate_replacements_from_moves_without_exposing_domains() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("private-name.cns");
+    let name = path.to_str().unwrap();
+    let a = "DOMAIN,first.test,DIRECT";
+    let b = "DOMAIN,second.test,REJECT";
+    let yaml = |rules: [&str; 3]| format!("rules: ['{}', 'MATCH,DIRECT']\n", rules.join("', '"));
+    let before = yaml([a, a, b]);
+    let local = session(root, before.as_bytes());
+    let input = file::Backup::open(name, false).unwrap();
+    for (rules, status) in [([a, b, b], "内容有变"), ([b, a, a], "顺序有变"), ([b, a, b], "内容与顺序有变")] {
+        fs::write(&path, cn_sync::encrypt(yaml(rules).as_bytes(), PASS.as_bytes()).unwrap()).unwrap();
+        let tx = Transaction::open(local.clone(), file::target(name).unwrap(), Operation::Pull).unwrap();
+        let Outcome::Preview(pending, shown, report) = tx.transfer(&input, PASS.as_bytes()).unwrap() else { panic!("missing review") };
+        assert_eq!(report.current.rules, format!("规则：4 → 4 条 / {status}"));
+        assert!(shown.pins.scope.label.starts_with("加密文件 / ") && !shown.pins.scope.label.contains("private-name"));
+        assert!(!report.destination.contains("private-name") && !report.current.rules.contains(".test"));
+        assert!(pending.tx.store.snapshot().unwrap() == Snapshot::default());
+    }
+    let remote = transaction(root, before.as_bytes(), Operation::Pull);
+    assert!(remote.store.scope.label.starts_with("同步副本 / "));
+}
+
 #[test]
 fn linux_sync_review_keeps_same_count_replacements_and_comment_only_edits_distinct() {
     let old = "proxies: [{name: private-node, type: socks5, server: 127.0.0.1, port: 1080}]\nproxy-groups: [{name: private-group, type: select, proxies: [private-node]}]\nrules: ['MATCH,REJECT']\n";
