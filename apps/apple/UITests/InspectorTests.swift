@@ -1050,19 +1050,26 @@ final class InspectorTests: XCTestCase {
 
     @MainActor
     func testSyncFormClearsOldPasswordsBeforeAccountChangeCanPull() throws {
+        continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launch()
         if app.frame.width >= 900 { try selectTab("设置", in: app) }
-        else {
-            try selectTab("配置", in: app)
-            try tapEnabled("更多", in: app)
-        }
+        else { try tapEnabled("home-settings", in: app) }
         let disclosure = app.buttons["manual-profile-sync"].firstMatch
         XCTAssertTrue(disclosure.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(disclosure.frame.height, minimumTouchExtent)
         disclosure.tap()
         let endpoint = app.textFields["sync-endpoint"].firstMatch
-        XCTAssertTrue(endpoint.waitForExistence(timeout: 10))
+        guard endpoint.waitForExistence(timeout: 10) else {
+            capture("Sync-empty-not-presented", app: app)
+            return XCTFail("Missing WebDAV endpoint after expanding the form")
+        }
+        XCTAssertEqual(app.buttons.matching(identifier: "manual-profile-sync").count, 1)
+        XCTAssertEqual(disclosure.value as? String, "已展开")
+        if !endpoint.isHittable { app.swipeUp() }
+        XCTAssertTrue(endpoint.isHittable)
+        capture("Sync-empty-expanded", app: app)
         endpoint.tap()
         endpoint.typeText("https://storage.example.invalid:8443/backup.cns")
         let pull = app.buttons["sync-pull"].firstMatch
@@ -1085,6 +1092,9 @@ final class InspectorTests: XCTestCase {
         user.typeText("2")
         XCTAssertTrue(destination.waitForNonExistence(timeout: 10))
         XCTAssertFalse(pull.isEnabled)
+        disclosure.tap()
+        XCTAssertTrue(endpoint.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(disclosure.value as? String, "已收起")
         print("CN_APPLE_SYNC_ACCOUNT_CHANGE_REVOKED")
     }
 

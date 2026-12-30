@@ -329,7 +329,22 @@ struct ProfileSyncPlane: View {
                 }.buttonStyle(InstrumentButtonStyle()).disabled(!store.canSyncProfile || picking)
                 if let pickerNotice { Text(pickerNotice).font(InstrumentType.text(.caption)) }
             }
-            DisclosureGroup("WebDAV / S3", isExpanded: $expanded) {
+            // A container identifier overrides the text fields' own AX identifiers on iOS.
+            Button {
+                expanded.toggle()
+                if !expanded { closeReview() }
+            } label: {
+                HStack {
+                    Text("WebDAV / S3")
+                    Spacer(minLength: 8)
+                    Text(expanded ? "收起" : "展开")
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(InstrumentButtonStyle(selected: expanded))
+            .accessibilityLabel("WebDAV / S3").accessibilityValue(expanded ? "已展开" : "已收起")
+            .accessibilityIdentifier("manual-profile-sync")
+            .disabled(selection != nil || picking || (!expanded && store.syncReview != nil))
+            if expanded {
                 VStack(alignment: .leading, spacing: 10) {
                     Picker("存储服务", selection: fields.provider) {
                         Text("WebDAV").tag("webdav")
@@ -381,8 +396,6 @@ struct ProfileSyncPlane: View {
                 #endif
                 .disabled(store.isCheckingProfile || store.syncReview != nil)
             }
-            .accessibilityIdentifier("manual-profile-sync")
-            .disabled(selection != nil || picking || (!expanded && store.syncReview != nil))
             if let message = store.syncMessage {
                 Text(message).font(InstrumentType.text(.caption)).accessibilityIdentifier("sync-feedback")
             }
@@ -424,9 +437,6 @@ struct ProfileSyncPlane: View {
         .confirmationDialog("推送当前配置到 \(request.destination)？", isPresented: $confirmPush, titleVisibility: .visible) {
             Button("推送") { if pushSession == store.sessionRevision { perform(.push) } }
             Button("取消", role: .cancel) {}
-        }
-        .onChange(of: expanded) { _, open in
-            if !open { closeReview() }
         }
         .onChange(of: phase) { _, phase in
             if phase == .background { closeReview() }
