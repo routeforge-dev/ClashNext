@@ -1390,7 +1390,7 @@ def main():
     profile = "hosts: {v4.example: '192.0.2.44'}\n" + base + '\nrules:\n' + ''.join(
         f"  - '{rule}'\n" for rule in ast.literal_eval(rules))
     fixture.publish(profile, 0)
-    fixture.publish('mode: global\nallow-lan: true\n' + profile, 1)
+    fixture.publish('mode: global\nallow-lan: true\n' + profile.replace('DOMAIN,example.org,B', 'DOMAIN,updated.test,B'), 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'session probes:',
                    'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
@@ -1439,7 +1439,12 @@ def main():
             left, top, right, bottom = map(int, re.findall(r'\d+', n.attrib['bounds']))
             return min(right - left, bottom - top) >= 48 * 2.25
         return fixture.wait(visible, '48 dp S3 addressing row ' + checked, scroll=scroll)
-    fixture.tap(addressing('false', scroll=True))
+    first_addressing = addressing('false', scroll=True)
+    row_bottom = int(re.findall(r'\d+', first_addressing.get('bounds'))[-1])
+    if any(n.get('password') == 'true' and int(re.findall(r'\d+', n.get('bounds'))[1]) < row_bottom
+           for n in fixture.tree() if n.get('package') == fixture.PACKAGE):
+        raise RuntimeError('S3 credentials must follow the entire destination')
+    fixture.tap(first_addressing)
     fixture.tap(addressing('true'))
     addressing('false')
     print('S3 addressing: full 48 dp row toggled, accessible checked state read back twice', flush=True)
@@ -1558,6 +1563,8 @@ def main():
     fixture.choose('比较新配置', 'instrument-next.yaml')
     page_feedback('请先核对差异，再决定是否替换当前配置。')
     app('模式 规则 → 全局', scroll=True)
+    app('规则 3 → 3 · 内容改变', scroll=True)
+    print('profile diff UI: same-count rule replacement visible before adoption', flush=True)
     click('保留当前配置', scroll=True)
     page_feedback('已保留当前配置。')
     app('节点 1 · 策略组 2 · 规则 3')
@@ -1896,9 +1903,9 @@ if __name__ == '__main__':
     try:
         main()
     except Exception:
-        # This disposable emulator contains only the published synthetic fixtures.
-        print([(node.get('bounds'), node.get('scrollable'), fixture.label(node)) for node in fixture.tree()
-               if fixture.label(node) or node.get('scrollable') == 'true'], file=sys.stderr)
+        # Never emit form contents, addresses or identity readouts from the live UI tree.
+        print([(node.get('class'), node.get('bounds'), node.get('enabled')) for node in fixture.tree()
+               if node.get('package') == fixture.PACKAGE and node.get('clickable') == 'true'], file=sys.stderr)
         print(fixture.adb('logcat', '-d', '-s', 'ClashNextVPN'), file=sys.stderr)
         print(fixture.adb('logcat', '-d', '-b', 'crash', '-t', '80'), file=sys.stderr)
         raise

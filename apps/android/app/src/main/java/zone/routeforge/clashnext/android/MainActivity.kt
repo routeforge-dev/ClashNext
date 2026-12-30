@@ -1551,6 +1551,16 @@ internal fun settingChanges(diff: JSONObject): List<String> {
     }
 }
 
+internal fun ruleChangeReading(rules: JSONObject): String {
+    val change = when {
+        rules.getBoolean("equal") -> "未变"
+        !rules.getBoolean("order_changed") -> "内容改变"
+        rules.getJSONArray("added_lines").length() > 0 || rules.getJSONArray("removed_lines").length() > 0 -> "内容和顺序改变"
+        else -> "顺序改变"
+    }
+    return "规则 ${rules.field("old_count")} → ${rules.field("new_count")} · $change"
+}
+
 @Composable internal fun Diff(d: JSONObject) {
     SectionTitle("导入前差异预览", "IMPORT DIFF", TitleInk.Subscriptions)
     Reading("模式 ${modeTitle(d.field("old_mode"))} → ${modeTitle(d.field("new_mode"))}")
@@ -1559,9 +1569,9 @@ internal fun settingChanges(diff: JSONObject): List<String> {
         val delta = d.getJSONObject(key)
         Reading("${if (key == "nodes") "节点" else "策略组"}  +${delta.getJSONArray("added").length()}  −${delta.getJSONArray("removed").length()}  修改 ${delta.getJSONArray("changed").length()}")
     }
-    val rules = d.getJSONObject("rules")
-    Reading("规则 ${rules.field("old_count")} → ${rules.field("new_count")} · ${if (rules.getBoolean("order_changed")) "顺序改变" else "顺序不变"}")
-    Reading("样本路由变更 ${d.getJSONArray("target_changes").length()} / ${d.field("evaluated_targets")}")
+    Reading(ruleChangeReading(d.getJSONObject("rules")))
+    val evaluated = d.getInt("evaluated_targets")
+    Reading(if (evaluated == 0) "未比较样本路由" else "预计样本路由变更 ${d.getJSONArray("target_changes").length()} / $evaluated")
     d.getJSONArray("target_changes").objects().forEach { change ->
         Reading("${change.field("target")} · ${change.field("old_final_action")} → ${change.field("new_final_action")}")
     }

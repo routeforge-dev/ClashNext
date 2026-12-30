@@ -159,7 +159,9 @@ internal class ProfileSync(private val root: File,
             val candidate = Profile(0, bytes, checkNotNull(info).getJSONObject("counts"), managedRevision = old?.managedRevision,
                 sourceId = id, managedSourceId = old?.managedSourceId)
             val label = if (provider == "s3") "S3" else "WebDAV"
-            val source = "$label / ${checkNotNull(Uri.parse(endpoint).host)} / 目标 ${id.take(12)}"
+            val url = Uri.parse(endpoint)
+            val port = if (url.port in 1..65535 && url.port != 443) ":${url.port}" else ""
+            val source = "$label / ${checkNotNull(url.host)}$port / 目标 ${id.take(12)}"
             return SyncResult(status, change, originalRevision, candidate, revision, source)
         } finally {
             // Includes the core's plaintext .bak and conflict copies. Never retain them for retry.
