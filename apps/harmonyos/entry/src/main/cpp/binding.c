@@ -191,6 +191,27 @@ static napi_value sync_profile(napi_env env, napi_callback_info info) {
     return directory_request(env, info, false);
 }
 
+// Taskpool only. No path, URI or credential is ever returned to the caller.
+static napi_value profile_backup(napi_env env, napi_callback_info info) {
+    napi_value args[4], result;
+    size_t count = 4, length, key_len;
+    void *input, *key, *out;
+    bool restore;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 3 ||
+        napi_get_value_bool(env, args[0], &restore) != napi_ok ||
+        napi_get_arraybuffer_info(env, args[1], &input, &length) != napi_ok || !input ||
+        napi_get_arraybuffer_info(env, args[2], &key, &key_len) != napi_ok || !key || !key_len || key_len > 1024)
+        return error(env, "Invalid backup input");
+    const size_t header = CN_PROFILE_BACKUP_OVERHEAD;
+    if (restore ? (length <= header || length > CN_MAX_PROFILE_BYTES + header) :
+                  (!length || length > CN_MAX_PROFILE_BYTES)) return error(env, "Invalid backup size");
+    size_t capacity = restore ? length - header : length + header;
+    if (napi_create_arraybuffer(env, capacity, &out, &result) != napi_ok || !out ||
+        cn_profile_backup(restore, input, length, key, key_len, out, capacity) != capacity)
+        return error(env, "Backup unavailable");
+    return result;
+}
+
 static napi_value manage_ca(napi_env env, napi_callback_info info) {
     return directory_request(env, info, true);
 }
@@ -401,6 +422,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "moduleLibrary", .method = module_library },
         { .utf8name = "moduleRemote", .method = module_remote },
         { .utf8name = "syncProfile", .method = sync_profile },
+        { .utf8name = "profileBackup", .method = profile_backup },
         { .utf8name = "manageCa", .method = manage_ca },
         { .utf8name = "sample", .method = sample },
         { .utf8name = "trace", .method = trace },
