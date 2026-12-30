@@ -29,7 +29,8 @@ import { READ_CAPTURE, REQUEST_REPLY, RequestInspector, RequestReply, RequestSam
   requestDetail, requestStatus } from '../RequestCapture';
 import taskpool from '@ohos.taskpool';
 import { backupWorker, certificateWorker, PrivateSyncFiles, readBackupWorker, remoteModuleWorker, rewriteWorker,
-  PreferenceFile, readPreferenceWorker, SyncRequest, syncWorker, writeBackupWorker } from '../ProfileSync';
+  PreferenceFile, preferenceSyncWorker, readPreferenceWorker, syncWorker, writeBackupWorker } from '../ProfileSync';
+import { CloudInput, CloudReview, PreferenceCloud, SyncTarget } from '../PreferenceCloud';
 import { BackupDocuments, BackupReview, BackupSource, PreferenceDocuments, PreferenceReview } from '../BackupDocuments';
 import { SyncCredentials, SyncOutcome, SyncSlot } from '../SyncSlot';
 import { CertificateView, LocalCertificate } from '../LocalCertificate';
@@ -538,12 +539,11 @@ struct Index {
   @State syncRetry: string = '';
   @State syncConflict: boolean = false;
   private syncOperation?: SyncSlot;
-  @State s3: boolean = false;
-  @State endpoint: string = '';
-  @State region: string = '';
-  @State bucket: string = '';
-  @State objectKey: string = '';
-  @State pathStyle: boolean = false;
+  @State profileTarget: SyncTarget = new SyncTarget();
+  @State preferenceTarget: SyncTarget = new SyncTarget();
+  private cloud?: PreferenceCloud;
+  private cloudReview?: CloudReview;
+  private preferenceSession: string = util.generateRandomUUID();
   @State syncAuth: SyncCredentials = new SyncCredentials();
   private documents: BackupDocuments = new BackupDocuments();
   private preferenceDocuments: PreferenceDocuments = new PreferenceDocuments();
@@ -896,6 +896,7 @@ struct Index {
     this.blurPreferences();
     this.preferenceDocuments.reset();
     this.canUndoPreferences = false;
+    this.preferenceSession = util.generateRandomUUID();
     this.temporaryDocument = document?.temporary ?? false;
     this.clearRewrite();
     this.sourceScope = session.sample ? '' : scope;
@@ -1006,25 +1007,24 @@ struct Index {
     this.clearDocument();
   }
 
-  private selectProvider(s3: boolean): void {
-    if (this.s3 === s3) return;
-    this.clearCredentials();
-    this.s3 = s3;
-    this.endpoint = '';
-    this.region = '';
-    this.bucket = '';
-    this.objectKey = '';
-    this.pathStyle = false;
+  private editTarget(): void {
+    this.invalidateSync();
+    this.syncAuth.clear();
+  }
+
+  private selectProvider(target: SyncTarget, s3: boolean): void {
+    if (target.s3 === s3) return;
+    this.editTarget();
+    target.s3 = s3;
+    target.endpoint = '';
+    target.region = '';
+    target.bucket = '';
+    target.objectKey = '';
+    target.pathStyle = false;
   }
 
   private async transferSync(dir: string, action: string): Promise<string> {
-    const req: SyncRequest = {
-      action: action, provider: this.s3 ? 's3' : 'webdav', endpoint: this.endpoint.trim(),
-      username: this.syncAuth.user, secret: this.syncAuth.secret, password: this.syncAuth.password,
-      region: this.s3 ? this.region.trim() : '', bucket: this.s3 ? this.bucket.trim() : '',
-      key: this.s3 ? this.objectKey.trim() : '', path_style: this.s3 && this.pathStyle
-    };
-    const bytes = encodeText(JSON.stringify(req));
+    const bytes = encodeText(JSON.stringify(this.profileTarget.request(action, this.syncAuth)));
     try {
       const task = new taskpool.Task(syncWorker, dir, bytes);
       return await taskpool.execute(task) as string;
@@ -1057,10 +1057,7 @@ struct Index {
       this.syncMessage = '请填写有效的副本标识。';
       return;
     }
-    const endpoint = this.endpoint.trim();
-    if (action !== 'undo' && (!endpoint.startsWith('https://') || /[@?#\\\s]/.test(endpoint) ||
-        !this.syncAuth.user || !this.syncAuth.secret || !this.syncAuth.password ||
-        (this.s3 && (!this.region.trim() || !this.bucket.trim() || !this.objectKey.trim())))) {
+    if (action !== 'undo' && !this.profileTarget.valid(this.syncAuth)) {
       this.syncMessage = '请填写无凭据的 HTTPS 地址、完整参数和口令。';
       return;
     }
@@ -1110,9 +1107,10 @@ struct Index {
     const counts = this.inspect(data);
     const old = review.local;
     const undo = review.status === 'undo';
-    const target = this.s3 ? this.endpoint.trim().replace(/\/+$/, '') + '/' + this.bucket.trim() + '/' + this.objectKey.trim() :
-      this.endpoint.trim();
-    const from = undo ? '本机上一版' : (this.s3 ? 'S3' : 'WebDAV') + ' / ' + target.split('/')[2] +
+    const storage = this.profileTarget;
+    const target = storage.s3 ? storage.endpoint.trim().replace(/\/+$/, '') + '/' + storage.bucket.trim() + '/' + storage.objectKey.trim() :
+      storage.endpoint.trim();
+    const from = undo ? '本机上一版' : (storage.s3 ? 'S3' : 'WebDAV') + ' / ' + target.split('/')[2] +
       ' / 对象 ' + hashText(target).slice(0, 12);
     const comparison = old ? SourceEdit.describe(core.diff(old, data)) + `\n本地 SHA-256：${revisionOf(old)}` : '此标识没有本地副本。';
     const summary = `${from} → 副本 ${this.slot}\n${comparison}\n候选：${counts.rules} 条规则 / ${counts.groups} 个策略组 / ` +
@@ -1351,7 +1349,8 @@ struct Index {
         lock.tryLock(true);
         next = original.save(candidate, (value: DnsSettings): SettingsPreview => this.previewDns(value, true),
           (): boolean => !this.editing && (transaction ? transaction === this.preferenceReview &&
-            Date.now() < transaction.expires && this.vpnIdle() : this.offline()),
+            Date.now() < transaction.expires && this.vpnIdle() && this.observedSession === this.preferenceContext?.vpn &&
+            this.session === this.preferenceContext?.source?.session : this.offline()),
           (): DnsSettings => {
             if (!transaction) return this.readDns();
             return new PreferenceState(this.readDnsText(), hashText).checked(replaced ? transaction.after : transaction.before.revision);
@@ -1930,13 +1929,23 @@ struct Index {
 
   private blurPreferences(): void {
     if (!this.preferenceContext) return;
+    this.cancelPreferences();
+  }
+
+  private cancelPreferences(): void {
+    const pushing = this.busy && this.cloudReview?.push;
     this.clearDocument();
-    this.fileMessage = '已取消偏好操作，请重新选择。';
+    this.fileMessage = pushing ? '推送可能已写入，请重新审阅远端。' : '已取消偏好操作，请重新选择。';
   }
 
   private clearDocument(): void {
     this.documentEpoch++;
     if (this.preferenceContext) {
+      this.cloud?.cancel();
+      this.cloud = undefined;
+      this.cloudReview = undefined;
+      this.syncAuth.clear();
+      this.preferenceTarget = new SyncTarget();
       clearTimeout(this.preferenceTimeout);
       this.preferenceDocuments.cancel();
       this.preferenceContext = undefined;
@@ -2103,15 +2112,16 @@ struct Index {
       this.preferenceOptions = PREFERENCE_FIELDS.map((field: PreferenceField): PreferenceOption => {
         const value = values[field.key];
         return { key: field.key, label: field.label + ' / ' + preferenceLabel(value),
-          enabled: action === 'importPreferences' || value !== undefined };
+          enabled: action === 'importPreferences' || action === 'pull' || value !== undefined };
       });
-      if (action === 'exportPreferences' && !Object.keys(values).length) {
+      if ((action === 'exportPreferences' || action === 'push') && !Object.keys(values).length) {
         this.clearDocument();
         this.fileMessage = '这五项都跟随配置，没有可导出的本机偏好。';
         return;
       }
       this.documentUri = uri;
       this.fileAction = action;
+      if (action === 'push' || action === 'pull') this.expirePreference(context, Date.now() + 120000);
     } catch {
       this.clearDocument();
       this.fileMessage = '无法读取偏好或版本已变化。请断开连接并核对本机设置。';
@@ -2120,24 +2130,110 @@ struct Index {
 
   private showPreferenceReview(review: PreferenceReview): void {
     const keys = JSON.parse(review.selection) as string[];
-    const before = JSON.parse(review.before.settings.preferences(keys, false)) as Record<string, string | boolean>;
-    const after = JSON.parse(review.candidate.preferences(keys, false)) as Record<string, string | boolean>;
+    this.preferenceSummary = this.preferenceChanges(keys, review.before.settings.preferences(keys, false),
+      review.candidate.preferences(keys, false), false);
+    this.preferenceReview = review;
+    this.preferenceKeys = keys;
+    this.fileMessage = vpnBlockMessage(review.preview.vpnBlock);
+    this.fileAction = review.undo ? 'undoPreferences' : 'reviewPreferences';
+    if (this.preferenceContext) this.expirePreference(this.preferenceContext, review.expires);
+  }
+
+  private preferenceChanges(keys: string[], oldValues: string, newValues: string, push: boolean): string {
+    const before = JSON.parse(oldValues) as Record<string, string | boolean>;
+    const after = JSON.parse(newValues) as Record<string, string | boolean>;
     const lines: string[] = [];
     for (const field of PREFERENCE_FIELDS) {
       if (keys.includes(field.key)) {
-        lines.push(`${field.label}：${preferenceLabel(before[field.key])} → ${preferenceLabel(after[field.key])}`);
+        const prior = push && before[field.key] === undefined ? '未创建' : preferenceLabel(before[field.key]);
+        lines.push(field.label + '：' + prior + ' → ' + preferenceLabel(after[field.key]));
       }
     }
-    this.preferenceReview = review;
-    this.preferenceKeys = keys;
-    this.preferenceSummary = lines.join('\n');
-    this.fileMessage = vpnBlockMessage(review.preview.vpnBlock);
-    this.fileAction = review.undo ? 'undoPreferences' : 'reviewPreferences';
+    return lines.join('\n');
+  }
+
+  private expirePreference(context: PreferenceContext, expires: number): void {
+    clearTimeout(this.preferenceTimeout);
     this.preferenceTimeout = setTimeout(() => {
-      if (this.preferenceReview !== review) return;
+      if (this.preferenceContext !== context) return;
+      const pushing = this.busy && this.cloudReview?.push;
       this.clearDocument();
-      this.fileMessage = '偏好预览已过期，请重新审阅。';
-    }, review.expires - Date.now());
+      this.fileMessage = pushing ? '推送结果未确认，请重新审阅远端。' : '偏好操作已过期，请重新审阅。';
+    }, Math.max(0, expires - Date.now()));
+  }
+
+  private async sendPreferences(request: string): Promise<string> {
+    const bytes = encodeText(request);
+    try {
+      if (bytes.byteLength > 65536) throw new Error('oversized request');
+      return await taskpool.execute(new taskpool.Task(preferenceSyncWorker, bytes)) as string;
+    } finally {
+      if (bytes.byteLength) new Uint8Array(bytes).fill(0);
+    }
+  }
+
+  private cloudInput(context: PreferenceContext): CloudInput {
+    if (!this.preferenceCurrent(context)) throw new Error('stale session');
+    new PreferenceState(this.readDnsText(), hashText).checked(context.state.revision);
+    return { target: this.preferenceTarget, auth: this.syncAuth, keys: this.preferenceKeys, state: context.state,
+      source: context.sourceRevision || revisionOf(this.preferenceSource(true)), session: this.preferenceSession, vpn: context.vpn };
+  }
+
+  private async exchangePreferences(): Promise<void> {
+    const context = this.preferenceContext;
+    if (!context || this.busy) return;
+    const review = this.cloudReview;
+    if (!this.preferenceTarget.valid(this.syncAuth)) {
+      this.fileMessage = '请填写不含凭据的 HTTPS 地址、完整参数和口令。';
+      return;
+    }
+    this.busy = true;
+    this.fileMessage = review ? '正在复核版本…' : '正在读取远端偏好…';
+    try {
+      if (!review) {
+        const op = new PreferenceCloud((): CloudInput => this.cloudInput(context), hashText,
+          (request: string): Promise<string> => this.sendPreferences(request), this.preferenceDocuments);
+        this.cloud = op;
+        const result = await op.preview(this.fileAction === 'push',
+          (value: DnsSettings): SettingsPreview => this.previewDns(value, true));
+        if (this.cloud !== op) return;
+        if (!result) {
+          this.clearDocument();
+          this.fileMessage = '所选偏好一致，未写入。';
+          return;
+        }
+        this.cloudReview = result;
+        this.preferenceReview = result.local;
+        this.preferenceSummary = result.target + '\n' + this.preferenceChanges(this.preferenceKeys,
+          result.before, result.selected, result.push);
+        this.fileMessage = result.local ? vpnBlockMessage(result.local.preview.vpnBlock) : '';
+        this.expirePreference(context, result.expires);
+        return;
+      }
+      const operation = this.cloud;
+      if (!operation) throw new Error('expired');
+      const status = await operation.confirm(review, (pending: PreferenceReview): boolean =>
+        this.savePreferences(pending.before.settings, pending.candidate, pending.preview, pending));
+      if (this.cloud !== operation) return;
+      if (status === 'pulled') {
+        this.canUndoPreferences = this.preferenceDocuments.canUndo();
+        this.loadPreferences();
+        this.fileMessage = '已保存并回读所选偏好。下次连接时使用，可离线撤销。';
+      } else {
+        this.fileMessage = status === 'pushed' ? '已推送并回读远端加密偏好。' : '所选偏好一致，未写入。';
+      }
+      this.clearDocument();
+    } catch (error) {
+      if (this.preferenceContext !== context) return;
+      this.clearCredentials();
+      const reason = (error as Error).message;
+      if (reason === 'preference save failed') this.fileMessage = this.routingMessage;
+      else if (reason === 'access_denied') this.fileMessage = '存储服务拒绝访问。请重新填写凭据并审阅远端。';
+      else this.fileMessage = '未确认。请核对偏好对象、所选项目、口令和本机版本，再重新审阅。';
+      if (review?.push) this.fileMessage += '推送可能已写入，请先核对远端。';
+    } finally {
+      this.busy = false;
+    }
   }
 
   private async transferPreferences(context: PreferenceContext, key: ArrayBuffer, create: boolean): Promise<void> {
@@ -4474,17 +4570,26 @@ struct Index {
   @Builder
   preferencePanel() {
     Column({ space: 12 }) {
-      SectionTitle({ title: '本机偏好文件', category: 'SETTINGS' })
+      SectionTitle({ title: '偏好备份与同步', category: 'SETTINGS' })
       if (this.preferenceSummary) {
-        Detail({ value: this.fileAction === 'undoPreferences' ? '撤销预览 / 当前值 → 恢复值' : '导入预览 / 当前值 → 写入值' })
+        Detail({ value: this.fileAction === 'push' ? '推送预览 / 远端 → 本机所选值' :
+          this.fileAction === 'pull' ? '拉取预览 / 本机 → 远端所选值' :
+          this.fileAction === 'undoPreferences' ? '撤销预览 / 当前值 → 恢复值' : '导入预览 / 当前值 → 写入值' })
         Text(this.preferenceSummary).fontFamily(BODY).fontSize(15).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.ink')).width('100%')
-        Detail({ value: '只更改以上偏好，适用于所有配置，不会自动连接。预览在两分钟后失效。' })
+        Detail({ value: this.fileAction === 'push' ? '只更新远端偏好对象，不改本机或配置副本。预览两分钟后失效。' :
+          '只更改以上偏好，适用于所有配置，不会自动连接。预览在两分钟后失效。' })
         if (this.fileMessage) { Detail({ value: this.fileMessage }) }
-        EfAction({ label: this.fileAction === 'undoPreferences' ? '确认离线撤销' : '确认导入所选偏好', primary: true,
-          actionEnabled: !this.busy && !this.view && !this.vpnAction, onPress: () => { this.confirmPreferences(); } })
+        EfAction({ label: this.fileAction === 'push' ? '确认推送所选偏好' : this.fileAction === 'pull' ? '确认保存所选偏好' :
+          this.fileAction === 'undoPreferences' ? '确认离线撤销' : '确认导入所选偏好', primary: true,
+          actionEnabled: !this.busy && !this.view && !this.vpnAction, onPress: () => {
+            if (this.cloudReview) this.exchangePreferences();
+            else this.confirmPreferences();
+          } })
       } else if (this.fileAction) {
-        Detail({ value: this.fileAction === 'exportPreferences' ? '选择要导出的本机设置。跟随配置的项目不能导出。' :
+        Detail({ value: this.fileAction === 'push' ? '请选择显式设置的项目。更新已有对象时，项目须与远端一致。' :
+          this.fileAction === 'pull' ? '请选择远端对象包含的项目。下方显示本机当前值。' :
+          this.fileAction === 'exportPreferences' ? '选择要导出的本机设置。跟随配置的项目不能导出。' :
           '请选择文件里包含的项目。下方显示本机当前值，解密后可逐项核对。' })
         ForEach(this.preferenceOptions, (item: PreferenceOption) => {
           EfAction({ label: item.label, selected: this.preferenceKeys.includes(item.key),
@@ -4495,29 +4600,42 @@ struct Index {
             } })
         }, (item: PreferenceOption) => item.key)
         Detail({ value: `已选 ${this.preferenceKeys.length} 项` })
-        this.documentPassword('偏好文件口令', this.fileKey, false)
-        if (this.fileAction === 'exportPreferences') {
-          this.documentPassword('再次输入口令', this.fileRepeat, true)
-          Detail({ value: '请保留默认文件名，单独保管口令。忘记口令将无法恢复。' })
+        if (this.fileAction === 'push' || this.fileAction === 'pull') {
+          Detail({ value: '请使用独立的偏好文件地址或对象键，不要填写配置副本地址。凭据只用于本次操作，两分钟内请完成填写。' })
+          this.storageForm(this.preferenceTarget)
+          if (this.fileMessage) { Detail({ value: this.fileMessage }) }
+          EfAction({ label: this.fileAction === 'push' ? '预览推送差异' : '预览拉取差异', primary: true,
+            actionEnabled: !this.busy && this.preferenceKeys.length > 0, onPress: () => { this.exchangePreferences(); } })
+        } else {
+          this.documentPassword('偏好文件口令', this.fileKey, false)
+          if (this.fileAction === 'exportPreferences') {
+            this.documentPassword('再次输入口令', this.fileRepeat, true)
+            Detail({ value: '请保留默认文件名，单独保管口令。忘记口令将无法恢复。' })
+          }
+          if (this.fileMessage) { Detail({ value: this.fileMessage }) }
+          EfAction({ label: this.fileAction === 'exportPreferences' ? '加密并新建偏好文件' : '解密并预览所选偏好', primary: true,
+            actionEnabled: !this.busy && this.preferenceKeys.length > 0 && !!this.fileKey &&
+              (this.fileAction !== 'exportPreferences' || !!this.fileRepeat), onPress: () => { this.transferDocument(); } })
         }
-        if (this.fileMessage) { Detail({ value: this.fileMessage }) }
-        EfAction({ label: this.fileAction === 'exportPreferences' ? '加密并新建偏好文件' : '解密并预览所选偏好', primary: true,
-          actionEnabled: !this.busy && this.preferenceKeys.length > 0 && !!this.fileKey &&
-            (this.fileAction !== 'exportPreferences' || !!this.fileRepeat), onPress: () => { this.transferDocument(); } })
       } else {
         Detail({ value: '单独迁移路由模式、IPv6 和 DNS 选项。不含配置原文、端口、账号、手选策略或 VPN 授权。' })
         EfAction({ label: '选择偏好并导出', actionEnabled: !this.busy && !this.view && !this.vpnAction,
           onPress: () => { this.beginPreferences('exportPreferences'); } })
         EfAction({ label: '从偏好文件导入', actionEnabled: !this.busy && !this.view && !this.vpnAction,
           onPress: () => { this.openDocument(true); } })
+        Detail({ value: 'WebDAV / S3 仅同步所选偏好，使用独立加密对象。' })
+        EfAction({ label: '推送偏好到远端', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+          onPress: () => { this.beginPreferences('push'); } })
+        EfAction({ label: '从远端拉取偏好', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+          onPress: () => { this.beginPreferences('pull'); } })
         if (this.canUndoPreferences) {
           EfAction({ label: '撤销本次偏好导入', actionEnabled: !this.busy && !this.view && !this.vpnAction,
             onPress: () => { this.beginPreferences('undoPreferences'); } })
-          Detail({ value: '本次会话内可离线撤销，无需原文件和口令。' })
+          Detail({ value: '本次会话内可离线撤销，无需原文件、远端服务或口令。' })
         }
       }
       if (this.fileAction) {
-        EfAction({ label: '取消偏好操作', onPress: () => { this.clearDocument(); this.fileMessage = '已取消。'; } })
+        EfAction({ label: '取消偏好操作', onPress: () => { this.cancelPreferences(); } })
       }
     }.alignItems(HorizontalAlign.Start).panel()
   }
@@ -4543,7 +4661,7 @@ struct Index {
   @Builder
   profileDocumentPanel() {
       Column({ space: 12 }) {
-        SectionTitle({ title: '加密文件备份与恢复', label: 'ENCRYPTED BACKUP', category: 'PROFILE' })
+        SectionTitle({ title: '加密文件备份与恢复 / 偏好同步', label: 'ENCRYPTED BACKUP', category: 'PROFILE' })
         Detail({ value: this.sourceRevision ? `当前配置 / ${this.sourceRevision.slice(0, 12)}` : '可从加密文件恢复配置。' })
         if (this.fileAction) {
           this.documentPassword('文件加密口令', this.fileKey, false)
@@ -4580,9 +4698,45 @@ struct Index {
       .copyOption(masked ? CopyOptions.None : CopyOptions.InApp)
       .enabled(!this.busy).onChange((text: string) => {
         if (masked) this.invalidateSync();
-        else this.clearCredentials();
+        else this.editTarget();
         update(text);
       })
+  }
+
+  @Builder
+  storageForm(target: SyncTarget) {
+    Row({ space: 4 }) {
+      EfAction({ label: 'WebDAV', selected: !target.s3, actionEnabled: !this.busy,
+        onPress: () => { this.selectProvider(target, false); } }).layoutWeight(1)
+      EfAction({ label: 'S3', selected: target.s3, actionEnabled: !this.busy,
+        onPress: () => { this.selectProvider(target, true); } }).layoutWeight(1)
+    }.width('100%')
+    this.syncInput(target.s3 ? 'HTTPS 服务端点' : 'HTTPS 文件地址', target.endpoint, false,
+      (v: string) => { target.endpoint = v; })
+    if (target.s3) {
+      this.syncInput('区域 / Region', target.region, false, (v: string) => { target.region = v; })
+      this.syncInput('存储桶 / Bucket', target.bucket, false, (v: string) => { target.bucket = v; })
+      this.syncInput('对象键 / Key', target.objectKey, false, (v: string) => { target.objectKey = v; })
+      Row() {
+        Detail({ value: '路径式寻址 / Path style' }).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: target.pathStyle }).enabled(!this.busy)
+          .selectedColor($r('app.color.accent')).accessibilityText('路径式寻址')
+          .onChange((on: boolean) => {
+            if (target.pathStyle !== on) {
+              this.editTarget();
+              target.pathStyle = on;
+            }
+          })
+      }.width('100%')
+    }
+    if (!this.showDocuments) {
+      Detail({ value: '更换目标或账号、取消审阅或离开页面会清除口令。远端路径会保存在本地，请勿包含密钥。' })
+    }
+    this.syncInput(target.s3 ? 'Access Key ID' : '用户名', this.syncAuth.user, true,
+      (v: string) => { this.syncAuth.setUser(v); })
+    this.syncInput(target.s3 ? 'Secret Access Key' : '服务密码', this.syncAuth.secret, true,
+      (v: string) => { this.syncAuth.secret = v; })
+    this.syncInput('独立加密口令', this.syncAuth.password, true, (v: string) => { this.syncAuth.password = v; })
   }
 
   @Builder
@@ -4608,37 +4762,7 @@ struct Index {
       }.alignItems(HorizontalAlign.Start).panel()
       Column({ space: 12 }) {
         SectionTitle({ title: '远端设置', label: 'REMOTE VAULT', category: 'PROFILE' })
-        Row({ space: 4 }) {
-          EfAction({ label: 'WebDAV', selected: !this.s3, actionEnabled: !this.busy,
-            onPress: () => { this.selectProvider(false); } }).layoutWeight(1)
-          EfAction({ label: 'S3', selected: this.s3, actionEnabled: !this.busy,
-            onPress: () => { this.selectProvider(true); } }).layoutWeight(1)
-        }.width('100%')
-        this.syncInput(this.s3 ? 'HTTPS 服务端点' : 'HTTPS 文件地址', this.endpoint, false, (v: string) => {
-          this.endpoint = v;
-        })
-        if (this.s3) {
-          this.syncInput('区域 / Region', this.region, false, (v: string) => { this.region = v; })
-          this.syncInput('存储桶 / Bucket', this.bucket, false, (v: string) => { this.bucket = v; })
-          this.syncInput('对象键 / Key', this.objectKey, false, (v: string) => { this.objectKey = v; })
-          Row() {
-            Detail({ value: '路径式寻址 / Path style' }).layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.pathStyle }).enabled(!this.busy)
-              .selectedColor($r('app.color.accent')).accessibilityText('路径式寻址')
-              .onChange((on: boolean) => {
-                if (this.pathStyle !== on) {
-                  this.clearCredentials();
-                  this.pathStyle = on;
-                }
-              })
-          }.width('100%')
-        }
-        Detail({ value: '更换目标或账号、取消审阅或离开页面会清除口令。远端路径会保存在本地，请勿包含密钥。' })
-        this.syncInput(this.s3 ? 'Access Key ID' : '用户名', this.syncAuth.user, true,
-          (v: string) => { this.syncAuth.setUser(v); })
-        this.syncInput(this.s3 ? 'Secret Access Key' : '服务密码', this.syncAuth.secret, true,
-          (v: string) => { this.syncAuth.secret = v; })
-        this.syncInput('独立加密口令', this.syncAuth.password, true, (v: string) => { this.syncAuth.password = v; })
+        this.storageForm(this.profileTarget)
         if (this.slot) { Detail({ value: `同步副本 / ${this.slot}` }) }
         EfAction({ label: '检查状态', primary: true, actionEnabled: !this.busy,
           onPress: () => { this.synchronize('status'); } })
@@ -5017,12 +5141,12 @@ struct Index {
         }
         EfAction({ label: '重新打开托管副本', actionEnabled: !this.busy && !this.view && !this.vpnAction,
           onPress: () => { this.reviewCopy(true); } })
-        EfAction({ label: '加密文件备份与恢复', actionEnabled: !this.busy && !this.view && !this.vpnAction, onPress: () => {
+        EfAction({ label: '加密文件备份与恢复 / 偏好同步', actionEnabled: !this.busy && !this.view && !this.vpnAction, onPress: () => {
           this.clearCredentials();
           this.fileMessage = '';
           this.showDocuments = true;
         } })
-        EfAction({ label: '手动同步 / WebDAV · S3', actionEnabled: !this.busy, onPress: () => {
+        EfAction({ label: '配置同步 / WebDAV · S3', actionEnabled: !this.busy, onPress: () => {
           this.feedback = '';
           this.showSync = true;
         } })

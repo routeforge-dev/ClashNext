@@ -197,6 +197,16 @@ static napi_value sync_profile(napi_env env, napi_callback_info info) {
     return directory_request(env, info, false);
 }
 
+static napi_value sync_preferences(napi_env env, napi_callback_info info) {
+    napi_value args[2];
+    size_t count = 2, length;
+    void *request;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 1 ||
+        !profile_arg(env, args[0], &request, &length) || length > 65536)
+        return error(env, "Invalid preference request");
+    return owned_json(env, cn_preferences_sync_json(request, length));
+}
+
 // Taskpool only. No path, URI or credential is ever returned to the caller.
 static napi_value profile_backup(napi_env env, napi_callback_info info) {
     napi_value args[4], result;
@@ -483,6 +493,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "moduleLibrary", .method = module_library },
         { .utf8name = "moduleRemote", .method = module_remote },
         { .utf8name = "syncProfile", .method = sync_profile },
+        { .utf8name = "syncPreferences", .method = sync_preferences },
         { .utf8name = "profileBackup", .method = profile_backup },
         { .utf8name = "preferencesBackup", .method = preferences_backup },
         { .utf8name = "documentIdentity", .method = document_identity },

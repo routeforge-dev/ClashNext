@@ -15,6 +15,7 @@ import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
 import { cardDisplay, cardPolicy, MAX_AGE, publicationPhase, releasePhase, vpnReply } from '../entry/src/main/ets/ConnectionState.ts';
 import { CardRefresh } from '../entry/src/main/ets/widget/CardRefresh.ts';
 import { SyncCredentials, SyncSlot, syncStatus } from '../entry/src/main/ets/SyncSlot.ts';
+import { PreferenceCloud, SyncTarget } from '../entry/src/main/ets/PreferenceCloud.ts';
 import { BackupDocuments, PreferenceDocuments } from '../entry/src/main/ets/BackupDocuments.ts';
 import { LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
 import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
@@ -2063,6 +2064,128 @@ const report = {
   settings: { ...inheritedDns, ...origins({}), mode: { source: 'inherited', value: 'rule' }, 'dns.ipv6': { source: 'local', value: false } }
 };
 const preview = settings => settings.preview(base, bytes, () => JSON.stringify(report));
+
+function cloudForm(s3) {
+  const target = Object.assign(new SyncTarget(), { s3, endpoint: s3 ? 'https://storage.invalid' : 'https://storage.invalid/prefs.cns',
+    region: 'test-1', bucket: 'separate', objectKey: 'prefs.cns', pathStyle: true });
+  const auth = Object.assign(new SyncCredentials(), { user: 'example', secret: 'service-only', password: 'vault-only' });
+  return { target, auth, keys: ['dns.ipv6'], source: digest(base), session: 'local-session', vpn: 'offline' };
+}
+
+for (const s3 of [false, true]) {
+  test('CN39-HARMONYOS cloud ' + (s3 ? 'S3' : 'WebDAV') + ': selected push, target and session races, no replay', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+    for (const change of ['target', 'session', 'vpn', 'source', 'keys', 'account', 'expire', 'cancel', 'conflict',
+      'mixed', 'unchanged', 'same', 'pushed']) {
+      const form = cloudForm(s3);
+      const state = new PreferenceState('{"mixed-port":7891,"mode":"global","dns.ipv6":false}', sourceHash);
+      const calls = [];
+      const revision = sourceHash('remote');
+      const op = new PreferenceCloud(() => ({ ...form, state }), sourceHash, async raw => {
+        const req = JSON.parse(raw);
+        calls.push(req);
+        assert.equal(req.storage.action, 'push');
+        assert.equal(req.storage.provider, s3 ? 's3' : 'webdav');
+        assert.equal(req.storage.key, s3 ? 'prefs.cns' : '');
+        assert.equal(req.storage.path_style, s3);
+        assert.equal(req.local, '{"dns.ipv6":false}');
+        assert.match(req.context, /^[0-9a-f]{64}$/);
+        assert.deepEqual(req.selection, ['dns.ipv6']);
+        const selected = JSON.parse(req.local);
+        if (calls.length === 1) {
+          assert.equal('expect_revision' in req, false);
+          return JSON.stringify({ status: 'preview', applied: false, revision, before: change === 'same' ? selected : {},
+            selected, changed: change !== 'same' });
+        }
+        assert.deepEqual(req, { ...calls[0], expect_revision: revision });
+        if (change === 'mixed') return JSON.stringify({ status: 'pushed', error: 'failed', selected, applied: false });
+        return JSON.stringify({ status: change, selected, applied: false });
+      }, new PreferenceDocuments());
+      const review = await op.preview(true, unexpected);
+      if (change === 'same') {
+        assert.equal(review, undefined);
+        assert.equal(calls.length, 1);
+        continue;
+      }
+      assert.doesNotMatch(JSON.stringify(review), /storage|prefs.cns|example|only|mixed-port|global/);
+      if (change === 'target') {
+        if (s3) form.target.objectKey = 'other.cns';
+        else form.target.endpoint += '.other';
+      }
+      if (['session', 'vpn', 'source'].includes(change)) form[change] += '-changed';
+      if (change === 'keys') form.keys = ['mode'];
+      if (change === 'account') form.auth.setUser('other');
+      if (change === 'expire') t.mock.timers.tick(120000);
+      if (change === 'cancel') op.cancel();
+      if (change === 'pushed' || change === 'unchanged') assert.equal(await op.confirm(review, unexpected), change);
+      else await assert.rejects(op.confirm(review, unexpected));
+      await assert.rejects(op.confirm(review, unexpected), /expired/);
+      assert.equal(calls.length, ['pushed', 'unchanged', 'conflict', 'mixed'].includes(change) ? 2 : 1);
+    }
+  });
+}
+
+test('CN39-HARMONYOS cloud pull: disk races, denied access, verified publication and offline undo preserve checkpoint', async t => {
+  const device = syncDevice(t);
+  await adoptSync(device, syncReply(base, 'remote-v1'));
+  const checkpoint = device.state();
+  const path = join(device.files, 'dns-settings.json');
+  const read = () => new PreferenceState(existsSync(path) ? readFileSync(path, 'utf8') : undefined, sourceHash);
+  const docs = new PreferenceDocuments();
+  const candidate = value => value.preview(base, bytes, () => JSON.stringify({ ...report,
+    settings: { ...report.settings, ...origins(JSON.parse(value.json())),
+      'dns.ipv6': { source: value.mode === 'follow' ? 'inherited' : 'local', value: value.mode === 'on' } } }));
+  const save = review => {
+    let replaced = false;
+    review.before.settings.save(review.candidate, candidate, offline,
+      () => read().checked(replaced ? review.after : review.before.revision), text => {
+        device.io.replace(path, text);
+        replaced = true;
+      }, review.preview);
+    return true;
+  };
+  const original = '{"mixed-port":8080,"ipv6":true}';
+  for (const change of ['empty', 'disk', 'session', 'wrong values', 'applied', 'pulled', 'denied']) {
+    const form = cloudForm(false);
+    const before = read();
+    const selected = { 'dns.ipv6': change === 'denied' };
+    const op = new PreferenceCloud(() => ({ ...form, state: read() }), sourceHash, async raw => {
+      const req = JSON.parse(raw);
+      assert.equal(req.storage.action, 'pull');
+      assert.equal(req.local, change === 'denied' ? '{"dns.ipv6":false}' : '{}');
+      if (!req.expect_revision) return JSON.stringify({ status: 'preview', before: JSON.parse(req.local), selected,
+        applied: false, changed: true, revision: sourceHash('preview') });
+      if (change === 'empty') writeFileSync(path, '{}');
+      if (change === 'disk') writeFileSync(path, '{"mixed-port":8888}');
+      if (change === 'session') form.session += '-changed';
+      if (change === 'denied') return JSON.stringify({ status: 'pulled', code: 'access_denied', error: 'denied', selected, applied: false });
+      return JSON.stringify({ status: 'pulled', selected: change === 'wrong values' ? { 'dns.ipv6': true } : selected,
+        applied: change === 'applied' });
+    }, docs);
+    const review = await op.preview(false, candidate);
+    assert.equal(read().revision, before.revision);
+    if (change === 'pulled') {
+      assert.equal(await op.confirm(review, save), 'pulled');
+      assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { ...JSON.parse(original), 'dns.ipv6': false });
+      continue;
+    }
+    await assert.rejects(op.confirm(review, save), change === 'denied' ? /access_denied/ : /changed|invalid result/);
+    await assert.rejects(op.confirm(review, save), /expired/);
+    if (change === 'denied') {
+      assert.deepEqual(form.auth, new SyncCredentials());
+      assert.equal(docs.canUndo(), true);
+    }
+    if (change === 'empty' || change === 'disk') {
+      assert.equal(readFileSync(path, 'utf8'), change === 'empty' ? '{}' : '{"mixed-port":8888}');
+      writeFileSync(path, original);
+    } else assert.equal(read().revision, before.revision);
+  }
+  const undo = docs.undo(read(), candidate, sourceHash);
+  await docs.confirm(undo, () => ['dns.ipv6'], offline, unexpected, save);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), JSON.parse(original));
+  assert.equal(docs.canUndo(), false);
+  assert.deepEqual(device.state(), checkpoint);
+});
 
 test('CN39-HARMONYOS preferences distinguish false from inheritance and reject unselected fields', () => {
   const state = DnsSettings.parse('{"mixed-port":7891,"dns.ipv6":false,"dns.listen":"127.0.0.1:1053"}');

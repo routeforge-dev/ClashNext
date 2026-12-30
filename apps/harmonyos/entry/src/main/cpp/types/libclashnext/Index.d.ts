@@ -6,6 +6,8 @@ export const runtimeProfile: (profile: ArrayBuffer, settings: ArrayBuffer) => st
 export const settingsProfile: (profile: ArrayBuffer, settings: ArrayBuffer) => string;
 /** Blocking, taskpool only. Request contains session credentials. */
 export const syncProfile: (directory: string, request: ArrayBuffer) => string;
+/** Taskpool only. Memory-only HTTPS exchange, no profile directory or checkpoint. */
+export const syncPreferences: (request: ArrayBuffer) => string;
 /** Taskpool only. Returns authenticated portable YAML on restore, CNS1 ciphertext otherwise. */
 export const profileBackup: (restore: boolean, input: ArrayBuffer, password: ArrayBuffer) => ArrayBuffer;
 /** Taskpool only. Selected sparse UTF-8 overrides or a typed CNS1 preferences file. */
