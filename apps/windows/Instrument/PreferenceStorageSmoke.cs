@@ -196,7 +196,13 @@ public sealed partial class MainWindow
                     int before = requests;
                     await Run(false, () =>
                     {
-                        if (s3) AccessId.Password = "another";
+                        if (s3)
+                        {
+                            AccessId.Password = "another";
+                            Check(AccessId.Password == "another", "account edit did not reach the review");
+                            StorageSecret.Password = "replacement";
+                            VaultPassword.Password = "replacement";
+                        }
                         else DavUser.Text = "another";
                         return Accept();
                     });
