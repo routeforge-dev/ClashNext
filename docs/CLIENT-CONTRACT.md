@@ -283,6 +283,19 @@ sparse JSON bytes for the same unfiltered report. It never returns profile bytes
 Use `revision` for source/preferences conflicts and `runtime_revision` for the
 rendered candidate, not as proof of live application.
 
+`cn_preferences_backup` is memory-only. Only `mode`, `ipv6`, `dns.ipv6`,
+`dns.enhanced-mode` and `dns.x-clashnext-exclude-simple-hostnames` may be
+selected. Supply a nonempty JSON array of unique keys on both export and
+restore. Export takes the local sparse JSON, never composed values. Restore
+returns only the requested subset, not replacement settings. The decrypted
+content is `ClashNext preferences` followed by bytes `00 01` and the strict
+UTF-8 settings object. Its type and version are inside the existing CNS1
+protection. Reject a profile, unknown version, duplicate or forbidden field
+before merging any value. Preview against the destination profile, check
+revisions again at confirmation, then persist through the host's local settings
+transaction. Do not sync the host's locks, global defaults or checkpoint.
+See [selected preferences](SYNC.md#selected-preferences).
+
 Overrides are rendered as Clash YAML. When a Surge or sing-box source would lose
 fields in that conversion, nothing is saved or applied. `cn profile set` and
 `cn profile runtime` exit non-zero with `profile cannot be converted without loss`

@@ -146,6 +146,43 @@ pub unsafe extern "C" fn cn_profile_backup(
     }).ok().flatten().unwrap_or(0)
 }
 
+/// Exchange only explicitly chosen sparse overrides. The caller owns review and persistence.
+///
+/// # Safety
+/// Inputs must be readable for their supplied lengths. `out` must be writable for
+/// `capacity` bytes and must not overlap any input. No paths or device state are read.
+#[no_mangle]
+pub unsafe extern "C" fn cn_preferences_backup(
+    restore: bool, input: *const u8, input_len: usize, selection: *const u8, selection_len: usize,
+    password: *const u8, password_len: usize, out: *mut u8, capacity: usize,
+) -> usize {
+    use cn_client::runtime_config::{parse_settings, portable::{Preferences, MAX_BYTES}, SETTINGS_LIMIT};
+    use cn_sync::{MAX_PASSWORD_LEN, MIN_VAULT_LEN};
+    use zeroize::Zeroizing;
+    let limit = if restore { MAX_BYTES + MIN_VAULT_LEN } else { SETTINGS_LIMIT };
+    if input.is_null() || selection.is_null() || password.is_null() || out.is_null() || capacity == 0
+        || !(1..=limit).contains(&input_len) || !(1..=512).contains(&selection_len)
+        || !(1..=MAX_PASSWORD_LEN).contains(&password_len) { return 0; }
+    std::panic::catch_unwind(|| {
+        let keys: Vec<String> = serde_json::from_slice(unsafe { slice::from_raw_parts(selection, selection_len) }).ok()?;
+        let bytes = unsafe { slice::from_raw_parts(input, input_len) };
+        let key = unsafe { slice::from_raw_parts(password, password_len) };
+        let result = if restore {
+            let clear = Zeroizing::new(cn_sync::decrypt(bytes, key).ok()?);
+            let decoded = Preferences::decode(&clear).ok()?;
+            let chosen = Preferences::select(decoded.values(), &keys).ok()?;
+            serde_json::to_vec(chosen.values()).ok()?
+        } else {
+            let chosen = Preferences::select(&parse_settings(bytes).ok()?, &keys).ok()?;
+            let clear = Zeroizing::new(chosen.encode().ok()?);
+            cn_sync::encrypt(&clear, key).ok()?
+        };
+        if result.len() > capacity { return None; }
+        unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), out, result.len()) };
+        Some(result.len())
+    }).ok().flatten().unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +193,37 @@ mod tests {
             cn_profile_backup(restore, input.as_ptr(), input.len(), password.as_ptr(), password.len(),
                               output.as_mut_ptr(), output.len())
         }
+    }
+
+    #[test]
+    fn preference_backup_is_typed_selective_and_never_partially_published() {
+        let key = b"preferences-only";
+        let exchange = |restore: bool, input: &[u8], keys: &[u8], out: &mut [u8]| unsafe {
+            cn_preferences_backup(restore, input.as_ptr(), input.len(), keys.as_ptr(), keys.len(),
+                                  key.as_ptr(), key.len(), out.as_mut_ptr(), out.len())
+        };
+        let mut vault = [0; 512];
+        let local = br#"{"mode":"global","dns.ipv6":false,"tun.mtu":1500,"hosts":{"private.example":"192.0.2.2"}}"#;
+        let keys = br#"["mode","dns.ipv6"]"#;
+        let n = exchange(false, local, keys, &mut vault);
+        let encoded = &vault[..n];
+        let plain = cn_sync::decrypt(encoded, key).unwrap();
+        assert_eq!(cn_client::runtime_config::portable::Preferences::decode(&plain).unwrap().values(),
+                   &json!({"mode":"global","dns.ipv6":false}));
+        let mut out = [0xa5; 512];
+        assert_eq!(call(true, encoded, key, &mut out), 0);
+        for selection in [b"[]".as_slice(), br#"["mode","mode"]"#, br#"["mode","tun.mtu"]"#, br#"["ipv6"]"#] {
+            assert_eq!(exchange(false, local, selection, &mut out), 0);
+            assert_eq!(exchange(true, encoded, selection, &mut out), 0);
+        }
+        let wrong_type = cn_sync::profile::encrypt_backup(b"mode: rule\nrules: ['MATCH,REJECT']\n", key).unwrap();
+        assert_eq!(exchange(true, &wrong_type, keys, &mut out), 0);
+        assert_eq!(exchange(true, encoded, keys, &mut out[..1]), 0);
+        assert_eq!(exchange(false, local, keys, &mut out[..1]), 0);
+        assert_eq!(out, [0xa5; 512]);
+        let used = exchange(true, encoded, br#"["dns.ipv6"]"#, &mut out);
+        assert_eq!(&out[..used], br#"{"dns.ipv6":false}"#);
+        assert!(out[used..].iter().all(|b| *b == 0xa5));
     }
 
     #[test]
