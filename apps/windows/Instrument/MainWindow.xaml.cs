@@ -186,6 +186,7 @@ public sealed partial class MainWindow : Window
         // The candidate is pinned and selection preparation has succeeded. Publish
         // before changing the session; a failed write leaves all prior choices intact.
         publishSync?.Invoke(hash);
+        ForgetBackup();
         adoptedSubscription = subscription?.Source;
         periodicFailure = null;
         selections = scope;
@@ -505,6 +506,10 @@ public sealed partial class MainWindow : Window
         }
         PaintSubscriptionControls();
         SyncFields.IsEnabled = !busy && SyncOffline && !DnsDirty && !dnsUnreadable;
+        BackupRestore.IsEnabled = SyncFields.IsEnabled && ruleStore == null && (profilePath == null || Format(profilePath) == "clash");
+        BackupCreate.IsEnabled = BackupRestore.IsEnabled && profilePath != null;
+        BackupUndo.Visibility = Show(previousBackup != null);
+        BackupUndo.IsEnabled = BackupRestore.IsEnabled && previousBackup != null;
         PaintPeriodicHealth();
         LocalModules.IsEnabled = EditCopy.IsEnabled && profilePath != null && Format(profilePath) == "clash" && ruleStore == null;
         PaintRewriteControls();
