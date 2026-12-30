@@ -4,6 +4,8 @@
 mod file;
 #[path = "sync_store.rs"]
 mod store;
+#[path = "sync_preferences.rs"]
+mod preferences;
 #[cfg(test)]
 #[path = "sync_tests.rs"]
 mod tests;
@@ -464,6 +466,7 @@ pub(super) struct Prepared {
 pub(super) enum Event {
     Input(usize, Field), Provider(Provider), PathStyle(bool), Clear,
     Start(Operation), Retry,
+    Preferences(preferences::Event),
     Finished(Arc<()>, Result<Arc<Outcome>, &'static str>),
     Details(Arc<()>), Confirm(Arc<()>), Prepared(Arc<()>, Result<Arc<Prepared>, &'static str>),
 }
@@ -489,15 +492,18 @@ pub(super) struct Form {
     pending: Option<(Arc<()>, Operation)>,
     cancelled: Arc<AtomicBool>,
     review: Option<Inspection>,
+    preferences: preferences::Form,
 }
 
 impl Form {
     pub fn new(builtin: bool) -> Self { Self { builtin, ..Self::default() } }
     pub fn reviewing(&self) -> bool { self.review.is_some() }
+    pub fn choosing_preferences(&self) -> bool { self.preferences.open }
     pub fn cancel_review(&mut self) {
         if self.review.take().is_some() { self.note = "已取消，保留本地和原同步基线。"; }
     }
     pub fn applied(&mut self, draft: Option<&Draft>) {
+        self.preferences = preferences::Form::default();
         self.builtin = false;
         self.generated = matches!(draft, Some(Draft::Modules(_))) || (draft.is_some() && self.generated);
         self.retry = None;
