@@ -182,10 +182,11 @@ public sealed partial class MainWindow
         PaintSubscriptions(selected == source ? subscriptions.FirstOrDefault() : selected);
     }
 
-    private void SetSubscriptionActivity(bool active)
+    private void SetForeground(bool active)
     {
         foreground = active;
         if (active || quitting) return;
+        ClearSyncSecrets();
         SourceUrl.Password = "";
         if (automaticFetch) download?.Cancel();
         for (int i = subscriptions.Count - 1; i >= 0; --i)
