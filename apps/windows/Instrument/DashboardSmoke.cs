@@ -276,6 +276,62 @@ public sealed partial class MainWindow
             Console.WriteLine($"tray-heading/{theme}: both node heading labels visible after tray navigation, search={searchTop}, scroll={Scroller.VerticalOffset}");
         }
         Console.WriteLine($"inventory-tabs/{theme}: list, map and grid icons, labels, keyboard focus and unmeasured readings passed");
+        await ExerciseInventoryWidths(theme, commit, output);
+    }
+
+    private async Task ExerciseInventoryWidths(string theme, string commit, string output)
+    {
+        var original = AppWindow.Size;
+        int chrome = original.Width - AppWindow.ClientSize.Width;
+        double scale = Surface.XamlRoot.RasterizationScale;
+        foreach (int content in new[] { 899, 900, 1000, 1001, 1280 })
+        {
+            int width = chrome + (int)Math.Round((content + RailWidth) * scale);
+            await ResizeCaptureWindow(width, 900);
+            bool paired = content >= 900;
+            double minimum = content <= 1000 ? 102 : 116;
+            var first = (Button)NodeCards.Children[0];
+            var second = (Button)NodeCards.Children[1];
+            double gap = second.TransformToVisual(first).TransformPoint(default).X - first.ActualWidth;
+            if (Math.Abs(Scroller.ActualWidth - content) > 1 || Grid.GetColumn(InspectorViewport) != (paired ? 1 : 0) ||
+                Grid.GetRow(InspectorViewport) != (paired ? 0 : 1) || Math.Abs(gap - 12) > 1 ||
+                first.ActualWidth < minimum - 1 || first.ActualHeight < 108 ||
+                NodeViewport.ActualWidth >= (NodeCards.ColumnDefinitions.Count + 1) * (minimum + 12) - 12 ||
+                (paired && (Math.Abs(InspectorViewport.ActualWidth - Math.Max(280, InventoryBody.ActualWidth * .26)) > 1 ||
+                    Math.Abs(InspectorViewport.TransformToVisual(NodeViewport).TransformPoint(default).X - NodeViewport.ActualWidth - 20) > 1)))
+                throw new InvalidDataException($"Node layout at {content}: grid={NodeViewport.ActualWidth}, cell={first.ActualWidth}, gap={gap}, reader={InspectorViewport.ActualWidth}");
+            await Capture(Surface, $"node-width-{content}", theme, commit, output, width, 900, PageHeadingVisible);
+            Console.WriteLine($"inventory-width/{theme}: {content} DIP, {NodeCards.ColumnDefinitions.Count} columns, cell={first.ActualWidth}, reader={InspectorViewport.ActualWidth}, paired={paired}");
+        }
+        await ResizeCaptureWindow(original.Width, original.Height);
+        if (InspectorViewport.ScrollableHeight < 1) throw new InvalidDataException("No scrollable node readout");
+        InspectorViewport.ChangeView(null, InspectorViewport.ScrollableHeight, null, true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        while (InspectorViewport.VerticalOffset < 1 || InspectorViewport.VerticalOffset + 1 < InspectorViewport.ScrollableHeight)
+            await Task.Delay(16, deadline.Token);
+        double before = InspectorViewport.VerticalOffset;
+        await Refresh();
+        Surface.UpdateLayout();
+        if (Math.Abs(InspectorViewport.VerticalOffset - before) > 1)
+            throw new InvalidDataException("Refreshing the selected node interrupted the readout");
+        var next = NodeCards.Children.OfType<Button>().First(b => (string)b.Tag != inventoryKey);
+        if (!next.Focus(FocusState.Keyboard)) throw new InvalidDataException("Cannot focus the next node");
+        await InvokeReading(next);
+        bool ReadoutVisible(RenderTargetBitmap frame, byte[] pixels)
+        {
+            double y = InventoryName.TransformToVisual(InspectorViewport).TransformPoint(default).Y;
+            return PageHeadingVisible(frame, pixels) && InspectorViewport.VerticalOffset <= .5 && y >= -.5 &&
+                y + InventoryName.ActualHeight <= InspectorViewport.ViewportHeight + .5 && !InventoryName.IsTextTrimmed &&
+                PaintedRows(Surface, InventoryName, InventoryName.Foreground, 8, frame, pixels);
+        }
+        await Capture(Surface, "node-readout-return", theme, commit, output, ready: ReadoutVisible);
+        if (next.FocusState == FocusState.Unfocused || inventoryKey != (string)next.Tag ||
+            !InventoryName.Text.Contains(ClashNext.Windows.Presentation.Alias(inventoryKey, "Node")) ||
+            AutomationProperties.GetItemStatus(next) != "已选中，查看读数" ||
+            NodeCards.Children.OfType<Button>().Count(b => ((Grid)b.Content).Children.Count > 3 &&
+                ((Grid)b.Content).Children[3].Visibility == Visibility.Visible) != 1)
+            throw new InvalidDataException("Keyboard target, selection corners and readout disagree");
+        Console.WriteLine($"inventory-readout/{theme}: refresh retained {before}, keyboard selection returned to {InspectorViewport.VerticalOffset}");
     }
 
     private bool PageHeadingVisible(RenderTargetBitmap frame, byte[] pixels)
