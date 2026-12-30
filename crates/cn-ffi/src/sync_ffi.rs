@@ -150,14 +150,36 @@ mod tests {
     use super::*;
     use std::ffi::CStr;
 
+    fn call(restore: bool, input: &[u8], password: &[u8], output: &mut [u8]) -> usize {
+        unsafe {
+            cn_profile_backup(restore, input.as_ptr(), input.len(), password.as_ptr(), password.len(),
+                              output.as_mut_ptr(), output.len())
+        }
+    }
+
+    #[test]
+    fn native_backup_restores_desktop_exports_without_partial_output() {
+        let mut fixture: serde_json::Value = serde_json::from_str(include_str!("../../../fixtures/client-contract/backup/desktop.json")).unwrap();
+        for host in ["Windows", "Linux"] {
+            let mut sample = fixture["samples"][host].take();
+            let mut vault: Vec<u8> = serde_json::from_value(sample["vault"].take()).unwrap();
+            let key = fixture["test_password"].as_str().unwrap().as_bytes();
+            let yaml = sample["profile_utf8"].as_str().unwrap().as_bytes();
+            let mut output = vec![0xa5; yaml.len()];
+            assert_eq!(call(true, &vault, b"wrong", &mut output), 0);
+            assert!(output.iter().all(|&b| b == 0xa5));
+            assert_eq!(call(true, &vault, key, &mut output), yaml.len());
+            assert_eq!(output, yaml);
+            *vault.last_mut().unwrap() ^= 1;
+            assert_eq!(call(true, &vault, key, &mut output), 0);
+            assert_eq!(output, yaml);
+        }
+    }
+
     #[test]
     fn native_backup_interoperates_and_never_publishes_unreviewable_bytes() {
         let yaml = b"# keep this comment\nmode: rule\nrules: ['MATCH,REJECT']\n";
         let key = b"test-only";
-        let call = |restore, input: &[u8], password: &[u8], output: &mut [u8]| unsafe {
-            cn_profile_backup(restore, input.as_ptr(), input.len(), password.as_ptr(), password.len(),
-                              output.as_mut_ptr(), output.len())
-        };
         let mut saved = vec![0; yaml.len() + cn_sync::MIN_VAULT_LEN];
         assert_eq!(call(false, yaml, key, &mut saved), saved.len());
         assert_eq!(cn_sync::decrypt(&saved, key).unwrap().as_slice(), yaml);

@@ -364,6 +364,11 @@ length or zero on rejection. A rejection does not modify the output buffer. The
 native and CLI document paths preserve UTF-8 comments, duplicate rules and line
 endings. File exchange never moves the remote checkpoint or grants VPN access.
 
+[`backup/desktop.json`](../fixtures/client-contract/backup/desktop.json) contains
+public test-only CNS1 exports from the Windows and Ubuntu CLIs. Receivers must
+restore the exact original bytes, including the two spaces before CRLF and both
+identical rules. A wrong password or modified file must not publish a profile.
+
 ## 5. Runtime, Route Trace & Profile Diff Contract (`schema_version = 3`)
 
 `cn_client::RUNTIME_CONTRACT_SCHEMA_VERSION = 3` defines three shared, secret-redacted schemas serialized identically across Rust (`crates/cn-client::v2`), CLI (`bins/cn`), loopback controllers (`HttpControllerServer` and `--control`), and C ABI (`crates/cn-ffi`). Existing type names and `/v2` URLs stay stable. Trace and diff only change version.

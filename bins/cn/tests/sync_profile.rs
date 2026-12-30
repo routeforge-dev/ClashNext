@@ -72,6 +72,41 @@ fn portable_file_sync_creates_only_new_files_and_rejects_unsafe_authenticated_pr
     assert!(!dir.join("stale.cns").exists());
 }
 
+#[test]
+fn portable_file_sync_restores_windows_and_linux_exports_without_a_checkpoint() {
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!("../../../fixtures/client-contract/backup/desktop.json")).unwrap();
+    for host in ["Windows", "Linux"] {
+        let mut sample = fixture["samples"][host].take();
+        let mut vault: Vec<u8> = serde_json::from_value(sample["vault"].take()).unwrap();
+        let key = fixture["test_password"].as_str().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("input.CNS");
+        let profile = dir.path().join("restored.yaml");
+        let pull = |password: &str| Command::new(env!("CARGO_BIN_EXE_cn"))
+            .current_dir(dir.path())
+            .args(["sync", "file", "pull", "--target", "input.CNS", "--profile", "restored.yaml"])
+            .env("CN_SYNC_PASSWORD", password).output().unwrap();
+        fs::write(&target, &vault).unwrap();
+        assert!(!pull("wrong").status.success() && !profile.exists());
+        *vault.last_mut().unwrap() ^= 1;
+        fs::write(&target, &vault).unwrap();
+        assert!(!pull(key).status.success() && !profile.exists());
+        *vault.last_mut().unwrap() ^= 1;
+        fs::write(&target, &vault).unwrap();
+        let result = pull(key);
+        assert!(result.status.success(), "{host} export could not be opened");
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(), serde_json::json!({
+            "status": "pulled", "profile_sha256": sample["profile_sha256"], "vault_sha256": sample["vault_sha256"]
+        }));
+        assert_eq!(fs::read(&profile).unwrap(), sample["profile_utf8"].as_str().unwrap().as_bytes());
+        fs::write(&profile, b"# unsaved local edit\n").unwrap();
+        assert!(!pull(key).status.success());
+        assert_eq!(fs::read(&profile).unwrap(), b"# unsaved local edit\n");
+        assert_eq!(fs::read(&target).unwrap(), vault);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn webdav_two_devices() {
     let dir = tempfile::tempdir().unwrap();
