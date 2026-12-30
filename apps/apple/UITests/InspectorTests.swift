@@ -1236,7 +1236,11 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(destination.label.contains("storage.example.invalid:8443"))
         XCTAssertFalse(destination.label.contains("backup.cns"))
         let user = app.secureTextFields["sync-account"].firstMatch
+        XCTAssertTrue(user.isHittable)
         user.tap()
+        XCTAssertFalse(pull.isEnabled, "An account being edited must not authorize the previous request")
+        XCTAssertFalse(destination.exists)
+        print("CN_APPLE_SYNC_ACCOUNT_FOCUS_REVOKED")
         user.typeText("2")
         XCTAssertTrue(destination.waitForNonExistence(timeout: 10))
         XCTAssertFalse(pull.isEnabled)

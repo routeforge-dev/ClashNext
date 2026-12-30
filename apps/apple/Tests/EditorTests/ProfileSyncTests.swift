@@ -93,6 +93,16 @@ final class ProfileSyncTests: XCTestCase {
         }
         for request in [s3, Self.vault] {
             var form = request
+            var refocused = form
+            refocused.clearPasswords()
+            XCTAssertTrue(form.edit(refocused))
+            XCTAssertEqual(form.username, request.username)
+            XCTAssertEqual(form.endpoint, request.endpoint)
+            XCTAssertTrue(form.secret.isEmpty && form.password.isEmpty && !form.ready)
+            form.secret = request.secret
+            XCTAssertFalse(form.ready)
+            form.password = request.password
+            XCTAssertTrue(form.ready)
             var changed = form
             changed.username += "2"
             XCTAssertTrue(form.edit(changed))

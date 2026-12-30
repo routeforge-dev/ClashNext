@@ -38,6 +38,10 @@ struct ProfileSyncRequest: Encodable, Sendable {
 
     mutating func clearCredentials() {
         username = ""
+        clearPasswords()
+    }
+
+    mutating func clearPasswords() {
         secret = ""
         password = ""
     }
@@ -58,7 +62,7 @@ struct ProfileSyncRequest: Encodable, Sendable {
             || !password.utf8.elementsEqual(next.password.utf8) else { return false }
         self = next
         if targetChanged { clearCredentials() }
-        else if userChanged { secret = ""; password = "" }
+        else if userChanged { clearPasswords() }
         return true
     }
 }
@@ -443,6 +447,17 @@ struct ProfileSyncPlane: View {
                     }
                     SyncField(title: request.provider == "s3" ? "Access Key ID" : "用户名",
                               value: fields.username, id: "sync-account", focus: $focusedField, next: "sync-secret", masked: true)
+                        .onChange(of: focusedField) { previous, current in
+                            // Re-entering a masked account starts a new authorization,
+                            // even before the keyboard commits the first replacement.
+                            if current == "sync-account", !request.secret.isEmpty || !request.password.isEmpty {
+                                var next = request
+                                next.clearPasswords()
+                                fields.wrappedValue = next
+                            } else if previous == "sync-password", current == nil, request.provider == "webdav", request.ready {
+                                reveal?("manual-profile-sync")
+                            }
+                        }
                     SyncField(title: request.provider == "s3" ? "Secret Access Key" : "服务密码",
                               value: fields.secret, id: "sync-secret", focus: $focusedField, next: "sync-password", masked: true)
                     SyncField(title: "同步加密口令", value: fields.password, id: "sync-password", focus: $focusedField, masked: true)
@@ -456,7 +471,7 @@ struct ProfileSyncPlane: View {
                     if let profile = store.currentProfile {
                         Text(verbatim: "当前会话：\(profile.sourceName) · \((profile.report.profile_id ?? "").prefix(12))")
                     }
-                    Text("只同步 Clash YAML 原文（包括注释）。不要在配置或地址中填写密钥。换目标或账号需重新输入口令。")
+                    Text("只同步 Clash YAML 原文（包括注释）。不要在配置或地址中填写密钥。换目标或重新进入账号栏会清空两项口令。")
                         .font(InstrumentType.text(.caption))
                     InstrumentActionRow {
                         Button("状态") { perform(.status) }
