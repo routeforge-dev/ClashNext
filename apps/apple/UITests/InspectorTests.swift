@@ -352,6 +352,9 @@ final class InspectorTests: XCTestCase {
         try tapEnabled("local-rewrite-close", in: app)
         XCTAssertTrue(rewriteState.waitForNonExistence(timeout: 5))
         try selectTab("首页", in: app)
+        let legend = app.buttons["home-policy-legend"].firstMatch
+        tapMakingVisible(legend, in: app)
+        XCTAssertEqual(legend.value as? String, "已展开")
         tapMakingVisible(toggleRuntime, in: app)
         let confirm = app.buttons["confirm-disconnect"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
@@ -362,6 +365,9 @@ final class InspectorTests: XCTestCase {
         try tapEnabled("取消", in: app)
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         XCTAssertEqual(runtimeBadge.label, endpoint)
+        XCTAssertEqual(legend.value as? String, "已展开")
+        tapMakingVisible(legend, in: app)
+        XCTAssertEqual(legend.value as? String, "已收起")
 
         // 4. Temporary routing changes must not alter the saved preference.
         let savedMode = app.staticTexts["saved-mode-readout"].firstMatch
@@ -569,6 +575,7 @@ final class InspectorTests: XCTestCase {
         XCTAssertFalse(toggle.exists, "Connection switch remained accessible behind confirmation")
         XCTAssertFalse(app.buttons["home-settings"].firstMatch.exists)
         XCTAssertFalse(app.buttons["首页"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["home-policy-legend"].firstMatch.exists)
         XCTAssertTrue(app.staticTexts["是否断开连接？"].firstMatch.exists)
         XCTAssertGreaterThanOrEqual(confirm.frame.height, minimumTouchExtent)
         XCTAssertGreaterThanOrEqual(cancel.frame.height, minimumTouchExtent)
