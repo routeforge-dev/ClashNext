@@ -66,6 +66,30 @@ for host in ["", "bad host", String(repeating: "x", count: 256)] {
 precondition(cn_profile_inspect_json(CN_FORMAT_CLASH, nil, 1, nil, 0) == nil)
 precondition(cn_profile_inspect_json(CN_FORMAT_CLASH, nil, 0, nil, 1) == nil)
 cn_json_free(nil)
+// The system document picker only handles ciphertext; the ABI never receives a path.
+func backupDocument(_ input: [UInt8], restore: Bool, password: String) -> [UInt8]? {
+    let overhead = Int(CN_PROFILE_BACKUP_OVERHEAD)
+    let size = input.count + (restore ? -overhead : overhead)
+    guard size > 0 else { return nil }
+    var output = [UInt8](repeating: 0, count: size)
+    let count = input.withUnsafeBufferPointer { bytes in
+        Array(password.utf8).withUnsafeBufferPointer { key in
+            output.withUnsafeMutableBufferPointer { result in
+                cn_profile_backup(restore, bytes.baseAddress, bytes.count, key.baseAddress, key.count,
+                                  result.baseAddress, result.count)
+            }
+        }
+    }
+    return count == size ? output : nil
+}
+let portableDocument = Array("# original\nmode: rule\nrules: ['MATCH,REJECT']\n".utf8)
+let sealedDocument = backupDocument(portableDocument, restore: false, password: "test-only")!
+precondition(sealedDocument.starts(with: "CNS1".utf8))
+precondition(backupDocument(sealedDocument, restore: true, password: "wrong") == nil)
+precondition(backupDocument(sealedDocument, restore: true, password: "test-only") == portableDocument)
+precondition(backupDocument(Array("secret: test-only\n".utf8), restore: false, password: "test-only") == nil)
+print("CN_PROFILE_BACKUP_ABI_ROUNDTRIP_OK")
+
 let maxProfile = Int(CN_MAX_PROFILE_BYTES)
 var atLimit = Array("rules: ['MATCH,DIRECT']\n#".utf8)
 atLimit += Array(repeating: 0x78, count: maxProfile - atLimit.count)

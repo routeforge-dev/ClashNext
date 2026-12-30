@@ -20,7 +20,7 @@ use store::{Snapshot, Store, PROFILE};
 use zeroize::Zeroize;
 
 const STALE: &str = "来源、会话或同步副本已变化。请重新载入并审阅，未更新本机基线。";
-const INVALID: &str = "请选择有明确路由规则的 Clash YAML（最多 8 MiB），不能含内联凭据。";
+const INVALID: &str = "请选择有明确路由规则的 Clash YAML（最多 8 MiB），不能含内联凭据、节点网卡绑定或路由标记。";
 const ADDRESS: &str = "请核对 HTTPS 目标和账户。地址不能含认证信息、查询或片段。";
 const AUTH: &str = "无法认证，请核对账户、存储密钥和独立加密口令。";
 const NETWORK: &str = "连接失败，未更新本机基线。推送可能已送达，请先检查状态再重试。";
