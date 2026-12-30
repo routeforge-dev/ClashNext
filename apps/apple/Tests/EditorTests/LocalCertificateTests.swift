@@ -25,7 +25,7 @@ final class LocalCertificateTests: XCTestCase {
         XCTAssertEqual(before, .uninitialized)
         model.confirm(create)
         await model.task?.value
-        guard case .ready(let old, true, true)? = model.state else { return XCTFail("Expected protected identity") }
+        guard case .ready(let old, true, true, false)? = model.state else { return XCTFail("Expected protected identity") }
         XCTAssertEqual(old.utf8.count, 64)
         let attributes = try FileManager.default.attributesOfItem(atPath: root.path)
         XCTAssertEqual(attributes[.posixPermissions] as? Int, 0o700)
@@ -37,7 +37,7 @@ final class LocalCertificateTests: XCTestCase {
         let revoked = await vault.perform(.revoke(old))
         XCTAssertEqual(revoked, .revoked(old))
         let replacement = await vault.perform(.create(after: old))
-        guard case .ready(let current, true, true) = replacement else { return XCTFail("Expected a new identity") }
+        guard case .ready(let current, true, true, false) = replacement else { return XCTFail("Expected a new identity") }
         XCTAssertNotEqual(old, current)
         model.confirm(stale)
         await model.task?.value
@@ -73,6 +73,29 @@ final class LocalCertificateTests: XCTestCase {
         XCTAssertNil(model.task)
         let unchanged = await vault.perform()
         XCTAssertEqual(unchanged, .uninitialized)
+    }
+
+    func testCreationAndRotationRequireProtectedIdentityAtBothReads() {
+        let hash = String(repeating: "a1", count: 32)
+        let old = String(repeating: "b2", count: 32)
+        let safe = LocalCertificateState.ready(hash, keyProtected: true, identityValid: true)
+        let states = [false, true].flatMap { key in
+            [false, true].map { LocalCertificateState.ready(hash, keyProtected: key, identityValid: $0) }
+        }
+        for change in [LocalCertificateChange.create(after: nil), .create(after: old)] {
+            for reply in states {
+                for current in states {
+                    let result = change.checked(reply, readback: current)
+                    guard case .ready(_, let key, let valid, _) = current else { return XCTFail() }
+                    XCTAssertEqual(result, .ready(hash, keyProtected: key, identityValid: valid,
+                                                  creationUnconfirmed: reply != safe || current != safe))
+                    XCTAssertEqual(result.change, .revoke(hash))
+                }
+            }
+        }
+        XCTAssertEqual(LocalCertificateChange.create(after: hash).checked(safe, readback: safe), .conflict)
+        let other = LocalCertificateState.ready(old, keyProtected: true, identityValid: true)
+        XCTAssertEqual(LocalCertificateChange.create(after: nil).checked(safe, readback: other), .conflict)
     }
 
     func testPrivacyInvalidIdentityAndFailedReadback() throws {
