@@ -71,12 +71,11 @@ struct CompactPhoneInstrumentView: View {
                     }
                 }
                 .toolbar(.hidden, for: .tabBar)
-                PortableTabBar(selection: tab, enhanced: capabilities.available) { index in
+                PortableTabBar(selection: tab, enhanced: capabilities.available, obscured: pendingDisconnect != nil) { index in
                     if index == 1 { showPolicy(.groups) }
                     else if index == 3 { store.selectedSection = .profiles }
                     else { select(index) }
                 }
-                .accessibilityHidden(pendingDisconnect != nil)
             }
             .background(palette.canvas)
         }
@@ -168,8 +167,7 @@ struct CompactPhoneInstrumentView: View {
             VStack(spacing: 0) {
                 // TabView, NavigationStack and ScrollView can each host their own
                 // accessibility subtree. Hide the actual content, not their parent.
-                PortableHeader(store: store, index: index, capabilities: capabilities)
-                    .accessibilityHidden(pendingDisconnect != nil)
+                PortableHeader(store: store, index: index, capabilities: capabilities, obscured: pendingDisconnect != nil)
                 ScrollViewReader { scroll in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) { pageContent }
