@@ -366,37 +366,69 @@ def launcher_widget(mode=None, *, from_app=True):
     def launcher(node):
         return 'launcher' in node.get('package', '').lower()
 
-    fixture.wait(launcher, 'launcher workspace')
     state, action = ('已连接', '断开') if mode else ('未连接', '连接')
     policy = '增强模式 · ' + mode if mode else '路由模式 · 未采样'
     prefix = 'ClashNext，' + state + '，'
-    # The first page can be full and HOME may retain the current page.
-    swipes = iter([('960', '120')] * 2 + [('120', '960')] * 2)
+    # HOME can expose the launcher before its workspace or RemoteViews are
+    # mounted. Don't spend page gestures on that transition or a stale reading.
+    last_page = None
+    forward = True
+    scans = 0
+    desktop = []
+    status = 'workspace not visible'
     deadline = time.monotonic() + 35
     while time.monotonic() < deadline:
         nodes = fixture.tree()
-        if not any(launcher(n) for n in nodes):
+        desktop = [n for n in nodes if launcher(n)]
+        if not desktop:
+            status = 'workspace not visible'
             continue
         views = {n.get('content-desc'): n for n in nodes if n.get('content-desc') and
                  (launcher(n) or n.get('package') == fixture.PACKAGE)}
-        if not any(desc.startswith('ClashNext，') for desc in views):
-            swipe = next(swipes, None)
-            if swipe is not None:
-                fixture.adb('shell', 'input', 'swipe', swipe[0], '980', swipe[1], '980', '400')
+        if not any(desc.startswith('ClashNext，') or desc.endswith('，打开路由模式') for desc in views):
+            workspace = next((n for n in desktop if n.get('resource-id', '').endswith('/workspace')), None)
+            # Some Launcher3 trees flatten the page container. The dock is
+            # mounted on the workspace too, but not on the all-apps sheet.
+            if workspace is None and any(n.get('resource-id', '').endswith('/hotseat') for n in desktop):
+                workspace = desktop[0]
+            if workspace is None:
+                status = 'launcher transition'
                 continue
+            left, top, right, bottom = map(int, re.findall(r'-?\d+', workspace.get('bounds')))
+            if not (0 <= left < right and 0 <= top < bottom):
+                continue
+            # A swipe that did not change page is an edge, not another page.
+            # Compare locally only; don't log app titles or the accessibility tree.
+            page = tuple((n.get('bounds'), n.get('resource-id'), n.get('content-desc'))
+                         for n in workspace.iter('node'))
+            if page == last_page:
+                forward = not forward
+            last_page = page
+            scans += 1
+            status = 'workspace without widget'
+            inset = (right - left) // 6
+            start, end = (right - inset, left + inset) if forward else (left + inset, right - inset)
+            y = str((top + bottom) // 2)
+            fixture.adb('shell', 'input', 'swipe', str(start), y, str(end), y, '400')
+            continue
         home = views.get(prefix + '打开首页')
         button = views.get(prefix + action)
         details = next((node for desc, node in views.items() if desc.startswith(policy + '，') and
                         desc.endswith('，打开路由模式')), None)
+        status = f'widget home={home is not None}, action={button is not None}, policy={details is not None}'
         if home is not None and button is not None and details is not None:
             if (button.get('class') != 'android.widget.Button' or button.get('enabled') != 'true' or
                     button.get('clickable') != 'true'):
                 raise RuntimeError('Launcher widget action not operable: ' + action)
             if not mode and '上传 未采样，下载 未采样' not in details.get('content-desc'):
                 raise RuntimeError('Offline launcher widget retained live rates')
+            print(f'Launcher3 workspace: {state} / {policy}, page gestures={scans}', flush=True)
             return {'home': home, 'button': button, 'details': details}
         time.sleep(.3)
-    raise RuntimeError(f'Missing Launcher3 widget: {state} / {action} / {policy}')
+    if desktop:
+        (SYSTEM_CONTROLS / 'widget-timeout.png').write_bytes(
+            subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
+    raise RuntimeError(f'Missing Launcher3 widget: {state} / {action} / {policy}; {status}, page gestures={scans}')
 
 
 def exercise_launcher_widget():
@@ -422,7 +454,11 @@ def exercise_launcher_widget():
 
 def exercise_live_widget():
     def disconnect(choice):
-        fixture.tap(launcher_widget('规则')['button'])
+        widget = launcher_widget('规则')
+        if choice == '取消':
+            (SYSTEM_CONTROLS / 'widget-rule-reconnected.png').write_bytes(
+                subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
+        fixture.tap(widget['button'])
         fixture.app('是否断开连接？')
         fixture.click(choice)
 
