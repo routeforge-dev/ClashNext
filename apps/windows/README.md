@@ -66,7 +66,9 @@ If a saved member disappears, startup stops instead of silently switching to ano
 
 Under **设置 → 本机证书**, select **刷新状态** to review the full SHA-256 fingerprint, key protection and identity checks. Do not trust the certificate if either check fails. Creating or replacing a revoked certificate requires confirmation and does not install it, enable interception or grant access to traffic. The local certificate is separate from profile sync.
 
-Before selecting **确认撤销**, compare the entire fingerprint. Revocation does not remove trust previously granted in Windows. If the identity changed or the result could not be verified, refresh and review the new state before trying again.
+Both the creation result and a fresh status check must confirm the same new fingerprint, a protected key and a valid identity. **创建未确认** means at least one check failed. Do not trust that certificate. You can still review and revoke the matching identity. If the fingerprint changed, refresh before starting another review.
+
+Before selecting **确认撤销**, compare the entire fingerprint. Revocation does not remove trust previously granted in Windows.
 
 ## Per-user proxy ownership
 
