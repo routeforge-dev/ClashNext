@@ -64,8 +64,8 @@ fn review(result: Outcome) -> (Arc<Candidate>, Review) {
     (candidate, review)
 }
 
-fn adopt(candidate: &Candidate, review: &Review) -> Snapshot {
-    let prepared = candidate.prepare(review).unwrap();
+fn adopt(candidate: &Candidate, review: &Review, remote: Option<&dyn RemoteVault>) -> Snapshot {
+    let prepared = candidate.prepare(review, remote).unwrap();
     assert!(!prepared.replacement.runtime.snapshot_v2_typed(false).takeover.proxy_listening);
     assert!(!Arc::ptr_eq(&candidate.tx.session.runtime, &prepared.replacement.runtime));
     candidate.commit(review, &prepared).unwrap();
@@ -91,17 +91,17 @@ async fn linux_sync_review_two_devices_cancel_stale_ticket_undo_is_local_edit_an
     form.review = Some((nonce.clone(), candidate.clone()));
     assert!(form.reviewed(&old, &current).is_err());
     assert!(form.reviewed(&nonce, &first).is_err());
-    let accepted = adopt(&form.reviewed(&nonce, &current).unwrap(), &current);
+    let accepted = adopt(&form.reviewed(&nonce, &current).unwrap(), &current, Some(&remote));
     assert!(accepted.current == uploaded.current && accepted.baseline == uploaded.baseline);
     assert!(accepted.previous.as_ref().unwrap().as_slice() == profile::DEFAULT);
     push(transaction(left, B, Operation::Push), &remote);
     assert!(candidate.tx.store.snapshot().unwrap() == accepted);
     let (next, review_b) = review(transaction(right, A, Operation::Pull).transfer(&remote, PASS.as_bytes()).unwrap());
-    let synced = adopt(&next, &review_b);
+    let synced = adopt(&next, &review_b, Some(&remote));
     assert!(synced.current.as_ref().unwrap().as_slice() == B && synced.previous == accepted.current);
     let ciphertext = remote.0.get_vault().unwrap();
     let (undo, review_a) = review(transaction(right, B, Operation::Undo).offline().unwrap());
-    let restored = adopt(&undo, &review_a);
+    let restored = adopt(&undo, &review_a, None);
     assert!(restored.baseline == synced.baseline && restored.current == accepted.current && restored.previous == synced.current);
     assert!(remote.0.get_vault().unwrap() == ciphertext);
     let inspect = || transaction(right, A, Operation::Inspect).transfer(&remote, PASS.as_bytes()).unwrap();
@@ -113,7 +113,7 @@ async fn linux_sync_review_two_devices_cancel_stale_ticket_undo_is_local_edit_an
         assert!(matches!(result, Outcome::Note(CONFLICT)));
     }
     let (comparison, remote_c) = review(transaction(right, A, Operation::Compare).transfer(&remote, PASS.as_bytes()).unwrap());
-    assert!(remote_c.source.1.as_slice() == C && comparison.prepare(&remote_c).is_err());
+    assert!(remote_c.source.1.as_slice() == C && comparison.prepare(&remote_c, None).is_err());
     assert!(comparison.tx.store.snapshot().unwrap() == restored && remote.0.get_vault().unwrap() == winner);
     assert!(transaction(right, A, Operation::Compare).transfer(&remote, b"wrong").is_err());
 }
@@ -132,7 +132,7 @@ async fn linux_sync_review_rechecks_source_session_settings_sidecar_and_staged_b
     active.pins = Pins::load(Arc::new(Scope::open(Kind::File, Some(&source)).unwrap()), &ir).unwrap();
     let tx = Transaction::open(active.clone(), fields(false).target().unwrap(), Operation::Pull).unwrap();
     let (candidate, chosen) = review(tx.transfer(&object, PASS.as_bytes()).unwrap());
-    let prepared = candidate.prepare(&chosen).unwrap();
+    let prepared = candidate.prepare(&chosen, Some(&object)).unwrap();
     let other = session(root, A);
     assert!(!active.matches(&other.source, &active.runtime, &active.pins, &active.settings));
     assert!(!active.matches(&active.source, &other.runtime, &active.pins, &active.settings));
@@ -159,10 +159,87 @@ async fn linux_sync_review_rechecks_source_session_settings_sidecar_and_staged_b
     // A parsed but unsupported LAN candidate cannot displace a working runtime.
     object.0.push_plaintext(b"allow-lan: true\nrules: ['MATCH,REJECT']\n", PASS.as_bytes(), None).unwrap();
     let (bad, bad_review) = review(transaction(root, A, Operation::Pull).transfer(&object, PASS.as_bytes()).unwrap());
-    assert!(bad.prepare(&bad_review).is_err() && bad.tx.store.snapshot().unwrap() == initial);
+    assert!(bad.prepare(&bad_review, Some(&object)).is_err() && bad.tx.store.snapshot().unwrap() == initial);
     object.0.push_plaintext(b"mode: rule\n", PASS.as_bytes(), None).unwrap();
     assert!(transaction(root, A, Operation::Pull).transfer(&object, PASS.as_bytes()).is_err());
     assert!(bad.tx.store.snapshot().unwrap() == initial);
+}
+
+#[tokio::test]
+async fn linux_sync_review_https_rechecks_etag_and_bytes_before_adoption_on_both_backends() {
+    use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener, time::{timeout, Duration}};
+    for s3 in [false, true] {
+        let chain = cn_dns::test_pki::issue_localhost_chain("vault.test", [31; 32], [32; 32]);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("https://{}", listener.local_addr().unwrap());
+        let acceptor = tokio_rustls::TlsAcceptor::from(chain.server_config());
+        let server = tokio::spawn(async move {
+            let reviewed = cn_sync::encrypt(C, PASS.as_bytes()).unwrap();
+            let replacement = cn_sync::encrypt(A, PASS.as_bytes()).unwrap();
+            // Each confirmation follows a new review. Every request, including
+            // retries, is a TLS GET; the user has not authorized a remote write.
+            for (status, tag, bytes) in [
+                (200, "v2", &reviewed), (200, "v1", &replacement), (404, "", &reviewed),
+                (503, "", &reviewed), (200, "v1", &reviewed),
+            ] {
+                for (code, revision, data) in [(200, "v1", &reviewed), (status, tag, bytes)] {
+                    let mut stream = acceptor.accept(listener.accept().await.unwrap().0).await.unwrap();
+                    let mut header = Vec::new();
+                    while !header.ends_with(b"\r\n\r\n") {
+                        assert!(header.len() < 16 * 1024);
+                        header.push(stream.read_u8().await.unwrap());
+                    }
+                    let request = std::str::from_utf8(&header).unwrap();
+                    assert!(request.starts_with("GET /cn-backups/profile.cns HTTP/1.1\r\n"));
+                    assert!(request.contains(if s3 { "Authorization: AWS4-HMAC-SHA256 " } else { "Authorization: Basic " }));
+                    let mut reply = format!("HTTP/1.1 {code} Storage\r\nConnection: close\r\n");
+                    if code == 200 { reply.push_str(&format!("ETag: \"{revision}\"\r\n")); }
+                    let body = if code == 200 { data.as_slice() } else { &[] };
+                    reply.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+                    stream.write_all(reply.as_bytes()).await.unwrap();
+                    stream.write_all(body).await.unwrap();
+                    let _ = stream.shutdown().await;
+                }
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut form = fields(s3);
+        form.path_style = s3;
+        form.values[0] = if s3 { origin.clone() } else { format!("{origin}/cn-backups/profile.cns") };
+        let saved = Object(LocalVaultStore::new(root.join("saved.cns")));
+        let local = |data| Transaction::open(session(root, data), form.target().unwrap(), Operation::Push).unwrap();
+        push(local(A), &saved);
+        let before = push(local(B), &saved);
+        assert!(before.previous.as_deref().unwrap().as_slice() == A);
+        let active = session(root, B);
+        worker(move || {
+            let client: Box<dyn RemoteVault> = if s3 {
+                Box::new(S3Client::with_roots(&origin, &form.values[2], &form.values[3], &form.values[4], true,
+                    form.values[5].clone(), form.values[6].clone(), chain.root_store()).unwrap())
+            } else {
+                let auth = WebDavAuth::basic(&form.values[1], &form.values[6]).unwrap();
+                Box::new(WebDavClient::with_roots(&form.values[0], Some(auth), chain.root_store()).unwrap())
+            };
+            let pull = || {
+                let tx = Transaction::open(active.clone(), form.target().unwrap(), Operation::Pull).unwrap();
+                review(tx.transfer(&*client, PASS.as_bytes()).unwrap())
+            };
+            for expected in [REMOTE_CHANGED, REMOTE_CHANGED, REMOTE_CHANGED, RECHECK_NETWORK] {
+                let (candidate, chosen) = pull();
+                assert!(chosen.source.1.as_slice() == C);
+                assert_eq!(candidate.prepare(&chosen, Some(&*client)).err(), Some(expected));
+                assert!(candidate.tx.store.snapshot().unwrap() == before);
+                assert_eq!(active.runtime.policy_generation(), active.generation);
+            }
+            let (candidate, chosen) = pull();
+            let accepted = adopt(&candidate, &chosen, Some(&*client));
+            assert!(accepted.previous == before.current && accepted.baseline != before.baseline);
+            assert!(accepted.current.as_deref().unwrap().as_slice() == C);
+            Ok(())
+        }).await.unwrap();
+        timeout(Duration::from_secs(5), server).await.expect("missing confirmation GET").unwrap();
+    }
 }
 
 #[tokio::test]

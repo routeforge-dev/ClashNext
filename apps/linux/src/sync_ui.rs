@@ -100,10 +100,16 @@ impl Dashboard {
                 if !self.sync_current(&candidate) { self.sync.note = STALE; return Task::none(); }
                 self.reading = true;
                 self.sync.pending = Some((nonce.clone(), candidate.tx.op));
-                self.sync.note = "正在离线校验路由、手选和本机副本…";
-                return Task::perform(async move {
-                    tokio::task::spawn_blocking(move || candidate.prepare(&review).map(Arc::new)).await.unwrap_or(Err(FAILED))
-                }, move |result| Message::Sync(Event::Prepared(nonce.clone(), result)));
+                let fields = (candidate.tx.op == Operation::Pull).then(|| self.sync.fields.clone());
+                self.sync.note = if fields.is_some() { "正在核对远端版本、路由和本机副本…" }
+                    else { "正在离线校验路由、手选和本机副本…" };
+                return Task::perform(worker(move || {
+                    let remote = fields.map(|fields| {
+                        if fields.target()?.id != candidate.tx.target.id { return Err(STALE); }
+                        fields.connect()
+                    }).transpose()?;
+                    candidate.prepare(&review, remote.as_deref())
+                }), move |result| Message::Sync(Event::Prepared(nonce.clone(), result)));
             }
             Event::Prepared(nonce, result) => {
                 if !self.sync.pending.as_ref().is_some_and(|(key, _)| Arc::ptr_eq(key, &nonce)) { return Task::none(); }
@@ -120,7 +126,10 @@ impl Dashboard {
                 self.sync.review = None;
                 self.profile_report.clear();
                 match committed {
-                    Err(note) => self.sync.note = note,
+                    Err(note) => {
+                        self.sync.note = note;
+                        self.sync.retry = (note == RECHECK_NETWORK).then_some(Operation::Pull);
+                    }
                     Ok((op, prepared)) => {
                         self.replace_runtime(prepared.replacement.runtime.clone());
                         let task = self.update(Message::Applied(Ok((review, prepared.replacement.config.clone(), None))));
@@ -193,7 +202,7 @@ impl Dashboard {
             Operation::Compare => ("远端对照", "只读。保留两端及本机基线，不合并、不覆盖。"),
             Operation::Undo => ("离线回退", "恢复上一版本，不回退远端或基线。下次同步按本地修改比较。"),
             Operation::Reopen => ("本机副本", "只切换本次窗口，不访问远端。"),
-            _ => ("远端候选", "确认后才保存副本及基线。原始文件不会改写。"),
+            _ => ("远端候选", "确认时会重新读取远端，版本和内容都未变才保存副本及基线。原始文件不会改写。"),
         };
         let mut body = column![
             Page::Profile.heading("SYNC REVIEW", label, 20),

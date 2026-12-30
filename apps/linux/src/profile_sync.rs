@@ -13,7 +13,7 @@ use cn_sync::{
 };
 use iced::Task;
 use sha2::{Digest, Sha256};
-use std::{fmt, path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, Arc}};
+use std::{cell::Cell, fmt, path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, Arc}};
 use store::{Snapshot, Store, PROFILE};
 use zeroize::Zeroize;
 
@@ -22,6 +22,8 @@ const INVALID: &str = "请选择有明确路由规则的 Clash YAML（最多 8 M
 const ADDRESS: &str = "请核对 HTTPS 目标和账户。地址不能含认证信息、查询或片段。";
 const AUTH: &str = "无法认证，请核对账户、存储密钥和独立加密口令。";
 const NETWORK: &str = "连接失败，未更新本机基线。推送可能已送达，请先检查状态再重试。";
+const RECHECK_NETWORK: &str = "无法重新读取远端，未采用。请重新拉取并审阅。";
+const REMOTE_CHANGED: &str = "远端版本已变化或被移除，未采用。请重新拉取并审阅。";
 const FAILED: &str = "无法确认同步结果，请检查权限、配置和目标后重试。";
 const CONFLICT: &str = "版本冲突，未覆盖。可对照远端；请另存本地编辑，不会自动合并或强推。";
 const NO_COPY: &str = "此目标尚无对应的已确认副本。请核对目标或先拉取并确认。";
@@ -167,19 +169,30 @@ struct Transaction {
 
 // The core checks the scratch file for races. Also check the actual source
 // and baseline after GET, immediately before authorizing a conditional PUT.
-struct Checked<'a>(&'a dyn RemoteVault, &'a Transaction);
+struct Checked<'a> {
+    remote: &'a dyn RemoteVault,
+    tx: &'a Transaction,
+    pulled: Cell<Option<(Etag, [u8; 32])>>,
+}
 
 impl RemoteVault for Checked<'_> {
-    fn get(&self) -> Result<Option<(Vec<u8>, Etag)>, SyncError> { self.0.get() }
+    fn get(&self) -> Result<Option<(Vec<u8>, Etag)>, SyncError> {
+        let reply = self.remote.get()?;
+        if self.tx.op == Operation::Pull {
+            self.pulled.set(reply.as_ref().map(|(bytes, tag)| (tag.clone(), Sha256::digest(bytes).into())));
+        }
+        Ok(reply)
+    }
     fn put(&self, bytes: &[u8], expected: Option<Etag>) -> Result<Etag, SyncError> {
-        self.1.check().map_err(|_| SyncError::InvalidState)?;
-        self.0.put(bytes, expected)
+        self.tx.check().map_err(|_| SyncError::InvalidState)?;
+        self.remote.put(bytes, expected)
     }
 }
 
 pub(super) struct Candidate {
     tx: Transaction,
     next: Snapshot,
+    pulled: Option<(Etag, [u8; 32])>,
 }
 
 pub(super) enum Outcome {
@@ -231,7 +244,7 @@ impl Transaction {
             }
             _ => return Err(FAILED),
         };
-        Candidate { tx: self, next }.preview()
+        Candidate { tx: self, next, pulled: None }.preview()
     }
 
     fn transfer(self, remote: &dyn RemoteVault, password: &[u8]) -> Result<Outcome, &'static str> {
@@ -246,8 +259,10 @@ impl Transaction {
         // neither promote a reused ETag nor issue a write.
         let scratch = if self.op == Operation::Compare { self.store.scratch(None, None)? }
             else { self.store.scratch(selected, self.before.baseline.as_ref())? };
-        let result = sync(&Checked(remote, &self), &scratch.path().join(PROFILE), self.target.settings.clone(),
+        let checked = Checked { remote, tx: &self, pulled: Cell::new(None) };
+        let result = sync(&checked, &scratch.path().join(PROFILE), self.target.settings.clone(),
             password, action).map_err(failure)?;
+        let pulled = checked.pulled.into_inner();
         self.check()?;
         match result {
             Status::Conflict => return Ok(Outcome::Note(CONFLICT)),
@@ -263,9 +278,9 @@ impl Transaction {
         let next = self.before.next(bytes, state, prior);
         if self.op == Operation::Push {
             let stage = Arc::new(self.store.prepare(&next)?);
-            return Ok(Outcome::StagedPush(Arc::new(Candidate { tx: self, next }), stage));
+            return Ok(Outcome::StagedPush(Arc::new(Candidate { tx: self, next, pulled: None }), stage));
         }
-        Candidate { tx: self, next }.preview()
+        Candidate { tx: self, next, pulled }.preview()
     }
 }
 
@@ -297,7 +312,7 @@ impl Candidate {
         review.pins.check_current()
     }
 
-    fn prepare(&self, review: &Review) -> Result<Prepared, &'static str> {
+    fn prepare(&self, review: &Review, remote: Option<&dyn RemoteVault>) -> Result<Prepared, &'static str> {
         self.authorize(review)?;
         self.tx.check()?;
         let session = &self.tx.session;
@@ -306,6 +321,19 @@ impl Candidate {
         let runtime = dns::local_runtime(&ir)?;
         dns::Settings::restore_pins(&runtime, &choices)?;
         if runtime.routing_mode() != ir.mode || runtime.manual_selections() != choices { return Err(FAILED); }
+        if self.tx.op == Operation::Pull {
+            // Compare exactly the ciphertext authenticated by the original pull. A
+            // provider can reuse an ETag, or advance it without changing the bytes.
+            let (tag, digest) = self.pulled.as_ref().ok_or(STALE)?;
+            if session.cancelled.load(Ordering::Acquire) { return Err(STALE); }
+            let latest = remote.ok_or(STALE)?.get().map_err(|error| match failure(error) {
+                NETWORK => RECHECK_NETWORK,
+                note => note,
+            })?;
+            let (bytes, revision) = latest.ok_or(REMOTE_CHANGED)?;
+            if revision != *tag || Sha256::digest(&bytes)[..] != digest[..] { return Err(REMOTE_CHANGED); }
+            if session.cancelled.load(Ordering::Acquire) { return Err(STALE); }
+        }
         let stage = if self.tx.op == Operation::Reopen { None } else { Some(self.tx.store.prepare(&self.next)?) };
         Ok(Prepared { replacement: dns::Replacement { runtime, config, settings: session.settings.clone() }, stage })
     }
@@ -379,19 +407,24 @@ impl Form {
     }
 }
 
-async fn run(session: Session, fields: Fields, op: Operation) -> Result<Arc<Outcome>, &'static str> {
+async fn worker<T: Send + Sync + 'static>(work: impl FnOnce() -> Result<T, &'static str> + Send + 'static)
+    -> Result<Arc<T>, &'static str>
+{
     // RemoteVault builds a private runtime, including for retries. A Tokio
     // blocking task still has an entered runtime, so use a plain worker.
     let (send, recv) = tokio::sync::oneshot::channel();
     std::thread::Builder::new().spawn(move || {
-        let run = || {
-            let tx = Transaction::open(session, fields.target()?, op)?;
-            if op.offline() { return tx.offline(); }
-            tx.transfer(&*fields.connect()?, fields.values[7].as_bytes())
-        };
-        let _ = send.send(run().map(Arc::new));
+        let _ = send.send(work().map(Arc::new));
     }).map_err(|_| FAILED)?;
     recv.await.map_err(|_| FAILED)?
+}
+
+async fn run(session: Session, fields: Fields, op: Operation) -> Result<Arc<Outcome>, &'static str> {
+    worker(move || {
+        let tx = Transaction::open(session, fields.target()?, op)?;
+        if op.offline() { return tx.offline(); }
+        tx.transfer(&*fields.connect()?, fields.values[7].as_bytes())
+    }).await
 }
 
 #[path = "sync_ui.rs"]
