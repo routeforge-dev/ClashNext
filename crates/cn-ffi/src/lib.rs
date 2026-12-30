@@ -372,6 +372,38 @@ rules:
     }
 
     #[test]
+    fn ffi_rule_diff_distinguishes_replacement_from_reordering_of_nested_duplicates() {
+        let a = "AND,((NETWORK,TCP),(IP-CIDR,192.0.2.0/24,no-resolve)),REJECT";
+        let b = "AND,((NETWORK,TCP),(IP-CIDR,192.0.2.0/24)),REJECT";
+        let old = format!("rules: ['{a}', '{a}', '{b}', 'MATCH,DIRECT']\n");
+        for (head, reordered, replaced) in [
+            ([a, b, b], false, true),
+            ([b, a, a], true, false),
+            ([b, a, b], true, true),
+        ] {
+            let new = format!("rules: ['{}', 'MATCH,DIRECT']\n", head.join("', '"));
+            let report = unsafe {
+                let raw = cn_profile_diff_json(CN_FORMAT_CLASH, old.as_ptr(), old.len(),
+                    CN_FORMAT_CLASH, new.as_ptr(), new.len());
+                assert!(!raw.is_null());
+                let result = serde_json::from_slice::<serde_json::Value>(std::ffi::CStr::from_ptr(raw).to_bytes());
+                cn_json_free(raw);
+                result.unwrap()
+            };
+            assert_eq!(report["status"], "ok");
+            let rules = &report["rules"];
+            assert_eq!(rules["old_count"], 4);
+            assert_eq!(rules["new_count"], 4);
+            assert_eq!(rules["equal"], false);
+            assert_eq!(rules["order_changed"], reordered);
+            for (key, line) in [("added_lines", b), ("removed_lines", a)] {
+                let expected = if replaced { serde_json::json!([line]) } else { serde_json::json!([]) };
+                assert_eq!(rules[key], expected);
+            }
+        }
+    }
+
+    #[test]
     fn native_choices_precede_listening_and_switch_atomically() {
         use std::ptr::{null, null_mut};
         let profile = b"dns: {enable: true, nameserver: ['127.0.0.1'], direct-nameserver: ['127.0.0.1']}\nproxy-groups: [{name: Main, type: select, proxies: [DIRECT, REJECT]}]\nrules: ['MATCH,Main']\n";

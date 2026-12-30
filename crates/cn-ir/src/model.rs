@@ -860,7 +860,7 @@ pub(crate) fn default_tolerance() -> u16 {
     35
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING-KEBAB-CASE")]
 pub enum RuleType {
     Domain,
@@ -896,7 +896,7 @@ pub enum RuleType {
     Match,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RuleSpec {
     pub rule_type: RuleType,
     pub payload: String,
