@@ -1,6 +1,6 @@
 use crate::inspect_ffi::json_result;
 use chrono::{DateTime, Datelike, Timelike};
-use cn_script::{dispatch, Event, ExactGet, Schedule};
+use cn_script::{dispatch, Error, Event, ExactGet, Schedule};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{ffi::c_char, slice, str};
@@ -51,7 +51,19 @@ fn tick(source: &str, request: &[u8], allowed: Option<&str>) -> Value {
     let http = policy.as_ref().map(ExactGet::handler);
     match dispatch(Event::Cron, source, &req.input.to_string(), http) {
         Ok(effects) => json!({"status":"completed", "attempted_minute":minute, "effects":effects}),
-        Err(_) => json!({"status":"script_error", "attempted_minute":minute}),
+        Err(error) => {
+            // A guest exception may include script data or an endpoint. Only a
+            // closed failure class crosses the native boundary, never its text.
+            let reason = match error {
+                Error::Timeout => "timeout",
+                Error::Size => "size",
+                Error::Execution => "execution",
+                Error::InvalidInput => "invalid_input",
+                Error::InvalidOutput => "invalid_output",
+                Error::Storage => "storage",
+            };
+            json!({"status":"script_error", "attempted_minute":minute, "reason":reason})
+        }
     }
 }
 
@@ -144,11 +156,17 @@ mod tests {
 
     #[test]
     fn failed_tick_is_claimed_without_staged_effects() {
-        let source = "$persistentStore.write('after','key'); $notification.post('no'); throw Error();";
         let now = "1970-01-01T00:01:00Z";
-        let out = run(source, now, Value::Null, "* * * * *");
-        assert_eq!(out, json!({"status":"script_error","attempted_minute":1}));
-        assert_eq!(run("$done()", now, out["attempted_minute"].clone(), "* * * * *"), json!({"status":"already_attempted"}));
+        for (body, reason) in [
+            ("throw Error('private-guest-error')", "execution"),
+            ("for (;;) {}", "timeout"),
+            ("$done(['界'.repeat(50000), '界'.repeat(50000)])", "size"),
+        ] {
+            let source = format!("$persistentStore.write('after','key'); $notification.post('no'); {body}");
+            let out = run(&source, now, Value::Null, "* * * * *");
+            assert_eq!(out, json!({"status":"script_error","attempted_minute":1,"reason":reason}));
+            assert_eq!(run("$done()", now, out["attempted_minute"].clone(), "* * * * *"), json!({"status":"already_attempted"}));
+        }
     }
 
     #[test]
