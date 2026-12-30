@@ -574,6 +574,8 @@ final class InspectorTests: XCTestCase {
         let cancel = app.buttons["取消"].firstMatch
         XCTAssertTrue(cancel.isHittable && confirm.isEnabled)
         XCTAssertFalse(toggle.exists, "Connection switch remained accessible behind confirmation")
+        XCTAssertFalse(app.buttons["home-settings"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["首页"].firstMatch.exists)
         XCTAssertTrue(app.staticTexts["是否断开连接？"].firstMatch.exists)
         XCTAssertGreaterThanOrEqual(confirm.frame.height, minimumTouchExtent)
         XCTAssertGreaterThanOrEqual(cancel.frame.height, minimumTouchExtent)
@@ -584,6 +586,8 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         XCTAssertTrue(listener.waitForExistence(timeout: 5))
         XCTAssertEqual(listener.label, endpoint)
+        XCTAssertTrue(toggle.isHittable && app.buttons["home-settings"].firstMatch.isHittable)
+        XCTAssertTrue(app.buttons["首页"].firstMatch.isSelected)
         assertSampleChain(in: app)
         let policy = app.buttons["home-current-policy"].firstMatch
         // A visible sliver of the title already makes the entire button hittable.
