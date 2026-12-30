@@ -149,6 +149,8 @@ else:
         assert y+22 < preview.height-60, 'review decision obscured by dock'
         assert pixels(preview, (left, 165, left+365, y-22), '90b5ff', 32) >= 55, 'missing routing comparison'
         assert pixels(preview, (left, 165, left+365, y-22), 'ffaa65', 32) >= 55, 'missing rule comparison'
+        # In the wide layout the two DNS rows must not split the last state word.
+        assert pixels(preview, (preview.width-185, 185, preview.width-52, y-100), 'ecedef', 42) == 0, 'setting wraps at the edge'
         assert not list(slots.glob('*/active'))
         preview.save(out / 'backup-reviewed.png')
         click(x, y)

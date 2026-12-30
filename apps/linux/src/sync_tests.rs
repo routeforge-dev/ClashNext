@@ -292,6 +292,7 @@ async fn linux_sync_review_distinguishes_rule_replacement_reordering_and_local_m
         let Outcome::Preview(_, _, report) = tx.transfer(&remote, PASS.as_bytes()).unwrap() else { panic!("missing comparison") };
         assert_eq!(report.current.routing, "原文模式：全局 → 规则");
         assert!(report.current.settings.contains("混合端口：") && report.effective.contains("本机预览：直连 / 端口 9071"));
+        assert!(report.effective.contains("\nDNS ") && report.effective.contains("\n节点 IPv6 "));
         assert_eq!(report.current.rules, format!("规则：3 → 3 条 / {label}"));
         assert!(!report.current.rules.contains(".test") && !report.destination.contains("test.cns"));
         assert!(report.details.contains("\"new_mode\": \"rule\"") && report.details.contains("test.cns"));
