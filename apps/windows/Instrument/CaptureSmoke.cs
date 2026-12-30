@@ -1795,7 +1795,7 @@ public sealed partial class MainWindow
         { view, theme, commit, width = bitmap.PixelWidth, height = bitmap.PixelHeight, outerWidth, outerHeight,
             scale = element.XamlRoot.RasterizationScale, source = "WinUI RenderTargetBitmap",
             origin = view switch { "certificate" => "isolated_local_certificate", "subscriptions" => "isolated_subscription_recovery",
-                "sync-destination" => "isolated_profile_sync",
+                "sync-destination" or "preference-remote" => "isolated_profile_sync",
                 "backup-document" or "preference-document" => "isolated_profile_file",
                 "override-protocols" => "offline_settings_preview",
                 "overview-empty" or "navigation-empty" or "flyout-empty" => "unconfigured", _ => "live_runtime" } }));

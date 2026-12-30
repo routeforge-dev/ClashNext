@@ -27,6 +27,8 @@ public sealed partial class MainWindow
         previousBackup = null;
         BackupReport.Text = "";
         previousPreferences = null;
+        if (remotePreferences) SetPreferenceStorage(false);
+        PreferenceStorageToggle.Visibility = Visibility.Collapsed;
         PreferenceReport.Text = "";
         PreferenceFields.Visibility = Visibility.Collapsed;
         PreferenceToggle.Content = "选择偏好…";

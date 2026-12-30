@@ -17,22 +17,28 @@ public sealed partial class MainWindow
 {
     private sealed record SyncDestination(bool S3, string[] Options, string Id, string Label);
     private sealed class StorageDenied : Exception { }
+    private ulong syncAuthorization;
     private (string Operation, string Target, string? Profile, string? Hash, string? Account)? retrySync;
 
     private void BindSyncForm()
     {
-        foreach (var field in new[] { SyncTarget, DavUser, SyncRegion, SyncBucket, SyncKey })
+        foreach (var field in new[] { SyncTarget, DavUser, SyncRegion, SyncBucket, SyncKey, PreferenceObject })
             field.TextChanging += (_, _) => SyncTargetEdited();
         PathStyle.Checked += (_, _) => SyncTargetEdited();
         PathStyle.Unchecked += (_, _) => SyncTargetEdited();
         // Entering a different ID must never reuse the previous account's secrets.
         // A retry still needs to let the user re-enter the ID after automatic clearing.
-        AccessId.PasswordChanging += (_, _) => StorageSecret.Password = VaultPassword.Password = "";
+        AccessId.PasswordChanging += (_, _) =>
+        {
+            syncAuthorization++;
+            StorageSecret.Password = VaultPassword.Password = "";
+        };
         SyncTargetEdited();
     }
 
     private void ClearSyncSecrets()
     {
+        syncAuthorization++;
         AccessId.Password = StorageSecret.Password = VaultPassword.Password = "";
         backupPrompt?.Hide();
     }
@@ -42,10 +48,10 @@ public sealed partial class MainWindow
         ClearSyncSecrets();
         retrySync = null;
         SyncRetry.Visibility = Visibility.Collapsed;
-        SyncReport.Text = "尚未同步";
+        SyncReport.Text = remotePreferences ? "尚未同步偏好" : "尚未同步";
         try { SyncDestinationLabel.Text = Destination().Label; }
         catch (Exception error) when (error is ArgumentException or UriFormatException)
-        { SyncDestinationLabel.Text = "请先填写有效的 HTTPS 存储目标。"; }
+        { SyncDestinationLabel.Text = remotePreferences ? "请填写独立的偏好文件地址或对象键。" : "请先填写有效的 HTTPS 存储目标。"; }
     }
 
     private void SyncProviderChanged(object sender, SelectionChangedEventArgs e)
@@ -56,8 +62,9 @@ public sealed partial class MainWindow
         DavUser.Visibility = Show(!s3);
         SyncTarget.Header = s3 ? "S3 端点（使用 AWS 区域地址时留空）" : "HTTPS 文件地址";
         StorageSecret.Header = s3 ? "Secret Access Key" : "WebDAV 密码";
-        SyncTarget.Text = DavUser.Text = SyncRegion.Text = SyncBucket.Text = SyncKey.Text = "";
+        SyncTarget.Text = DavUser.Text = SyncRegion.Text = SyncBucket.Text = SyncKey.Text = PreferenceObject.Text = "";
         PathStyle.IsChecked = false;
+        ShowSyncObject();
         SyncTargetEdited();
     }
 
@@ -66,6 +73,15 @@ public sealed partial class MainWindow
         bool s3 = SyncProvider.SelectedIndex == 1;
         string target = SyncTarget.Text.Trim(), user = DavUser.Text.Trim();
         string region = SyncRegion.Text.Trim(), bucket = SyncBucket.Text.Trim(), key = SyncKey.Text.Trim();
+        if (remotePreferences)
+        {
+            string name = PreferenceObject.Text.Trim();
+            if (s3 ? name == key : Uri.TryCreate(name, UriKind.Absolute, out var preferencesUri) &&
+                Uri.TryCreate(target, UriKind.Absolute, out var profileUri) && preferencesUri == profileUri)
+                throw new ArgumentException();
+            if (s3) key = name;
+            else target = name;
+        }
         if (s3 ? region.Length == 0 || bucket.Length == 0 || key.Length == 0 || key.IndexOfAny(['?', '#', '\\']) >= 0 :
             user.Length == 0 || user.Contains(':') || target.Length == 0) throw new ArgumentException();
         var origin = target.Length > 0 ? target : $"https://s3.{region}.amazonaws.com";
@@ -104,6 +120,12 @@ public sealed partial class MainWindow
         string id, string secret, string password)
     {
         var start = SyncProcess(destination.S3 ? "s3" : "webdav", operation, path, password);
+        AuthorizeStorage(start, destination, id, secret);
+        return start;
+    }
+
+    private static void AuthorizeStorage(ProcessStartInfo start, SyncDestination destination, string id, string secret)
+    {
         foreach (var arg in destination.Options) start.ArgumentList.Add(arg);
         if (destination.S3)
         {
@@ -111,7 +133,6 @@ public sealed partial class MainWindow
             start.Environment["AWS_SECRET_ACCESS_KEY"] = secret;
         }
         else start.Environment["CN_WEBDAV_PASSWORD"] = secret;
-        return start;
     }
 
     private async Task<bool> ConfirmSync(string summary, string operation)
@@ -140,6 +161,7 @@ public sealed partial class MainWindow
     private async Task RunSync(string operation, Func<ProcessStartInfo, Task<string>> send,
         Func<string, Task<bool>>? confirm = null)
     {
+        if (remotePreferences) { ClearSyncSecrets(); return; }
         var retry = retrySync;
         retrySync = null;
         SyncRetry.Visibility = Visibility.Collapsed;
