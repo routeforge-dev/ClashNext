@@ -1,4 +1,8 @@
+#ifdef CN_NODE_HOST_TEST
+#include <node_api.h>
+#else
 #include <napi/native_api.h>
+#endif
 #include "cn_profile.h"
 #include "pump.h"
 #include <errno.h>
@@ -442,7 +446,11 @@ static napi_value init(napi_env env, napi_value exports) {
         ? exports : error(env, "Cannot register native methods");
 }
 
+#ifdef CN_NODE_HOST_TEST
+NAPI_MODULE(clashnext, init)
+#else
 static napi_module module = { .nm_version = 1, .nm_register_func = init, .nm_modname = "clashnext" };
 __attribute__((constructor, visibility("default"))) void RegisterClashNext(void) {
     napi_module_register(&module);
 }
+#endif
