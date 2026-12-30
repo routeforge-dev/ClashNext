@@ -107,7 +107,7 @@ def check_project():
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service + worker))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'selectionPreview', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'syncProfile', 'profileBackup', 'manageCa', 'sample', 'trace', 'prepare', 'bindHistory', 'start', 'stop', 'snapshot', 'setRequestCapture', 'setHealthProbes', 'selectGroup', 'traceConnection', 'dnsQuery', 'clearDnsCache'}
+    assert calls == decls == registered == {'inspect', 'selectionPreview', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'syncProfile', 'profileBackup', 'preferencesBackup', 'manageCa', 'sample', 'trace', 'prepare', 'bindHistory', 'start', 'stop', 'snapshot', 'setRequestCapture', 'setHealthProbes', 'selectGroup', 'traceConnection', 'dnsQuery', 'clearDnsCache'}
     assert (service.index('readSelections(this.context.filesDir, this.selectionScope)')
             < service.index('verifiedLaunch(saved.launch(), expectedSelections, revisionOf)')
             < service.index('checkedMtu(this.mtu)') < service.index('core.prepare(profile, selections, this.mtu)')
