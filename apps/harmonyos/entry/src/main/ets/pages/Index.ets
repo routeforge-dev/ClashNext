@@ -999,6 +999,11 @@ struct Index {
     }
   }
 
+  private denySyncAccess(): void {
+    this.clearCredentials();
+    this.syncMessage = '存储服务拒绝访问。请核对账号和权限，重新填写凭据。若刚才推送，请先检查状态。';
+  }
+
   private syncFailure(action: string): void {
     this.syncRetry = action;
     this.syncMessage = action === 'push' ? '推送未确认。请先检查状态，确认远端版本后再重试。' :
@@ -1055,6 +1060,7 @@ struct Index {
       }
     } catch {
       if (this.syncOperation !== op) return;
+      if (op.accessDenied()) { this.denySyncAccess(); return; }
       this.invalidateSync();
       if (action === 'undo') this.feedback = '没有可撤销的上一版，或副本、策略已变化。';
       else this.syncFailure(action);
@@ -1121,6 +1127,7 @@ struct Index {
         '当前会话未切换，请审阅并打开副本。';
     } catch {
       if (this.syncOperation !== op) return;
+      if (op.accessDenied()) { this.denySyncAccess(); return; }
       this.invalidateSync();
       this.syncMessage = '未采用。版本、策略或连接状态有变化，或复核失败，请重新审阅。';
       this.syncRetry = review.status;
