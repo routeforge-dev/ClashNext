@@ -1,4 +1,6 @@
 mod endpoint;
+mod preferences;
+pub use preferences::cn_preferences_sync_json;
 use crate::inspect_ffi::json_result;
 use cn_sync::{
     backend::{webpki_roots, RemoteVault, S3Client, SyncError, WebDavAuth, WebDavClient},
@@ -45,10 +47,7 @@ fn run(root: &Path, req: &Request) -> Result<Status, SyncError> {
         "status" => Action::Inspect,
         _ => return Err(SyncError::InvalidState),
     };
-    if !root.is_absolute() || !root.is_dir() || root.is_symlink()
-        || req.password.is_empty() || req.password.len() > cn_sync::MAX_PASSWORD_LEN
-        || req.username.is_empty() || req.secret.is_empty()
-    {
+    if !root.is_absolute() || !root.is_dir() || root.is_symlink() {
         return Err(SyncError::InvalidState);
     }
     for name in ["profile.yaml", "profile.yaml.sync.json"] {
@@ -57,24 +56,7 @@ fn run(root: &Path, req: &Request) -> Result<Status, SyncError> {
             return Err(SyncError::InvalidState);
         }
     }
-    let (remote, path): (Box<dyn RemoteVault>, String) = match req.provider.as_str() {
-        "webdav" => {
-            let target = endpoint::https_endpoint(&req.endpoint).map_err(|_| SyncError::InvalidEndpoint)?;
-            let auth = WebDavAuth::basic(&req.username, &req.secret)?;
-            (Box::new(WebDavClient::new(target, Some(auth))?), target.to_owned())
-        }
-        "s3" => {
-            let origin = req.endpoint.trim_end_matches('/');
-            let target = format!("{origin}/{}/{}", req.bucket, req.key);
-            endpoint::https_endpoint(&target).map_err(|_| SyncError::InvalidEndpoint)?;
-            let client = S3Client::with_roots(
-                origin, &req.region, &req.bucket, &req.key, req.path_style,
-                req.username.clone(), req.secret.clone(), webpki_roots(),
-            )?;
-            (Box::new(client), target)
-        }
-        _ => return Err(SyncError::InvalidEndpoint),
-    };
+    let (remote, path) = storage(req, webpki_roots())?;
     let settings = Settings {
         provider: req.provider.clone(),
         path,
@@ -82,6 +64,32 @@ fn run(root: &Path, req: &Request) -> Result<Status, SyncError> {
         credential_ref: "native:session".into(),
     };
     sync(&*remote, &root.join("profile.yaml"), settings, req.password.as_bytes(), action)
+}
+
+fn storage(req: &Request, roots: rustls::RootCertStore) -> Result<(Box<dyn RemoteVault>, String), SyncError> {
+    if req.password.is_empty() || req.password.len() > cn_sync::MAX_PASSWORD_LEN
+        || req.username.is_empty() || req.secret.is_empty()
+    {
+        return Err(SyncError::InvalidState);
+    }
+    match req.provider.as_str() {
+        "webdav" => {
+            let target = endpoint::https_endpoint(&req.endpoint).map_err(|_| SyncError::InvalidEndpoint)?;
+            let auth = WebDavAuth::basic(&req.username, &req.secret)?;
+            Ok((Box::new(WebDavClient::with_roots(target, Some(auth), roots)?), target.to_owned()))
+        }
+        "s3" => {
+            let origin = req.endpoint.trim_end_matches('/');
+            let target = format!("{origin}/{}/{}", req.bucket, req.key);
+            endpoint::https_endpoint(&target).map_err(|_| SyncError::InvalidEndpoint)?;
+            let client = S3Client::with_roots(
+                origin, &req.region, &req.bucket, &req.key, req.path_style,
+                req.username.clone(), req.secret.clone(), roots,
+            )?;
+            Ok((Box::new(client), target))
+        }
+        _ => Err(SyncError::InvalidEndpoint),
+    }
 }
 
 /// # Safety
