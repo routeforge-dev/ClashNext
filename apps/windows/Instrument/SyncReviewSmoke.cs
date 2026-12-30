@@ -30,6 +30,28 @@ public sealed partial class MainWindow
         Check(SyncFields.IsEnabled && SyncCompare.IsEnabled && SyncUndo.IsEnabled && SyncFields.ActualTheme == Surface.ActualTheme,
             "offline sync controls unavailable");
         var original = await ReadSource();
+        const string basis = "rules: ['DOMAIN,one.test,DIRECT','DOMAIN,two.test,REJECT','MATCH,DIRECT']\n";
+        const string reordered = "rules: ['DOMAIN,two.test,REJECT','DOMAIN,one.test,DIRECT','MATCH,DIRECT']\n";
+        string left = CachePath("yaml"), right = CachePath("yaml");
+        try
+        {
+            await File.WriteAllTextAsync(left, basis, StrictUtf8);
+            foreach (var (yaml, expected) in new[] {
+                (basis, "未变"), (basis.Replace("one.test", "private-note.test"), "内容已变"),
+                (reordered, "顺序已变"), (reordered.Replace("MATCH,DIRECT", "MATCH,REJECT"), "内容和顺序已变") })
+            {
+                await File.WriteAllTextAsync(right, yaml, StrictUtf8);
+                bool shown = false;
+                bool applied = await Preview(right, compareWith: left, confirm: summary =>
+                {
+                    shown = summary.Contains($"规则 3 → 3（{expected}）") && Private(summary);
+                    return Task.FromResult(false);
+                });
+                Check(shown && !applied && await ReadSource() == original, "rule difference or cancellation: " + expected);
+            }
+            Console.WriteLine($"rule-review/{theme}: unchanged, replacement, reorder and combined edits preserved the selected profile");
+        }
+        finally { ReleaseCache(left); ReleaseCache(right); }
         void FillSecrets()
         {
             if (SyncProvider.SelectedIndex == 1) AccessId.Password = access;
@@ -243,7 +265,7 @@ public sealed partial class MainWindow
             Task<bool> Cancel(string summary)
             {
                 reviews++;
-                Check(summary.Contains("S3") && summary.Contains("路由模式 规则 → 全局") && summary.Contains("已变") && Private(summary) && Current() == saved,
+                Check(summary.Contains("S3") && summary.Contains("路由模式 规则 → 全局") && summary.Contains("内容已变") && Private(summary) && Current() == saved,
                     "missing redacted source or diff, or premature commit");
                 return Task.FromResult(false);
             }
