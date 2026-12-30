@@ -6,6 +6,8 @@
 #include "cn_profile.h"
 #include "pump.h"
 #include <errno.h>
+#include <inttypes.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
@@ -252,6 +254,25 @@ static napi_value preferences_backup(napi_env env, napi_callback_info info) {
     return result;
 }
 
+// ArkTS Stat does not expose st_dev. Keep both identifiers at native width
+// and borrow the same descriptor that supplies the authenticated bytes.
+static napi_value document_identity(napi_env env, napi_callback_info info) {
+    napi_value args[2], result;
+    size_t count = 2;
+    double fd;
+    struct stat st;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 1 ||
+        napi_get_value_double(env, args[0], &fd) != napi_ok || !(fd >= 0 && fd <= INT32_MAX) ||
+        (int32_t)fd != fd || fstat((int32_t)fd, &st) != 0 || !S_ISREG(st.st_mode))
+        return error(env, "Invalid document handle");
+    char identity[2 * sizeof(uintmax_t) * 3 + 2];
+    int length = snprintf(identity, sizeof(identity), "%ju:%ju", (uintmax_t)st.st_dev, (uintmax_t)st.st_ino);
+    if (length <= 0 || (size_t)length >= sizeof(identity) ||
+        napi_create_string_utf8(env, identity, (size_t)length, &result) != napi_ok)
+        return error(env, "Document identity unavailable");
+    return result;
+}
+
 static napi_value manage_ca(napi_env env, napi_callback_info info) {
     return directory_request(env, info, true);
 }
@@ -464,6 +485,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "syncProfile", .method = sync_profile },
         { .utf8name = "profileBackup", .method = profile_backup },
         { .utf8name = "preferencesBackup", .method = preferences_backup },
+        { .utf8name = "documentIdentity", .method = document_identity },
         { .utf8name = "manageCa", .method = manage_ca },
         { .utf8name = "sample", .method = sample },
         { .utf8name = "trace", .method = trace },

@@ -10,6 +10,8 @@ export const syncProfile: (directory: string, request: ArrayBuffer) => string;
 export const profileBackup: (restore: boolean, input: ArrayBuffer, password: ArrayBuffer) => ArrayBuffer;
 /** Taskpool only. Selected sparse UTF-8 overrides or a typed CNS1 preferences file. */
 export const preferencesBackup: (restore: boolean, input: ArrayBuffer, selection: ArrayBuffer, password: ArrayBuffer) => ArrayBuffer;
+/** Borrow a regular file descriptor for a single read; no path is opened. */
+export const documentIdentity: (fd: number) => string;
 /** Local certificate metadata only. Blocking, taskpool only. */
 export const manageCa: (directory: string, request: ArrayBuffer) => string;
 /** Empty expected creates only; an update requires the opened document's SHA-256. */

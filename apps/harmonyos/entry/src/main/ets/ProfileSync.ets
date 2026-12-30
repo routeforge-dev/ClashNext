@@ -68,7 +68,7 @@ export function readPreferenceWorker(uri: string): PreferenceFile {
     if (!stat.isFile() || stat.size <= 61) throw new Error('invalid preference file');
     const vault = readBoundedFile(file.fd, stat.size, 65620);
     // Bind the bytes and the provider's file identity from the same open handle.
-    return { vault: vault, identity: `${hashText(uri)}:${stat.dev}:${stat.ino}:${revisionOf(vault)}` };
+    return { vault: vault, identity: `${hashText(uri)}:${core.documentIdentity(file.fd)}:${revisionOf(vault)}` };
   } finally {
     fs.closeSync(file);
   }
