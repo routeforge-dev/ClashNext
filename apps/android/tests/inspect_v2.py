@@ -490,6 +490,41 @@ def page_feedback(text):
     fixture.app(text)
 
 
+def exercise_certificate_review():
+    # Only the disposable API 35 guest reaches this screen. The secure dialog is
+    # read through accessibility; no fingerprint or window dump is logged.
+    def visible_fingerprint():
+        node = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                            re.fullmatch('[0-9a-f]{64}', fixture.label(n)), 'local certificate fingerprint')
+        return fixture.label(node)
+
+    fixture.click('本机证书', scroll=True)
+    fixture.app('刷新以查看本机证书状态。')
+    fixture.click('刷新证书状态')
+    fixture.app('尚未创建本机证书。')
+    fixture.click('创建本机证书')
+    fixture.app('不备份、不安装、不启用')
+    fixture.click('取消')
+    fixture.app('尚未创建本机证书。')
+    fixture.click('创建本机证书')
+    fixture.click('确认创建')
+    fixture.app('私钥保护 / 已保护')
+    fixture.app('身份校验 / 通过')
+    fingerprint = visible_fingerprint()
+    fixture.click('撤销本机证书')
+    fixture.app('请核对完整指纹')
+    if visible_fingerprint() != fingerprint:
+        raise RuntimeError('Certificate changed during revocation review')
+    fixture.click('确认撤销')
+    fixture.app('证书已撤销。')
+    fixture.click('刷新证书状态')
+    fixture.app('上次撤销指纹')
+    if visible_fingerprint() != fingerprint:
+        raise RuntimeError('Revoked certificate changed on refresh')
+    print('Certificate UI: cancelled creation, protected identity and matching revocation on refresh verified', flush=True)
+    fixture.click('关闭')
+
+
 def exercise_settings_replacement():
     settings = 'no_backup/runtime-settings.json'
     open_tools()
@@ -1338,9 +1373,7 @@ def main():
     exercise_launcher_widget()
     exercise_subscriptions()
     open_tools()
-    click('本机证书', scroll=True)
-    app('刷新以查看本机证书状态。')
-    click('关闭')
+    exercise_certificate_review()
     app('本地定时脚本', scroll=True)
     click('本次网络授权', scroll=True)
     app('完整 HTTPS 地址', scroll=True)
@@ -1817,8 +1850,11 @@ if __name__ == '__main__':
         main()
     except Exception:
         # This disposable emulator contains only the published synthetic fixtures.
-        print([(node.get('bounds'), node.get('scrollable'), fixture.label(node)) for node in fixture.tree()
-               if fixture.label(node) or node.get('scrollable') == 'true'], file=sys.stderr)
+        nodes = fixture.tree()
+        if not any('LOCAL CERTIFICATE' in fixture.label(node) or '证书指纹' in fixture.label(node) or
+                   '上次撤销指纹' in fixture.label(node) for node in nodes):
+            print([(node.get('bounds'), node.get('scrollable'), fixture.label(node)) for node in nodes
+                   if fixture.label(node) or node.get('scrollable') == 'true'], file=sys.stderr)
         print(fixture.adb('logcat', '-d', '-s', 'ClashNextVPN'), file=sys.stderr)
         print(fixture.adb('logcat', '-d', '-b', 'crash', '-t', '80'), file=sys.stderr)
         raise
