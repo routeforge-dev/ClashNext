@@ -504,6 +504,7 @@ def exercise_certificate_review():
     fixture.app('尚未创建本机证书。')
     fixture.click('创建本机证书')
     fixture.app('不备份、不安装、不启用')
+    fixture.app('本次确认 60 秒内有效')
     fixture.click('取消')
     fixture.app('尚未创建本机证书。')
     fixture.click('创建本机证书')
@@ -1849,12 +1850,9 @@ if __name__ == '__main__':
     try:
         main()
     except Exception:
-        # This disposable emulator contains only the published synthetic fixtures.
-        nodes = fixture.tree()
-        if not any('LOCAL CERTIFICATE' in fixture.label(node) or '证书指纹' in fixture.label(node) or
-                   '上次撤销指纹' in fixture.label(node) for node in nodes):
-            print([(node.get('bounds'), node.get('scrollable'), fixture.label(node)) for node in nodes
-                   if fixture.label(node) or node.get('scrollable') == 'true'], file=sys.stderr)
+        # Never emit form contents, addresses or identity readouts from the live UI tree.
+        print([(node.get('class'), node.get('bounds'), node.get('enabled')) for node in fixture.tree()
+               if node.get('package') == fixture.PACKAGE and node.get('clickable') == 'true'], file=sys.stderr)
         print(fixture.adb('logcat', '-d', '-s', 'ClashNextVPN'), file=sys.stderr)
         print(fixture.adb('logcat', '-d', '-b', 'crash', '-t', '80'), file=sys.stderr)
         raise
