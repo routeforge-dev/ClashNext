@@ -165,6 +165,20 @@ test('CN39 N-API: five explicit overrides, mode-only import, ciphertext recheck 
   assert.equal(docs.canUndo(), false);
 });
 
+test('CN39-HARMONYOS cloud N-API: WebDAV and S3 reject plaintext endpoints and bounded invalid buffers', () => {
+  for (const provider of ['webdav', 's3']) {
+    const storage = { action: 'push', provider, endpoint: 'http://127.0.0.1', region: 'test-1', bucket: 'objects',
+      key: 'selected.cns', path_style: true, username: 'example', secret: 'service-only', password: 'vault-only' };
+    const request = bytes(JSON.stringify({ storage, selection: ['ipv6'], local: '{"ipv6":false}', context: digest(bytes('{}')) }));
+    assert.deepEqual(JSON.parse(core.syncPreferences(request)), { error: 'invalid sync endpoint or option' });
+    assert.throws(() => core.syncPreferences(request, request), /Invalid preference request/);
+  }
+  for (const input of [new ArrayBuffer(0), new ArrayBuffer(65537), 'not bytes']) {
+    assert.throws(() => core.syncPreferences(input), /Invalid preference request/);
+  }
+  assert.throws(() => core.syncPreferences(bytes('{}')), /Native result unavailable/);
+});
+
 test('CN39 N-API: reject closed, non-file and non-integral document handles', () => {
   const fd = openSync(tmpdir(), 'r');
   try {
