@@ -118,6 +118,141 @@ final class ProfileSyncTests: XCTestCase {
     }
 
     @MainActor
+    func testBackupDocumentRoundTripRechecksCiphertextAndUndoNeedsNoProvider() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let left = root.appendingPathComponent("left"), right = root.appendingPathComponent("right")
+        let folder = root.appendingPathComponent("storage", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let original = Data("# keep this comment\n".utf8) + Self.second
+        let a = try await device(left, local: original)
+        let b = try await device(right, local: Self.first)
+        let password = "document-test-only"
+        let destination = ProfileBackup.Selection(action: .create, url: folder, session: a.sessionRevision)
+        let file = folder.appendingPathComponent(destination.filename)
+        let input = right.appendingPathComponent("input.yaml")
+        let remote = try baseline(right, identity: input.standardizedFileURL.path)
+        var push = Self.vault
+        push.action = .push
+        let version = try Version(Self.first, tag: "22763122", request: push)
+        await b.syncProfile(push, session: b.sessionRevision, exchange: version.transfer(local: Self.first, previous: nil, push: true))
+        XCTAssertEqual(try Data(contentsOf: remote), version.state)
+        await a.transferBackup(destination, password: password)
+        let cipher = try Data(contentsOf: file)
+        XCTAssertTrue(cipher.starts(with: "CNS1".utf8))
+        XCTAssertNil(cipher.range(of: original))
+        XCTAssertNil(cipher.range(of: Data(password.utf8)))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [destination.filename])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: left.appendingPathComponent("ClashNext.ProfileSync").path))
+        await a.transferBackup(destination, password: "another")
+        XCTAssertTrue(a.syncMessage?.contains("未覆盖") == true)
+        XCTAssertEqual(try Data(contentsOf: file), cipher)
+        let session = b.sessionRevision
+        let from = ProfileBackup.Selection(action: .restore, url: file, session: session)
+        await b.transferBackup(from, password: "wrong")
+        XCTAssertNil(b.syncReview)
+        await b.transferBackup(from, password: password)
+        let cancelled = try XCTUnwrap(b.syncReview)
+        XCTAssertTrue(cancelled.restoring && b.canAcceptSyncReview)
+        XCTAssertEqual(cancelled.profile.bytes, original)
+        XCTAssertFalse(cancelled.origin.contains(folder.path))
+        XCTAssertFalse(b.profileReadyToStart)
+        b.discardSyncReview(id: cancelled.id)
+        XCTAssertEqual(b.currentProfile?.bytes, Self.first)
+        for scenario in ["same plaintext", "removed", "local edit", "settings"] {
+            try cipher.write(to: file, options: .atomic)
+            await b.transferBackup(from, password: password)
+            let current = try XCTUnwrap(b.syncReview)
+            await b.acceptSyncReview(id: cancelled.id, request: nil)
+            XCTAssertEqual(b.syncReview?.id, current.id)
+            let settings = right.appendingPathComponent("settings.json")
+            switch scenario {
+            case "same plaintext":
+                let replacement = try ProfileBackup.transform(original, password: password, action: .create)
+                XCTAssertNotEqual(replacement, cipher)
+                try replacement.write(to: file, options: .atomic)
+            case "removed": try FileManager.default.removeItem(at: file)
+            case "local edit": try Self.third.write(to: input, options: .atomic)
+            default: try Data(#"{"ipv6":true}"#.utf8).write(to: settings)
+            }
+            await b.acceptSyncReview(id: current.id, request: nil)
+            XCTAssertNil(b.syncReview)
+            XCTAssertEqual(b.currentProfile?.bytes, Self.first)
+            XCTAssertEqual(b.sessionRevision, session)
+            XCTAssertEqual(try Data(contentsOf: remote), version.state)
+            XCTAssertNil(b.syncUndoSession)
+            if scenario == "local edit" { try Self.first.write(to: input, options: .atomic) }
+            if scenario == "settings" { try FileManager.default.removeItem(at: settings) }
+        }
+        try cipher.write(to: file, options: .atomic)
+        await b.transferBackup(from, password: password)
+        await b.acceptSyncReview(id: try XCTUnwrap(b.syncReview?.id), request: nil)
+        XCTAssertEqual(b.currentProfile?.bytes, original)
+        XCTAssertEqual(try Data(contentsOf: input), Self.first)
+        XCTAssertFalse(b.isLocalRuntimeRunning || b.isSystemTunnelConnected)
+        let applied = try XCTUnwrap(b.syncUndoSession)
+        XCTAssertNotEqual(session, applied)
+        await b.transferBackup(from, password: password)
+        XCTAssertNil(b.syncReview)
+        try FileManager.default.removeItem(at: folder)
+        await b.reviewSyncUndo(session: applied)
+        let undo = try XCTUnwrap(b.syncReview)
+        XCTAssertTrue(undo.reverting)
+        await b.acceptSyncReview(id: undo.id, request: nil)
+        XCTAssertNil(b.syncUndoSession)
+        XCTAssertEqual(b.currentProfile?.bytes, Self.first)
+        XCTAssertEqual(try Data(contentsOf: remote), version.state)
+        XCTAssertFalse(b.redactedDiagnosticsString().contains(password))
+        print("CN_APPLE_BACKUP_DOCUMENT_RECHECK_UNDO_OK")
+    }
+
+    @MainActor
+    func testBackupDocumentRefusesAliasesCorruptionAndDeviceSecretsWithoutPublishing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try await device(root)
+        let session = store.sessionRevision
+        let password = "document-test-only"
+        let file = root.appendingPathComponent("copy.cns")
+        let cipher = try ProfileBackup.transform(Self.first, password: password, action: .create)
+        for yaml in ["secret: test-only", "proxies: [{name: x, type: http, server: edge.test, port: 80, routing-mark: 0}]",
+                     "proxies: [{name: x, type: http, server: edge.test, port: 80, interface-name: lo}]"] {
+            XCTAssertThrowsError(try ProfileBackup.transform(Data(yaml.utf8), password: password, action: .create))
+        }
+        var corrupted = cipher
+        corrupted[corrupted.count - 1] ^= 1
+        let other = root.appendingPathComponent("elsewhere.cns")
+        try cipher.write(to: other)
+        let from = ProfileBackup.Selection(action: .restore, url: file, session: session)
+        for scenario in ["symlink", "hardlink", "damaged", "too large", "plaintext"] {
+            switch scenario {
+            case "symlink": try FileManager.default.createSymbolicLink(at: file, withDestinationURL: other)
+            case "hardlink": try FileManager.default.linkItem(at: other, to: file)
+            case "damaged": try corrupted.write(to: file)
+            case "too large":
+                try cipher.write(to: file)
+                let handle = try FileHandle(forWritingTo: file)
+                try handle.truncate(atOffset: UInt64((ProfileInspector.maximumSizeMiB + 1) * 1024 * 1024))
+                try handle.close()
+            default: try Self.first.write(to: file)
+            }
+            await store.transferBackup(from, password: password)
+            XCTAssertNil(store.syncReview, scenario)
+            XCTAssertNil(store.currentProfile, scenario)
+            XCTAssertEqual(store.sessionRevision, session)
+            XCTAssertNil(store.syncUndoSession)
+            try FileManager.default.removeItem(at: file)
+        }
+        try cipher.write(to: file)
+        await store.transferBackup(from, password: password)
+        await store.acceptSyncReview(id: try XCTUnwrap(store.syncReview?.id), request: nil)
+        XCTAssertEqual(store.currentProfile?.bytes, Self.first)
+        XCTAssertNil(store.syncUndoSession)
+        XCTAssertEqual(try Data(contentsOf: other), cipher)
+        print("CN_APPLE_BACKUP_DOCUMENT_SAFE_IMPORT_OK")
+    }
+
+    @MainActor
     func testTwoDevicesReviewCancelReplayAndUndoRemainsALocalEdit() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

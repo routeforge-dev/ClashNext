@@ -668,6 +668,33 @@ final class ClashNextStore {
         }
     }
 
+    func transferBackup(_ selection: ProfileBackup.Selection, password: String) async {
+        guard selection.session == sessionRevision, canSyncProfile, let context = syncContext,
+              !Task.isCancelled, !password.isEmpty, selection.action != .create || currentProfile != nil else { return }
+        isCheckingProfile = true
+        syncFormEdited()
+        syncMessage = selection.action == .create ? "正在加密备份…" : "正在验证加密文件…"
+        defer { isCheckingProfile = false }
+        do {
+            let review = try await ProfileBackup.transfer(selection, password: password, in: context)
+            try validateSync(context.ticket)
+            syncReview = review
+            syncMessage = review == nil ? "已新建 \(selection.filename)，未修改同步基线。" : "已验证加密文件，待审阅。"
+        } catch where Task.isCancelled {
+            return
+        } catch ProfileBackup.Failure.collision {
+            syncMessage = "同名文件已存在，未覆盖。请重新选择文件夹。"
+        } catch ProfileBackup.Failure.invalid {
+            syncMessage = selection.action == .create
+                ? "无法备份。请检查 Clash 原文，不能包含凭据、节点网卡绑定或路由标记。"
+                : "无法验证备份。请核对 .cns 文件、独立口令和配置内容。"
+        } catch ProfileSync.Failure.stale {
+            syncMessage = "原配置或会话已变化，请重新选择备份位置或文件。"
+        } catch {
+            syncMessage = "无法确认文件操作，请检查存储权限、网络或可用空间。当前配置未替换。"
+        }
+    }
+
     func discardSyncReview(id: UUID) {
         guard !isCheckingProfile, syncReview?.id == id else { return }
         syncReview = nil
@@ -699,14 +726,20 @@ final class ClashNextStore {
         }
         isCheckingProfile = true
         syncRetry = nil
-        if !review.reverting { syncMessage = "正在重新核对远端版本…" }
+        if !review.reverting { syncMessage = review.restoring ? "正在重新核对加密文件…" : "正在重新核对远端版本…" }
         defer { isCheckingProfile = false }
         do {
             try validateSync(review.ticket)
             try await Task.detached(priority: .userInitiated) {
-                if !review.reverting {
+                switch review.purpose {
+                case .adopt:
                     guard let request else { throw ProfileSync.Failure.stale }
                     _ = try ProfileSync.run(request, in: context, compare: false, exchange: exchange, confirming: review)
+                case .restore(let revision):
+                    guard request == nil else { throw ProfileSync.Failure.stale }
+                    do { try revision.check() } catch { throw ProfileBackup.Failure.changed }
+                case .undo: break
+                case .compare: throw ProfileSync.Failure.stale
                 }
                 try check.validate(context.preferences)
                 try context.checkSource()
@@ -717,17 +750,21 @@ final class ClashNextStore {
             switch review.purpose {
             case .compare: return
             case .undo(let change):
-                try change.check(change.next)
+                if let change { try change.check(change.next) }
                 undo = nil
-            case .adopt(let change):
+            case .adopt, .restore:
+                let change: ProfileSync.Baseline?
+                if case .adopt(let remote) = review.purpose { change = remote } else { change = nil }
                 if let currentProfile, currentProfile.bytes != review.profile.bytes {
                     guard let currentSourceID else { throw ProfileSync.Failure.stale }
                     undo = .init(bytes: currentProfile.bytes, name: currentProfile.sourceName,
                                  sourceID: currentSourceID, baseline: change)
-                } else if let previous = syncUndo, previous.baseline.file == change.file {
+                } else if change == nil {
+                    undo = syncUndo
+                } else if let previous = syncUndo, previous.baseline?.file == change?.file {
                     undo = .init(bytes: previous.bytes, name: previous.name, sourceID: previous.sourceID, baseline: change)
                 } else { undo = nil }
-                try change.publish { try self.validateSync(review.ticket) }
+                try change?.publish { try self.validateSync(review.ticket) }
             }
             // Same actor turn as the last check and conditional rename. Unlike applyProfile,
             // this cannot reload a live listener, reject a swap, or suspend before install.
@@ -737,7 +774,9 @@ final class ClashNextStore {
             syncUndo = undo
             errorBanner = nil
             statusBanner = nil
-            syncMessage = review.reverting ? "已离线撤销，保留远端版本和同步基线。" : "已核对远端并应用到当前会话，未启动连接。"
+            if review.reverting { syncMessage = "已离线撤销，保留远端版本和同步基线。" }
+            else if review.restoring { syncMessage = "已恢复到当前会话。未改动原文件或同步基线，需要长期保留请保存托管副本。" }
+            else { syncMessage = "已核对远端并应用到当前会话，未启动连接。" }
             lastTrace = nil
         } catch {
             guard syncReview?.id == id else { return }
@@ -750,6 +789,8 @@ final class ClashNextStore {
             case ProfileSync.Failure.remoteChanged:
                 syncMessage = "远端版本或内容已变化，未采用。请重新拉取并审阅。"
                 syncRetry = .pull
+            case ProfileBackup.Failure.changed:
+                syncMessage = "加密文件已变化、移除或无法读取，未采用。请重新选取并审阅。"
             default:
                 syncMessage = "配置、连接或同步版本已变化，未应用。请重新审阅。"
             }

@@ -1,6 +1,7 @@
 import CNProfile
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ProfileSyncRequest: Encodable, Equatable, Sendable {
     enum Action: String, Encodable, Sendable { case status, push, pull }
@@ -138,10 +139,11 @@ enum ProfileSync {
         let bytes: Data
         let name: String
         let sourceID: String
-        let baseline: Baseline
+        // Restoring a standalone document does not publish a remote checkpoint.
+        let baseline: Baseline?
 
         func review(in context: Context) throws -> Review {
-            try baseline.check(baseline.next)
+            if let baseline { try baseline.check(baseline.next) }
             let review = try Review.prepare(bytes, name: name, sourceID: sourceID, origin: "本次会话 · 上一版",
                                             purpose: .undo(baseline), in: context)
             try context.checkSource()
@@ -150,7 +152,7 @@ enum ProfileSync {
     }
 
     struct Review: Sendable {
-        enum Purpose: Sendable { case adopt(Baseline), compare, undo(Baseline) }
+        enum Purpose: Sendable { case adopt(Baseline), compare, restore(ProfileBackup.Revision), undo(Baseline?) }
         let id = UUID()
         let ticket: Ticket
         let profile: InspectedProfile
@@ -161,6 +163,7 @@ enum ProfileSync {
 
         var comparisonOnly: Bool { if case .compare = purpose { return true }; return false }
         var reverting: Bool { if case .undo = purpose { return true }; return false }
+        var restoring: Bool { if case .restore = purpose { return true }; return false }
 
         static func prepare(_ bytes: Data, name: String, sourceID: String, origin: String,
                             purpose: Purpose, in context: Context) throws -> Self {
@@ -292,6 +295,11 @@ struct ProfileSyncPlane: View {
     @State private var confirmPush = false
     @State private var pushSession: UUID?
     @State private var operation: Task<Void, Never>?
+    @State private var documentAction = ProfileBackup.Action.restore
+    @State private var picking = false
+    @State private var pickerSession: UUID?
+    @State private var selection: ProfileBackup.Selection?
+    @State private var pickerNotice: String?
 
     private var fields: Binding<ProfileSyncRequest> {
         Binding(get: { request }, set: { next in
@@ -305,6 +313,22 @@ struct ProfileSyncPlane: View {
     var body: some View {
         InstrumentPlane {
             InstrumentHeading(eyebrow: "MANUAL SYNC", section: .profiles, title: "配置同步")
+            if let selection {
+                BackupAuthorization(selection: selection, source: store.currentProfile?.sourceName,
+                                    cancel: { self.selection = nil }) { password in
+                    self.selection = nil
+                    operation = Task { await store.transferBackup(selection, password: password) }
+                }.id(selection.id)
+            } else if !expanded && store.syncReview == nil {
+                Text("使用系统文件选择器访问本机或 iCloud 云盘。只备份 Clash 原文，不含本机设置和同步记录。")
+                    .font(InstrumentType.text(.caption))
+                InstrumentActionRow {
+                    Button("新建加密备份…") { choose(.create) }
+                        .disabled(store.currentProfile == nil).accessibilityIdentifier("backup-create")
+                    Button("从加密文件恢复…") { choose(.restore) }.accessibilityIdentifier("backup-restore")
+                }.buttonStyle(InstrumentButtonStyle()).disabled(!store.canSyncProfile || picking)
+                if let pickerNotice { Text(pickerNotice).font(InstrumentType.text(.caption)) }
+            }
             DisclosureGroup("WebDAV / S3", isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 10) {
                     Picker("存储服务", selection: fields.provider) {
@@ -358,6 +382,7 @@ struct ProfileSyncPlane: View {
                 .disabled(store.isCheckingProfile || store.syncReview != nil)
             }
             .accessibilityIdentifier("manual-profile-sync")
+            .disabled(selection != nil || picking || (!expanded && store.syncReview != nil))
             if let message = store.syncMessage {
                 Text(message).font(InstrumentType.text(.caption)).accessibilityIdentifier("sync-feedback")
             }
@@ -368,7 +393,7 @@ struct ProfileSyncPlane: View {
                 }) {
                     var pull = request
                     pull.action = .pull
-                    let check = review.reverting ? nil : pull
+                    let check = review.reverting || review.restoring ? nil : pull
                     operation = Task { await store.acceptSyncReview(id: review.id, request: check) }
                 }.id(review.id)
             } else if !store.canSyncProfile && !store.isCheckingProfile {
@@ -377,9 +402,24 @@ struct ProfileSyncPlane: View {
             if let session = store.syncUndoSession, store.syncReview == nil {
                 Button("离线查看上一版并撤销…") {
                     operation = Task { await store.reviewSyncUndo(session: session) }
-                }.buttonStyle(InstrumentButtonStyle()).disabled(!store.canSyncProfile)
+                }.buttonStyle(InstrumentButtonStyle()).disabled(!store.canSyncProfile || selection != nil || picking)
                     .accessibilityIdentifier("sync-undo")
             }
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: documentAction == .create ? [.folder] : [.data]) { result in
+            guard let session = pickerSession, session == store.sessionRevision, store.canSyncProfile else { return }
+            pickerSession = nil
+            guard case .success(let url) = result, url.isFileURL,
+                  documentAction == .create || url.pathExtension.lowercased() == "cns" else {
+                pickerNotice = documentAction == .create ? "无法打开文件夹，请重新选择。" : "请重新选择可读取的 .cns 加密文件。"
+                return
+            }
+            selection = ProfileBackup.Selection(action: documentAction, url: url, session: session)
+        }
+        .onChange(of: store.sessionRevision) { _, _ in
+            selection = nil
+            pickerSession = nil
+            pickerNotice = nil
         }
         .confirmationDialog("推送当前配置到 \(request.destination)？", isPresented: $confirmPush, titleVisibility: .visible) {
             Button("推送") { if pushSession == store.sessionRevision { perform(.push) } }
@@ -394,7 +434,20 @@ struct ProfileSyncPlane: View {
         .onDisappear { closeReview() }
     }
 
+    private func choose(_ action: ProfileBackup.Action) {
+        store.syncFormEdited()
+        request.clearCredentials()
+        pickerNotice = nil
+        pickerSession = store.sessionRevision
+        documentAction = action
+        picking = true
+    }
+
     private func closeReview() {
+        selection = nil
+        pickerSession = nil
+        pickerNotice = nil
+        picking = false
         operation?.cancel()
         operation = nil
         confirmPush = false
@@ -415,6 +468,42 @@ struct ProfileSyncPlane: View {
 }
 
 @MainActor
+private struct BackupAuthorization: View {
+    let selection: ProfileBackup.Selection
+    let source: String?
+    let cancel: () -> Void
+    let perform: (String) -> Void
+    @State private var password = ""
+    @State private var repeated = ""
+
+    var body: some View {
+        let create = selection.action == .create
+        VStack(alignment: .leading, spacing: 8) {
+            Text(create ? "新建加密备份" : "打开加密备份").font(InstrumentType.text(.headline))
+            if create, let source { Text(verbatim: "当前配置：" + source) }
+            Text(verbatim: create ? "保存至：\(selection.url.lastPathComponent) / \(selection.filename)" : "所选文件：\(selection.filename)")
+                .fixedSize(horizontal: false, vertical: true)
+            Text(create ? "仅保存原文，包括注释。不要写入密钥。请另存口令，丢失后无法找回，不会覆盖同名文件。" : "只读验证文件，核对差异并确认后才会更换当前会话。")
+                .font(InstrumentType.text(.caption))
+            SecureField("独立加密口令", text: $password).instrumentField().accessibilityIdentifier("backup-password")
+            if create {
+                SecureField("再次输入口令", text: $repeated).instrumentField().accessibilityIdentifier("backup-repeat")
+            }
+            let matches = !create || password.utf8.elementsEqual(repeated.utf8)
+            if password.utf8.count > 1024 { Text("口令不能超过 1024 字节。") }
+            else if !matches && !repeated.isEmpty { Text("两次口令不一致。") }
+            InstrumentActionRow {
+                Button("取消", action: cancel).accessibilityIdentifier("backup-cancel")
+                Button(create ? "加密并新建" : "解密并审阅") { perform(password) }
+                    .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                    .disabled(!matches || !(1...1024).contains(password.utf8.count))
+                    .accessibilityIdentifier("backup-authorize")
+            }.buttonStyle(InstrumentButtonStyle())
+        }.privacySensitive().autocorrectionDisabled()
+    }
+}
+
+@MainActor
 private struct SyncComparison: View {
     let store: ClashNextStore
     let review: ProfileSync.Review
@@ -424,14 +513,15 @@ private struct SyncComparison: View {
 
     var body: some View {
         InstrumentRule()
-        Text(review.reverting ? "撤销同步 · 离线审阅" : "远端配置 · 审阅已下载的版本").font(InstrumentType.text(.headline))
+        Text(review.reverting ? "撤销替换 · 离线审阅" : (review.restoring ? "恢复备份 · 审阅加密文件" : "远端配置 · 审阅已下载的版本"))
+            .font(InstrumentType.text(.headline))
             .accessibilityAddTraits(.isHeader)
         Text(verbatim: review.origin).privacySensitive()
         if let diff = review.diff {
             ProfileChangeSummary(diff: diff)
             Picker("对照原文", selection: $showLocal) {
                 Text("当前版本").tag(true)
-                Text(review.reverting ? "上一版" : "远端版本").tag(false)
+                Text(review.reverting ? "上一版" : (review.restoring ? "备份版本" : "远端版本")).tag(false)
             }.pickerStyle(.segmented)
         }
         let visible = showLocal ? store.currentProfile : review.profile
@@ -448,6 +538,8 @@ private struct SyncComparison: View {
             if mode == .direct || review.ticket.temporaryMode == .direct { Text("直连模式会绕过代理，请核对本机设置和配置。") }
             if review.reverting {
                 Text("不回退远端或同步基线。撤销后再同步将视为本地修改。")
+            } else if review.restoring {
+                Text("确认时重新读取所选文件。文件已更改或不可用时不会采用。恢复不修改同步基线。")
             } else {
                 Text("确认时将重新读取远端。版本或内容有变化时，保留当前配置并重新审阅。")
             }

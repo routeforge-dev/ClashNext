@@ -9,6 +9,30 @@ On iOS and macOS, review a downloaded profile in **配置同步 → WebDAV / S3*
 
 On Apple devices enter the destination before the account. Changing the endpoint, S3 region, bucket, key or addressing style clears the account and both passwords. Editing just the account keeps its new value but requires both passwords again. The displayed destination includes any non-default port and a short identifier, not the full object path. Rule comparisons distinguish edits and reordering from unchanged rules, even when the counts match.
 
+## Encrypted documents on iOS and macOS
+
+In **配置同步**, leave **WebDAV / S3** closed. Disconnect first and finish any
+pending edits. Use a portable Clash YAML profile (up to 8 MiB in the Apple
+app), not the teaching sample or a rendered module. Comments are included.
+
+- **新建加密备份…** opens the system folder picker. Choose a writable folder
+  on your device or in iCloud Drive, check the generated `.cns` name, then
+  enter and repeat an independent password. Only ciphertext is written.
+  A matching name is never replaced. The provider must support exclusive
+  file publication. A successful local save does not confirm cloud upload.
+- **从加密文件恢复…** opens the file picker. Choose a `.cns` document and enter
+  its password. Compare the YAML and effective routing mode before accepting.
+  The app reads the same file again and rejects a changed or missing version,
+  even when the new ciphertext contains the same YAML. Reopen it to review again.
+- Restore replaces only the offline session. It does not edit the original,
+  start a listener or tunnel, or change any WebDAV/S3 baseline. With an existing
+  profile you can review and undo the replacement once without the document.
+  To keep the restored profile across launches, explicitly save a managed copy
+  on this device. That copy is plaintext, not an encrypted backup.
+
+The system handles provider sign-in. No folder permission or password is saved
+for a later transfer. Keep a recovery copy of the password outside the document.
+
 ## Set up
 
 Inject `CN_SYNC_PASSWORD` from a password manager into the process environment
