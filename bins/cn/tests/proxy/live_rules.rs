@@ -1,4 +1,5 @@
 use super::*;
+use activation::Activation;
 use cn_ir::model::{RuleSpec, RuleType};
 use cn_rules::cnrb::compile_cnrb_bytes;
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -127,17 +128,13 @@ fn signed_updates_change_new_sessions_and_preserve_existing_stream() {
     let (mut peer, _) = accept_until(&target).unwrap();
     exchange(&mut established, &mut peer, 1);
 
-    let mut installing = Server(update(root.path(), &["blocked"]).spawn().unwrap());
-    let deadline = Instant::now() + WAIT;
-    while fs::read(state.join("active-slot")).unwrap() != b"B" {
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(20));
-    }
+    let installing = Activation::start(update(root.path(), &["blocked"]), &state, b"B", WAIT);
     // Let at least one poll observe the tentative selector during the health window.
     thread::sleep(Duration::from_secs(2));
     assert_eq!(connect().1, 0);
     assert_eq!(fs::read(state.join("pending-previous-slot")).unwrap(), b"A");
-    assert!(installing.0.wait().unwrap().success());
+    let installed = installing.wait();
+    assert!(installed.status.success(), "{}", String::from_utf8_lossy(&installed.stderr));
     let deadline = Instant::now() + WAIT;
     while connect().1 != 2 {
         assert!(Instant::now() < deadline);
@@ -147,17 +144,16 @@ fn signed_updates_change_new_sessions_and_preserve_existing_stream() {
 
     // A failed health check rolls the selector back to B. The tentative DIRECT
     // slot must never allow a new connection during that transaction.
-    let mut rolling_back = Server(update(root.path(), &["DIRECT"]).spawn().unwrap());
-    let deadline = Instant::now() + WAIT;
-    while fs::read(state.join("active-slot")).unwrap() != b"A" {
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(20));
-    }
+    let rolling_back = Activation::start(update(root.path(), &["DIRECT"]), &state, b"A", WAIT);
     thread::sleep(Duration::from_secs(2));
     assert_eq!(connect().1, 2);
     fs::write(state.join("slot-a.cnrb"), b"truncated").unwrap();
-    assert!(!rolling_back.0.wait().unwrap().success());
+    let rejected = rolling_back.wait();
+    assert!(!rejected.status.success());
+    let error = String::from_utf8_lossy(&rejected.stderr);
+    assert!(error.contains("rolled back"), "{error}");
     assert_eq!(fs::read(state.join("active-slot")).unwrap(), b"B");
+    assert!(!state.join("pending-previous-slot").exists());
     assert_eq!(connect().1, 2);
 
     // Both rules are signed. Even an unreachable unknown target invalidates the

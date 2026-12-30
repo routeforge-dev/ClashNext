@@ -10,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "support/activation.rs"]
+mod activation;
 #[path = "proxy/live_rules.rs"]
 mod live_rules;
 mod support;
