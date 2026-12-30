@@ -1563,6 +1563,21 @@ class FixtureInstrumentation : Instrumentation() {
             val unsafe = parse("""{"status":"ready","fingerprint_sha256":"${first.digest}","key_protected":false,"identity_valid":true,"path":"/private/sentinel"}""")
             check(unsafe.action != null && "请勿信任" in unsafe.summary && "sentinel" !in unsafe.summary)
             check("请勿信任" in CertificateStatus.Ready(first.digest, true, false).summary)
+            val states = listOf(false, true).flatMap { protected ->
+                listOf(false, true).map { valid -> CertificateStatus.Ready(replacement.digest, protected, valid) }
+            }
+            val rotate = CertificateReview(CertificateStatus.Revoked(first.digest))
+            for (review in listOf(create, rotate)) for (written in states) for (current in states) {
+                val shown = review.readback(written, current) as CertificateStatus.Ready
+                val confirmed = written == replacement && current == replacement
+                check(shown.protectedKey == current.protectedKey && shown.validIdentity == current.validIdentity)
+                check(shown.creationUnconfirmed == !confirmed && ("创建未确认" in shown.summary) == !confirmed)
+                check(("请勿信任" in shown.summary) == !confirmed && shown.action == "撤销本机证书")
+                check(CertificateReview(shown).readback(CertificateStatus.Revoked(replacement.digest),
+                    CertificateStatus.Revoked(replacement.digest)) == CertificateStatus.Revoked(replacement.digest))
+            }
+            check(rotate.readback(first, first) == CertificateStatus.Failed)
+            check(create.readback(first, replacement) == CertificateStatus.Conflict)
             check(parse("""{"status":"revoked","revoked_sha256":null}""").action == null)
             check(parse("""{"status":"revoked","revoked_sha256":"/private/sentinel"}""") == CertificateStatus.Failed)
             check(parse("""{"status":"ready","fingerprint_sha256":"/private/sentinel","key_protected":true,"identity_valid":true}""") == CertificateStatus.Failed)
@@ -1571,7 +1586,7 @@ class FixtureInstrumentation : Instrumentation() {
         } finally {
             check(root.deleteRecursively())
         }
-        android.util.Log.i("ClashNextVPN", "local certificate: isolated create, cancel, revoke, rotation, stale review and redaction verified")
+        android.util.Log.i("ClashNextVPN", "local certificate: isolated create, cancel, revoke, rotation, 32 protection pairs, stale review and redaction verified")
     }
 
     private fun exerciseManagedStorage() {

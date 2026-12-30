@@ -32,9 +32,14 @@ private val statusRequest = """{"op":"status"}""".encodeToByteArray()
 
 internal sealed class CertificateStatus(val summary: String, val fingerprint: String? = null, val action: String? = null) {
     object Empty : CertificateStatus("尚未创建本机证书。", action = "创建本机证书")
-    data class Ready(val digest: String, val protectedKey: Boolean, val validIdentity: Boolean) : CertificateStatus(
+    data class Ready(val digest: String, val protectedKey: Boolean, val validIdentity: Boolean,
+                     val creationUnconfirmed: Boolean = false) : CertificateStatus(
         "私钥保护 / ${if (protectedKey) "已保护" else "未保护"}\n身份校验 / ${if (validIdentity) "通过" else "未通过"}" +
-            if (protectedKey && validIdentity) "" else "\n请勿信任此证书。",
+            when {
+                creationUnconfirmed -> "\n创建未确认。请勿信任此证书，请核对当前指纹后撤销。"
+                !protectedKey || !validIdentity -> "\n请勿信任此证书。"
+                else -> ""
+            },
         digest, "撤销本机证书"
     )
     data class Revoked(val previous: String?) : CertificateStatus(
@@ -82,6 +87,12 @@ internal class CertificateReview(val before: CertificateStatus) {
         }
         if (!accepted || current == CertificateStatus.Failed) return CertificateStatus.Failed
         if (current == CertificateStatus.Busy) return current
+        if (result is CertificateStatus.Ready && current is CertificateStatus.Ready && result.digest == current.digest) {
+            // A matching fingerprint cannot attest to permissions or key validity.
+            if (!result.protectedKey || !result.validIdentity || !current.protectedKey || !current.validIdentity) {
+                return current.copy(creationUnconfirmed = true)
+            }
+        }
         return if (result == current) current else CertificateStatus.Conflict
     }
 }
