@@ -358,6 +358,12 @@ log the derived profile: it can contain proxy passwords and controller credentia
 - Desktop CLI process tests on Linux and Windows (`bins/cn/tests/client_contract.rs`),
 - macOS Swift-to-Rust C ABI verification (`crates/cn-ffi/ProfileSummarySmoke.swift`).
 
+Portable document restores accept only an authenticated, portable Clash YAML document.
+`cn_profile_backup` operates on caller-owned memory; its return value is the output
+length or zero on rejection. A rejection does not modify the output buffer. The
+native and CLI document paths preserve UTF-8 comments, duplicate rules and line
+endings. File exchange never moves the remote checkpoint or grants VPN access.
+
 ## 5. Runtime, Route Trace & Profile Diff Contract (`schema_version = 3`)
 
 `cn_client::RUNTIME_CONTRACT_SCHEMA_VERSION = 3` defines three shared, secret-redacted schemas serialized identically across Rust (`crates/cn-client::v2`), CLI (`bins/cn`), loopback controllers (`HttpControllerServer` and `--control`), and C ABI (`crates/cn-ffi`). Existing type names and `/v2` URLs stay stable. Trace and diff only change version.

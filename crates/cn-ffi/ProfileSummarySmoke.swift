@@ -90,6 +90,52 @@ precondition(backupDocument(sealedDocument, restore: true, password: "test-only"
 precondition(backupDocument(Array("secret: test-only\n".utf8), restore: false, password: "test-only") == nil)
 print("CN_PROFILE_BACKUP_ABI_ROUNDTRIP_OK")
 
+// Exchange actual files between the separately linked Swift ABI and the CLI.
+// Only generated test material is used. Neither the passphrase nor the profile
+// is placed in process arguments, CI output or an uploaded artifact.
+func exchangeDocuments(with executable: URL) throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try files.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? files.removeItem(at: root) }
+    let key = UUID().uuidString + "-本次"
+    let text = "# 测试 / 保留空格  \r\nmode: rule\r\nrules: ['DOMAIN,one.test,REJECT', 'DOMAIN,one.test,REJECT', 'MATCH,DIRECT']\r\n"
+    let original = Array(text.utf8)
+    let input = root.appendingPathComponent("原生 导出.cns")
+    let profile = root.appendingPathComponent("还原.yaml")
+    let output = root.appendingPathComponent("命令行.cns")
+    let sealed = backupDocument(original, restore: false, password: key)!
+    try Data(sealed).write(to: input, options: .withoutOverwriting)
+    func run(_ action: String, _ target: URL, _ password: String, success: Bool) throws {
+        let child = Process()
+        child.executableURL = executable
+        child.arguments = ["sync", "file", action, "--profile", profile.path, "--target", target.path]
+        child.environment = ["CN_SYNC_PASSWORD": password]
+        child.standardOutput = FileHandle.nullDevice
+        child.standardError = FileHandle.nullDevice
+        try child.run()
+        child.waitUntilExit()
+        precondition(child.terminationReason == .exit && child.terminationStatus == (success ? 0 : 1))
+    }
+    try run("pull", input, "wrong", success: false)
+    precondition(!files.fileExists(atPath: profile.path))
+    try run("pull", input, key, success: true)
+    let restored = try Data(contentsOf: profile)
+    precondition(restored == Data(original))
+    let edited = restored + Data("# CLI → 原生\n".utf8)
+    try edited.write(to: profile, options: .atomic)
+    try run("pull", input, key, success: false)
+    try run("push", output, key, success: true)
+    let returned = try Data(contentsOf: output)
+    precondition(backupDocument(Array(returned), restore: true, password: key) == Array(edited))
+    let names = try files.contentsOfDirectory(atPath: root.path)
+    precondition(names.count == 3)
+    print("CN_PROFILE_BACKUP_SWIFT_CLI_BIDIRECTIONAL_OK")
+}
+if CommandLine.arguments.count > 2 {
+    try exchangeDocuments(with: URL(fileURLWithPath: CommandLine.arguments[2]))
+}
+
 let maxProfile = Int(CN_MAX_PROFILE_BYTES)
 var atLimit = Array("rules: ['MATCH,DIRECT']\n#".utf8)
 atLimit += Array(repeating: 0x78, count: maxProfile - atLimit.count)

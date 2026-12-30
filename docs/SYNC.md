@@ -5,6 +5,19 @@ There is no ClashNext-hosted service. WebDAV and S3 sync runs on request,
 not in the background. These examples use the CLI. iCloud Drive, OneDrive and Google Drive are
 host-side document providers and are not implemented in the core.
 
+## Standalone profile documents
+
+Use `cn sync file push --profile work.yaml --target copy.cns` to create a new
+portable backup. Use `cn sync file pull --target copy.cns --profile restored.yaml`
+to authenticate and validate it before writing a new **plaintext** profile.
+Choose a private directory. Both commands use `CN_SYNC_PASSWORD`, enforce the
+native 8 MiB profile limit, and reject non-portable YAML. They never replace an
+existing file, save a checkpoint or activate the profile. The result includes
+`profile_sha256` and `vault_sha256` for the bytes transferred. On push, pass
+`--expected` with the reviewed profile SHA-256 to reject an external edit.
+The generic binary vault commands `cn sync push` and `cn sync pull` do not
+validate profile content.
+
 ## Set up
 
 Inject `CN_SYNC_PASSWORD` from a password manager into the process environment
