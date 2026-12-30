@@ -12,7 +12,7 @@ private const val MARKER = "sync-private-sentinel"
 
 private fun syncRequest(s3: Boolean) = JSONObject().apply {
     put("provider", if (s3) "s3" else "webdav")
-    put("endpoint", if (s3) "https://storage.example" else "https://storage.example/profile.cns")
+    put("endpoint", if (s3) "https://storage.example:8443" else "https://storage.example/profile.cns")
     put("username", "account-$MARKER")
     put("secret", "secret-$MARKER")
     put("password", "password-$MARKER")
@@ -25,7 +25,7 @@ private fun syncRequest(s3: Boolean) = JSONObject().apply {
 }
 
 private fun checkpoint(s3: Boolean, tag: Int, bytes: ByteArray): ByteArray {
-    val target = if (s3) "https://storage.example/backups/profile.cns" else "https://storage.example/profile.cns"
+    val target = if (s3) "https://storage.example:8443/backups/profile.cns" else "https://storage.example/profile.cns"
     val settings = JSONObject().put("provider", if (s3) "s3" else "webdav").put("path", target)
         .put("enabled", true).put("credential_ref", "native:session")
     return JSONObject().put("settings", settings).put("etag_hex", "223${tag}22")
@@ -123,6 +123,67 @@ private class SyncPeer(val owner: Instrumentation, val root: File, val s3: Boole
     }
 }
 
+private fun exerciseSyncForm(s3: Boolean, root: File) {
+    val session = SyncSession(null, true, 0L)
+    val form = SyncFields(session)
+    form.provider(s3)
+    val initial = syncRequest(s3)
+    val targets = if (s3) listOf("endpoint", "region", "bucket", "key") else listOf("endpoint")
+    for (key in targets) form.edit(key, initial.getString(key))
+    fun authorize() {
+        for (key in listOf("username", "secret", "password")) form.edit(key, initial.getString(key))
+        check(form.ready)
+        session.retry = SyncOperation.Pull
+        session.conflict = SyncBaseline(root, null)
+        session.message = "conflict"
+    }
+    fun revoked() {
+        val request = form.request()
+        check(!form.ready && !request.has("secret") && !request.has("password"))
+        check(session.retry == null && session.conflict == null && session.message.isEmpty())
+    }
+    for (key in targets) {
+        authorize()
+        form.provider(s3)
+        form.edit(key, initial.getString(key))
+        check(form.ready && session.retry == SyncOperation.Pull)
+        form.edit(key, initial.getString(key) + "2")
+        revoked()
+        check(!form.request().has("username"))
+        form.edit(key, initial.getString(key))
+        revoked()
+    }
+    authorize()
+    form.edit("username", "other")
+    revoked()
+    check(form.request().getString("username") == "other")
+    if (s3) {
+        authorize()
+        form.addressing(true)
+        revoked()
+        check(form.request().getBoolean("path_style"))
+    }
+    authorize()
+    form.provider(!s3)
+    revoked()
+    check(!form.request().has("endpoint") && !form.request().has("key") && !form.pathStyle)
+}
+
+private fun exerciseRuleReadings() {
+    fun profile(first: String, second: String, last: String) =
+        "rules: ['DOMAIN,$first,REJECT','DOMAIN,$second,DIRECT','MATCH,$last']\n".encodeToByteArray()
+    val original = profile("a.test", "b.test", "REJECT")
+    fun checkChange(updated: ByteArray, change: String) {
+        val diff = NativeProfile.diff(0, original, 0, updated).contract(2, "offline_profile")
+        check(ruleChangeReading(diff.getJSONObject("rules")) == "规则 3 → 3 · $change")
+    }
+    checkChange(original, "未变")
+    checkChange(profile("a.test", "c.test", "REJECT"), "内容改变")
+    val reordered = "rules: ['DOMAIN,b.test,DIRECT','DOMAIN,a.test,REJECT','MATCH,REJECT']\n"
+    checkChange(reordered.encodeToByteArray(), "顺序改变")
+    checkChange(reordered.replace("MATCH,REJECT", "MATCH,DIRECT").encodeToByteArray(), "内容和顺序改变")
+}
+
 internal fun Instrumentation.exerciseProfileSync() {
     val root = File(targetContext.cacheDir, UUID.randomUUID().toString())
     check(root.mkdir())
@@ -155,7 +216,9 @@ internal fun Instrumentation.exerciseProfileSync() {
         }
         check(unsafe.deleteRecursively())
 
+        exerciseRuleReadings()
         for (s3 in listOf(false, true)) {
+            exerciseSyncForm(s3, root)
             val v1 = checkpoint(s3, 1, first)
             val v2 = checkpoint(s3, 2, second)
             val v3 = checkpoint(s3, 3, third)
@@ -169,7 +232,8 @@ internal fun Instrumentation.exerciseProfileSync() {
             val cancelled = b.exchange(SyncOperation.Pull, null, null, "pulled", first, v1)
             val oldReview = checkNotNull(cancelled.review)
             check(!oldReview.readOnly && oldReview.diff == null && MARKER !in oldReview.source)
-            check(oldReview.source.contains("storage.example") && oldReview.source.contains(if (s3) "S3" else "WebDAV"))
+            val destination = if (s3) "S3 / storage.example:8443" else "WebDAV / storage.example"
+            check(oldReview.source.startsWith("$destination / 目标 ") && "profile.cns" !in oldReview.source)
             b.retained(null, null)
             b.cancel(cancelled)
             val failure = b.exchange(SyncOperation.Pull, null, null, "offline")
@@ -307,6 +371,6 @@ internal fun Instrumentation.exerciseProfileSync() {
             check(a.model.syncSession == null)
             check(root.walkTopDown().filter { it.isFile }.none { MARKER in it.readText() || MARKER in it.path })
         }
-        Log.i("ClashNextVPN", "profile sync review: WebDAV/S3 isolated clients, destination, tag, bytes, failed and cancelled recheck, stale confirmation, offline undo, conflict comparison, retry and privacy verified")
+        Log.i("ClashNextVPN", "profile sync review: WebDAV/S3 isolated clients, destination, tag, bytes, failed and cancelled recheck, stale confirmation, offline undo, conflict comparison, retry, privacy, account edits, object edits and four rule outcomes verified")
     } finally { root.deleteRecursively() }
 }
