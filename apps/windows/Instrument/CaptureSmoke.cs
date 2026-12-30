@@ -775,6 +775,26 @@ public sealed partial class MainWindow
             if (certificateReview is not { State: "ready", Fingerprint: string renewed } || renewed == next)
                 throw new InvalidDataException("Reviewed certificate recreation failed");
 
+            var readings = new[] { (false, false), (false, true), (true, false), (true, true) }
+                .Select(flags => new CertificateSnapshot("ready", renewed, flags.Item1, flags.Item2)).ToArray();
+            foreach (var before in new[] { new CertificateSnapshot("uninitialized"), new CertificateSnapshot("revoked", next) })
+            foreach (var written in readings)
+            foreach (var current in readings)
+            {
+                RenderCertificateChange(before, written, current);
+                bool confirmed = written == readings[^1] && current == readings[^1];
+                if (CertificateStatus.Text != current.Description || CertificateFingerprint.Text != "SHA-256\n" + renewed ||
+                    certificateReview != current || (string)CertificateChange.Content != "撤销证书" ||
+                    CertificateChange.Visibility != Visibility.Visible ||
+                    CertificateNote.Visibility != (confirmed ? Visibility.Collapsed : Visibility.Visible) ||
+                    (!confirmed && !CertificateNote.Text.Contains("创建未确认")))
+                    throw new InvalidDataException("Certificate creation requires two protected, valid observations");
+            }
+            RenderCertificateChange(new CertificateSnapshot("revoked", renewed), readings[^1], readings[^1]);
+            if (certificateReview != null || !CertificateNote.Text.Contains("未能确认"))
+                throw new InvalidDataException("Reused certificate fingerprint accepted after revocation");
+            Console.WriteLine($"local-certificate/{theme}: create and rotate checked 32 protection pairs, rejected reused fingerprint");
+
             var response = new System.Text.Json.Nodes.JsonObject
             {
                 ["status"] = "ready", ["fingerprint_sha256"] = renewed, ["key_protected"] = false,

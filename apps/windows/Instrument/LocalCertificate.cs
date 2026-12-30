@@ -105,9 +105,9 @@ public sealed partial class MainWindow
     private CertificateSnapshot? certificateReview;
     private int certificatePage;
 
-    private void RenderCertificate(CertificateSnapshot? snapshot, string note = "")
+    private void RenderCertificate(CertificateSnapshot? snapshot, string note = "", bool allowRevoke = false)
     {
-        certificateReview = note.Length == 0 ? snapshot : null;
+        certificateReview = note.Length == 0 || (allowRevoke && snapshot?.State == "ready") ? snapshot : null;
         CertificateStatus.Text = snapshot?.Description ?? "请刷新以查看本机证书状态。";
         CertificateFingerprint.Text = snapshot?.Fingerprint is string value ? "SHA-256\n" + value : "";
         CertificateFingerprint.Visibility = snapshot?.Fingerprint == null ? Visibility.Collapsed : Visibility.Visible;
@@ -159,13 +159,26 @@ public sealed partial class MainWindow
         var result = await ManageCertificate(reviewed);
         var current = await ManageCertificate();
         if (!OnCertificatePage(page)) return;
-        bool verified = result == current && (revoke
-            ? result.State == "revoked" && result.Fingerprint == reviewed.Fingerprint
-            : result.State == "ready" && result.Fingerprint != reviewed.Fingerprint);
-        RenderCertificate(current, verified ? "" : result.State switch
+        RenderCertificateChange(reviewed, result, current);
+    }, false);
+
+    private void RenderCertificateChange(CertificateSnapshot reviewed, CertificateSnapshot result, CertificateSnapshot current)
+    {
+        // A permission or key mismatch can leave the certificate fingerprint unchanged.
+        // Only this same, new identity may be reviewed for revocation without refreshing.
+        if (reviewed.State != "ready" && result.State == "ready" && current.State == "ready" &&
+            result.Fingerprint == current.Fingerprint && current.Fingerprint != reviewed.Fingerprint)
+        {
+            bool confirmed = result.KeyProtected && result.IdentityValid && current.KeyProtected && current.IdentityValid;
+            RenderCertificate(current, confirmed ? "" : "创建未确认。请勿信任此证书，请核对当前指纹后撤销。", allowRevoke: true);
+            return;
+        }
+        bool revoked = reviewed.State == "ready" && result == current && result.State == "revoked" &&
+            result.Fingerprint == reviewed.Fingerprint;
+        RenderCertificate(current, revoked ? "" : result.State switch
         {
             "conflict" or "busy" => result.Description,
             _ => "未能确认操作结果，请刷新后重新核对。"
         });
-    }, false);
+    }
 }
