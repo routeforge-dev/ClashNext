@@ -444,6 +444,113 @@ async fn linux_preferences_preserve_manual_pins_recheck_ciphertext_and_undo_offl
 }
 
 #[tokio::test]
+async fn linux_preferences_https_rechecks_writes_and_undo_never_contacts_storage() {
+    use cn_client::runtime_config::portable::Preferences;
+    use cn_ir::model::RoutingMode;
+    use preferences::{Plan, Reply, UNCONFIRMED};
+    use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::TcpListener, time::{timeout, Duration}};
+    for s3 in [false, true] {
+        let chain = cn_dns::test_pki::issue_localhost_chain("prefs.test", [51; 32], [52; 32]);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("https://{}", listener.local_addr().unwrap());
+        let mut form = fields(s3);
+        form.path_style = s3;
+        form.roots = Some(chain.root_store());
+        form.values[0] = if s3 { origin } else { format!("{origin}/cn-backups/prefs.cns") };
+        form.values[4] = "prefs.cns".into();
+        let acceptor = tokio_rustls::TlsAcceptor::from(chain.server_config());
+        let server = tokio::spawn(async move {
+            let mut requests = vec![("GET", 404, 0), ("GET", 404, 0)];
+            if !s3 { requests.push(("PROPFIND", 207, 0)); }
+            requests.extend([
+                ("PUT", 201, 1), ("GET", 403, 1), ("GET", 200, 1), // accepted, read denied, fresh preview
+                ("GET", 200, 1), ("GET", 200, 1), ("PUT", 200, 2), ("GET", 200, 3), // different tag
+                ("GET", 200, 3), ("GET", 200, 3), ("PUT", 200, 4), ("reseal", 200, 4), // different bytes
+                ("GET", 200, 4), ("GET", 200, 4), ("PUT", 200, 5), ("GET", 200, 5), // verified
+                ("GET", 200, 5), ("GET", 200, 5), // second window imports only the mode
+            ]);
+            let mut stored = Vec::new();
+            for (step, status, version) in requests {
+                let method = if step == "reseal" {
+                    let clear = cn_sync::decrypt(&stored, PASS.as_bytes()).unwrap();
+                    stored = cn_sync::encrypt(&clear, PASS.as_bytes()).unwrap();
+                    "GET"
+                } else { step };
+                let tls = acceptor.accept(listener.accept().await.unwrap().0).await.unwrap();
+                let mut stream = BufReader::new(tls);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert!(head.len() < 16384 && stream.read_line(&mut head).await.unwrap() > 0);
+                }
+                let path = if method == "PROPFIND" { "/cn-backups/" } else { "/cn-backups/prefs.cns" };
+                assert!(head.starts_with(&format!("{method} {path} HTTP/1.1\r\n")));
+                assert!(head.contains(if s3 { "Authorization: AWS4-HMAC-SHA256 " } else { "Authorization: Basic " }));
+                if method == "PUT" {
+                    let condition = if version == 1 { "If-None-Match: *".to_owned() }
+                        else { format!("If-Match: \"v{}\"", version - 1) };
+                    assert!(head.lines().any(|line| line == condition));
+                    let n: usize = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
+                    assert!((62..=512).contains(&n));
+                    stored.resize(n, 0);
+                    stream.read_exact(&mut stored).await.unwrap();
+                    let clear = cn_sync::decrypt(&stored, PASS.as_bytes()).unwrap();
+                    let mode = if matches!(version, 1 | 4) { "rule" } else { "global" };
+                    assert_eq!(Preferences::decode(&clear).unwrap().values(), &serde_json::json!({"mode":mode, "ipv6":false}));
+                }
+                let body = if method == "GET" && status == 200 { stored.as_slice() } else { &[] };
+                let mut response = format!("HTTP/1.1 {status} Storage\r\nConnection: close\r\nETag: \"v{version}\"\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+                response.extend_from_slice(body);
+                stream.write_all(&response).await.unwrap();
+                let _ = stream.shutdown().await;
+            }
+        });
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        let sender = session(left.path(), A);
+        let receiver = session(right.path(), B);
+        worker(move || {
+            let push = |mode: &str| {
+                let mut current = sender.clone();
+                fs::write(&current.settings_path, serde_json::json!({"mode":mode,"ipv6":false,"mixed-port":7911}).to_string()).unwrap();
+                current.settings = dns::Settings::read(&current.settings_path).unwrap();
+                Plan::review(current, vec!["mode".into(), "ipv6".into()], &form, Operation::Push, None)
+            };
+            assert_eq!(push("rule").unwrap().prepare(&form).err(), Some(DENIED));
+            assert!(push("rule").err().unwrap().contains("一致"));
+            for mode in ["global", "rule"] {
+                assert_eq!(push(mode).unwrap().prepare(&form).err(), Some(UNCONFIRMED));
+            }
+            let upload = push("global").unwrap();
+            let mut switched = form.clone();
+            switched.values[if s3 { 5 } else { 1 }] = "another".into();
+            assert!(upload.prepare(&switched).is_err());
+            assert!(matches!(upload.prepare(&form), Ok(Reply::Uploaded)));
+            let mut local = receiver;
+            fs::write(&local.settings_path, br#"{"mode":"rule","ipv6":true,"mixed-port":7201}"#).unwrap();
+            local.settings = dns::Settings::read(&local.settings_path).unwrap();
+            let reviewed = Plan::review(local.clone(), vec!["mode".into()], &form, Operation::Pull, None).unwrap();
+            let Reply::Prepared(stage) = reviewed.prepare(&form).unwrap() else { panic!("no local candidate") };
+            let adopted = reviewed.commit(&stage).unwrap();
+            assert_eq!(adopted.settings.mode, Some(RoutingMode::Global));
+            assert_eq!(adopted.settings.local("ipv6"), Some(&serde_json::Value::Bool(true)));
+            assert_eq!(adopted.config.port, 7201);
+            let undo = reviewed.history(&adopted.settings);
+            local.settings = dns::Settings::read(&local.settings_path).unwrap();
+            local.runtime = adopted.runtime;
+            local.generation = local.runtime.policy_generation();
+            let rollback = Plan::review(local, vec![], &Fields::default(), Operation::Undo, Some(&undo)).unwrap();
+            let Reply::Prepared(stage) = rollback.prepare(&Fields::default()).unwrap() else { panic!("no undo") };
+            let restored = rollback.commit(&stage).unwrap();
+            assert_eq!(restored.settings.mode, Some(RoutingMode::Rule));
+            assert_eq!(restored.config.port, 7201);
+            Ok(())
+        }).await.unwrap();
+        timeout(Duration::from_secs(5), server).await.expect("missing preference request").unwrap();
+        assert!(!left.path().join("sync").exists() && !right.path().join("sync").exists());
+    }
+}
+
+#[tokio::test]
 async fn linux_sync_file_creation_restore_recheck_and_detached_undo() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

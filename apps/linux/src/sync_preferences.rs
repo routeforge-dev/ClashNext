@@ -14,6 +14,7 @@ const INVALID: &str = "这不是受支持的偏好备份。请另选文件，配
 const MISSING: &str = "所选项目没有已保存的值。请取消选择跟随订阅的项目。";
 const CHANGED: &str = "偏好备份已变化，请重新审阅。没有覆盖本机或远端。";
 const STALE_UNDO: &str = "本机设置已变化，不能撤销先前的导入。";
+pub(super) const UNCONFIRMED: &str = "推送结果未确认，远端可能已写入。请重新预览导出，核对差异后再操作。";
 
 #[derive(Default)]
 pub(super) struct Form {
@@ -146,16 +147,18 @@ impl Plan {
                 let encoded = cn_sync::encrypt(&data, fields.values[7].as_bytes()).map_err(|_| INVALID)?;
                 session.check()?;
                 let condition = current.map(|(_, tag)| tag);
-                let tag = match remote.put(&encoded, condition) {
-                    Ok(tag) => tag,
-                    Err(SyncError::Conflict) if fields.provider != Provider::File => {
-                        let Some((winner, tag)) = fetch(&*remote, fields.provider)? else { return Err(CHANGED) };
-                        if winner != encoded { return Err(CHANGED); }
-                        tag
+                if fields.provider == Provider::File {
+                    remote.put(&encoded, condition).map_err(file::failure)?;
+                } else {
+                    let written = cn_sync::backend::put_reviewed(&*remote, &encoded, condition)
+                        .map_err(|error| if matches!(error, SyncError::Unauthorized) { DENIED } else { UNCONFIRMED })?;
+                    // A PUT receipt alone cannot confirm what another client can read.
+                    match remote.get() {
+                        Ok(Some((bytes, tag))) if tag == written && bytes == *encoded => (),
+                        Err(SyncError::Unauthorized) => return Err(DENIED),
+                        _ => return Err(UNCONFIRMED),
                     }
-                    Err(e) => return Err(storage_error(fields.provider, e)),
-                };
-                if target.revision.as_ref().is_some_and(|(old, _)| old == &tag) { return Err(FAILED); }
+                }
                 return Ok(Reply::Uploaded);
             }
         }
@@ -235,10 +238,12 @@ impl Dashboard {
             Event::Close if !self.reading => { self.close_preferences(); return hub::top(); }
             Event::Cancel if !self.reading => {
                 self.sync.preferences.review = None;
+                if self.sync.fields.provider != Provider::File { self.sync.fields.clear_auth(); }
                 self.sync.note = "已取消，未写入。";
                 return hub::top();
             }
             Event::Select(key) if self.preference_ready() && self.sync.preferences.review.is_none() => {
+                if self.sync.fields.provider != Provider::File { self.sync.fields.clear_auth(); }
                 let keys = &mut self.sync.preferences.keys;
                 if let Some(i) = keys.iter().position(|k| k == key) { keys.remove(i); }
                 else { keys.push(key.into()); }
@@ -275,6 +280,7 @@ impl Dashboard {
                 self.sync.pending = None;
                 self.reading = false;
                 let ready = self.preference_ready();
+                let network = self.sync.fields.provider != Provider::File;
                 let result = result.and_then(|reply| {
                     if !ready { return Err(STALE); }
                     match &*reply {
@@ -286,7 +292,8 @@ impl Dashboard {
                         Reply::Uploaded => {
                             self.sync.preferences.review = None;
                             self.sync.fields.clear_auth();
-                            Ok("已导出选中的偏好，未修改配置和同步基线。")
+                            Ok(if network { "已推送并回读所选偏好，未修改配置和同步基线。" }
+                                else { "已导出选中的偏好，未修改配置和同步基线。" })
                         }
                         Reply::Prepared(staged) => {
                             let plan = self.sync.preferences.review.take().ok_or(STALE)?;
@@ -309,8 +316,9 @@ impl Dashboard {
                 });
                 self.sync.note = result.unwrap_or_else(|note| {
                     self.sync.preferences.review = None;
-                    if note == DENIED { self.sync.fields.clear_auth(); }
-                    note
+                    if network { self.sync.fields.clear_auth(); }
+                    if note == DENIED { "存储服务拒绝访问。请重新授权，若刚才推送，请先预览导出以核对远端。" }
+                    else { note }
                 });
                 return hub::top();
             }
