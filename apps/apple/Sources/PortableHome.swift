@@ -262,10 +262,9 @@ struct PortableHome: View {
             VStack(alignment: .leading, spacing: 5) {
                 PortableEyebrow(text: "CURRENT POLICY", section: .policies, caption: "当前策略")
                 if store.activeMode == .direct {
-                    policyHeadline("直连  ›  DIRECT", name: "DIRECT")
+                    policyHeadline(["直连", "DIRECT"], name: "DIRECT")
                 } else if let group {
-                    let prefix = store.activeMode == .global ? "全局  ›  " : ""
-                    policyHeadline(prefix + chain.joined(separator: "  ›  "), name: group.name)
+                    policyHeadline(chain, name: group.name, global: store.activeMode == .global)
                     if store.activeMode == .rule {
                         Text(group.name == "节点选择" ? "规则 │ 实际路径以请求为准" : "规则 │ 首个策略组，实际路径以请求为准")
                             .font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
@@ -281,10 +280,21 @@ struct PortableHome: View {
         }.buttonStyle(PortablePress()).multilineTextAlignment(.leading).accessibilityIdentifier("home-current-policy")
     }
 
-    private func policyHeadline(_ text: String, name: String) -> some View {
+    private func policyHeadline(_ chain: [String], name: String, global: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             palette.series(RoutingSwatch.policy(name)).frame(width: 9, height: 9).accessibilityHidden(true)
-            Text(verbatim: text).font(InstrumentType.text(.headline)).fixedSize(horizontal: false, vertical: true)
+            // Wrap at a hop boundary before wrapping inside a node name. Keep the
+            // separator with the following member, not at the end of the last row.
+            InstrumentActionRow {
+                if global { Text("全局") }
+                ForEach(chain.indices, id: \.self) { index in
+                    let prefix = index == 0 && !global ? "" : "›  "
+                    RoutingNodeTitle(name: prefix + chain[index])
+                }
+            }
+            .font(InstrumentType.text(.headline))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: (global ? "全局  ›  " : "") + chain.joined(separator: "  ›  ")))
         }
     }
 
@@ -307,8 +317,13 @@ struct PortableHome: View {
 }
 
 private struct PortableConnection: View {
+    private struct Confirmation: Identifiable {
+        let id = UUID()
+        let target: ConnectionSwitchTarget
+    }
+
     let store: ClashNextStore
-    @State private var disconnect: ConnectionSwitchTarget?
+    @State private var disconnect: Confirmation?
 
     var body: some View {
         let current = store.connectionTarget
@@ -317,21 +332,21 @@ private struct PortableConnection: View {
         let enabled = store.canToggleConnection
         let title = current.title(enabled: enabled)
         Button(title) {
-            if phase == .on { disconnect = current }
+            if phase == .on { disconnect = Confirmation(target: current) }
             else { Task { await store.activateConnectionSwitch(current) } }
         }
         .buttonStyle(PortablePillStyle(primary: true, expands: true)).disabled(!enabled)
         .accessibilityLabel(phase == .on ? "断开" : (store.connectionFailure == nil ? title : "重试"))
         .accessibilityValue("\(method.title)，\(phase.label)")
         .accessibilityIdentifier(method == .localPort ? "toggle-local-runtime" : "connection-switch")
-        .fullScreenCover(isPresented: Binding(get: { disconnect != nil }, set: { if !$0 { disconnect = nil } })) {
-            if let chosen = disconnect {
-                PortableDisconnectConfirmation {
-                    Task { await store.activateConnectionSwitch(chosen) }
-                }
+        .fullScreenCover(item: $disconnect) { chosen in
+            PortableDisconnectConfirmation {
+                Task { await store.activateConnectionSwitch(chosen.target) }
             }
         }
-        .onChange(of: current) { _, _ in disconnect = nil }
+        .onChange(of: current) { _, latest in
+            if let disconnect, disconnect.target != latest { self.disconnect = nil }
+        }
     }
 }
 
