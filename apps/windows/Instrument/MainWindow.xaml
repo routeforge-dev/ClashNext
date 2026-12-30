@@ -560,26 +560,28 @@
                   <ComboBox x:Name="SyncProvider" SelectedIndex="0" SelectionChanged="SyncProviderChanged" Header="存储服务">
                     <ComboBoxItem Content="WebDAV"/><ComboBoxItem Content="S3"/>
                   </ComboBox>
-                  <TextBox x:Name="SyncTarget" Header="HTTPS 对象地址 / S3 端点（可留空）" PlaceholderText="https://" FontFamily="{StaticResource CodeFont}"/>
+                  <TextBox x:Name="SyncTarget" Header="HTTPS 文件地址" PlaceholderText="https://" FontFamily="{StaticResource CodeFont}"/>
                   <TextBox x:Name="DavUser" Header="WebDAV 用户名"/>
                   <StackPanel x:Name="S3Fields" Spacing="8" Visibility="Collapsed">
                     <TextBox x:Name="SyncRegion" Header="区域" FontFamily="{StaticResource CodeFont}"/>
                     <TextBox x:Name="SyncBucket" Header="存储桶" FontFamily="{StaticResource CodeFont}"/>
                     <TextBox x:Name="SyncKey" Header="对象键" FontFamily="{StaticResource CodeFont}"/>
                     <CheckBox x:Name="PathStyle" Content="路径式寻址"/>
-                    <PasswordBox x:Name="AccessId" Header="Access Key ID"/>
+                    <PasswordBox x:Name="AccessId" Header="Access Key ID" PasswordRevealMode="Hidden"/>
                   </StackPanel>
-                  <PasswordBox x:Name="StorageSecret" Header="WebDAV 密码 / S3 Secret Access Key"/>
-                  <PasswordBox x:Name="VaultPassword" Header="同步加密口令"/>
-                  <TextBlock Text="每次联网操作后清空密码和密钥。发生冲突时请对照远端，不会自动合并。" Style="{StaticResource Caption}"/>
-                  <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Button Content="检查状态" Tag="status" Style="{StaticResource CutButton}" Click="ManualSync"/>
-                    <Button Content="推送当前配置" Tag="push" Style="{StaticResource CutButton}" Click="ManualSync"/>
-                  </StackPanel>
-                  <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Button Content="拉取并审阅…" Tag="pull" Style="{StaticResource PrimaryButton}" Click="ManualSync"/>
-                    <Button x:Name="SyncCompare" Content="对照远端…" Tag="compare" Style="{StaticResource CutButton}" Click="ManualSync"/>
-                  </StackPanel>
+                  <TextBlock x:Name="SyncDestinationLabel" Style="{StaticResource Reading}" Foreground="{ThemeResource SubscriptionsInk}"
+                             AutomationProperties.LiveSetting="Polite"/>
+                  <PasswordBox x:Name="StorageSecret" Header="WebDAV 密码" PasswordRevealMode="Hidden"/>
+                  <PasswordBox x:Name="VaultPassword" Header="同步加密口令" PasswordRevealMode="Hidden"/>
+                  <TextBlock Text="更换目标、离开配置页或窗口失焦会清空密钥和口令。联网前请核对目标。" Style="{StaticResource Caption}"/>
+                  <Grid ColumnSpacing="8" RowSpacing="8">
+                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <Button Content="检查状态" Tag="status" HorizontalAlignment="Stretch" Style="{StaticResource CutButton}" Click="ManualSync"/>
+                    <Button Grid.Column="1" Content="推送当前配置" Tag="push" HorizontalAlignment="Stretch" Style="{StaticResource CutButton}" Click="ManualSync"/>
+                    <Button x:Name="SyncPull" Grid.Row="1" Content="拉取并审阅…" Tag="pull" HorizontalAlignment="Stretch" Style="{StaticResource PrimaryButton}" Click="ManualSync"/>
+                    <Button x:Name="SyncCompare" Grid.Row="1" Grid.Column="1" Content="对照远端…" Tag="compare" HorizontalAlignment="Stretch" Style="{StaticResource CutButton}" Click="ManualSync"/>
+                  </Grid>
                   <Button x:Name="SyncUndo" Content="离线撤销上次采用…" Tag="undo" Style="{StaticResource CutButton}" Click="ManualSync"/>
                   <TextBlock Text="离线撤销只需填写相同目标（WebDAV 还需用户名），不回退远端。" Style="{StaticResource Caption}"/>
                   <Button x:Name="SyncRetry" Visibility="Collapsed" Style="{StaticResource CutButton}" Click="ManualSync" Tag="retry"/>

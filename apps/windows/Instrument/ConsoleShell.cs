@@ -359,7 +359,11 @@ public sealed partial class MainWindow
         // replacement page. Move it outside the shared scroller before hiding it.
         if (PageBody.IsLoaded && destination.FocusState == FocusState.Unfocused)
             destination.Focus(FocusState.Programmatic);
-        if (currentPage != (string)destination.Tag) nodePage = 0;
+        if (currentPage != (string)destination.Tag)
+        {
+            nodePage = 0;
+            if (currentPage == "profiles") ClearSyncSecrets();
+        }
         currentPage = (string)destination.Tag;
         var page = Pages.Single(p => p.Id == currentPage);
         Unavailable.IsOpen = false;
