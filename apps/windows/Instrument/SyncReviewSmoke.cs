@@ -157,10 +157,15 @@ public sealed partial class MainWindow
                 secondButton.X + SyncCompare.ActualWidth <= SyncPanel.ActualWidth + .5, "narrow sync destination clipped");
             CheckCleared("capture contains a credential");
             await Capture(Surface, "sync-destination", theme, commit, output, AppWindow.Size.Width, AppWindow.Size.Height,
-                (_, _) => {
+                (frame, pixels) => {
+                    // After resizing, layout may already report the new offset while
+                    // the compositor is still showing the previous local-profile pane.
                     var top = SyncDestinationLabel.TransformToVisual(Scroller).TransformPoint(default).Y;
                     var bottom = SyncCompare.TransformToVisual(Scroller).TransformPoint(default).Y + SyncCompare.ActualHeight;
-                    return top >= -.5 && bottom <= Scroller.ActualHeight + .5;
+                    return top >= -.5 && bottom <= Scroller.ViewportHeight + .5 &&
+                        PaintedRows(Surface, SyncDestinationLabel, SyncDestinationLabel.Foreground,
+                            SyncDestinationLabel.FontSize * .45, frame, pixels) &&
+                        PaintedRows(Surface, SyncPull, SyncPull.Background, 32, frame, pixels);
                 });
             await ResizeCaptureWindow(savedSize.Width, savedSize.Height);
             SyncKey.Text = "private-object";
@@ -300,7 +305,7 @@ public sealed partial class MainWindow
             SyncRegion.Text = SyncBucket.Text = SyncKey.Text = "";
             PathStyle.IsChecked = false;
             OpenPage(0);
-            Console.WriteLine($"sync-destination/{theme}: narrow window, host and port, account-bound retry, edits, navigation and focus cleanup passed");
+            Console.WriteLine($"sync-destination/{theme}: narrow window, painted host, port and pull action, account-bound retry, edits, navigation and focus cleanup passed");
             Console.WriteLine($"sync-review/{theme}: two clients, cancel, stale session/file/baseline/remote, failed publish, retry, offline undo, conflict compare and privacy passed");
         }
         finally { stop.Cancel(); await server; }
