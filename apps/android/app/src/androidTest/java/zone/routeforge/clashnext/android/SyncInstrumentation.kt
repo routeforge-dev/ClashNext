@@ -186,6 +186,54 @@ private fun exerciseRuleReadings() {
     checkChange(reordered.replace("MATCH,REJECT", "MATCH,DIRECT").encodeToByteArray(), "内容和顺序改变")
 }
 
+private fun Instrumentation.exerciseDesktopBackups(root: File, first: ByteArray) {
+    val exports = context.assets.open("desktop.json").bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
+    val resolver = targetContext.contentResolver
+    for (host in listOf("Windows", "Linux")) {
+        val sample = exports.getJSONObject("samples").getJSONObject(host)
+        val bytes = sample.getJSONArray("vault")
+        val encrypted = ByteArray(bytes.length()) { bytes.getInt(it).toByte() }
+        val expected = sample.getString("profile_utf8").encodeToByteArray()
+        val peer = SyncPeer(this, File(root, "desktop-$host"), false, first)
+        val model = peer.model
+        val old = checkNotNull(model.profile)
+        val state = checkpoint(false, 1, first)
+        peer.cancel(peer.exchange(SyncOperation.Push, first, null, "pushed", next = state))
+        val calls = peer.calls
+        val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, backupValues()))
+        try {
+            checkNotNull(resolver.openOutputStream(uri, "w")).use { it.write(encrypted) }
+            peer.act { model.openBackup(checkNotNull(model.backupTicket()), BackupTarget.Restore(uri)) }
+            val session = checkNotNull(model.syncSession)
+            peer.act { model.readBackup(session, "wrong") }
+            check(session.review == null && !model.canRecoverSync)
+            peer.retained(old, state)
+            peer.act { model.readBackup(session, exports.getString("test_password")) }
+            val review = checkNotNull(session.review)
+            check(review.candidate.bytes.contentEquals(expected) && !review.readOnly && review.baseline == null)
+            check(review.revision == sample.getString("profile_sha256") && review.documentRevision == sample.getString("vault_sha256"))
+            peer.retained(old, state)
+            peer.adopt(session, request = null)
+            check(model.profile?.bytes.contentEquals(expected) && model.canRecoverSync && Tunnel.session == null)
+            check(BackupDocuments.read(resolver, uri).contentEquals(encrypted))
+        } finally { check(resolver.delete(uri, null, null) == 1) }
+        peer.act { model.openSync(undo = true) }
+        peer.adopt(checkNotNull(model.syncSession), request = null)
+        val reverted = checkNotNull(model.profile)
+        check(reverted.bytes.contentEquals(first) && reverted.sourceId == old.sourceId && !model.canRecoverSync)
+        check(peer.managed.readBytes().contentEquals(first) && peer.calls == calls)
+        peer.retained(reverted, state)
+        Log.i("ClashNextVPN", "desktop backup $host: JNI, byte-exact review, checkpoint isolation and offline undo passed")
+    }
+}
+
+private fun backupValues() = ContentValues().apply {
+    put(MediaStore.MediaColumns.DISPLAY_NAME, "${UUID.randomUUID()}.cns")
+    put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/")
+    put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+    put(MediaStore.MediaColumns.IS_PENDING, 1)
+}
+
 private fun Instrumentation.exerciseDocuments(root: File, first: ByteArray, second: ByteArray) {
     val client = SyncPeer(this, File(root, "document"), false, first)
     val writer = SyncPeer(this, File(root, "export"), false, second)
@@ -196,13 +244,7 @@ private fun Instrumentation.exerciseDocuments(root: File, first: ByteArray, seco
     val calls = client.calls
     val password = "test-$MARKER"
     val resolver = targetContext.contentResolver
-    val values = ContentValues().apply {
-        put(MediaStore.MediaColumns.DISPLAY_NAME, "${UUID.randomUUID()}.cns")
-        put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/")
-        put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
-        put(MediaStore.MediaColumns.IS_PENDING, 1)
-    }
-    val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+    val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, backupValues()))
     fun open(): SyncSession {
         client.act { model.openBackup(checkNotNull(model.backupTicket()), BackupTarget.Restore(uri)) }
         return checkNotNull(model.syncSession)
@@ -319,6 +361,7 @@ internal fun Instrumentation.exerciseProfileSync() {
 
         exerciseRuleReadings()
         exerciseDocuments(root, first, second)
+        exerciseDesktopBackups(root, first)
         for (s3 in listOf(false, true)) {
             exerciseSyncForm(s3, root)
             val v1 = checkpoint(s3, 1, first)
