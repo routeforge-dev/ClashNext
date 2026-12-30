@@ -1,4 +1,6 @@
 """Check real, no-user-profile X11 frames and the destinations reached from the two banks."""
+import hashlib
+import json
 from itertools import groupby
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFont
@@ -205,7 +207,7 @@ def verify_dock(frame):
     return badges, y
 
 
-def exercise(window, directory, theme):
+def exercise(window, directory, theme, state):
     light = theme == 'light'
     signal, paper, body = ('e5df19', 'f6f5f0', '1e2027') if light else ('d6d119', '15161c', 'ecedef')
 
@@ -353,6 +355,76 @@ def exercise(window, directory, theme):
         subprocess.run(['xdotool', 'key', 'Return'], check=True, timeout=4)
         capture('no-profile-720x520-dns', lambda im: tool_page(im, TOOLS[-1], x, y))
 
+        # Use only the private state directory of this disposable GUI process.
+        # Snap to the bottom after each change: the review and fingerprint add
+        # rows, so the buttons move as the scrollable page grows.
+        authority = state / 'clashnext-certificates' / 'authority'
+        assert not authority.exists()
+        subprocess.run(['xdotool', 'windowsize', '--sync', window, '1160', '980',
+                        'key', 'alt+6'], check=True, timeout=5)
+        capture(Path(scratch) / 'settings', lambda im: im.size == (1160, 980) and selected(im, 616))
+        chip = 'eceae2' if light else '262935'
+        refresh = '刷新证书状态'
+        left = 116 + 24 + 16  # rail, wide page, panel
+
+        def find_action(frame, labels):
+            # At 9 px inside the rounded edge, a solid vertical stripe remains
+            # clear of text. Verify every label with the packaged Chinese face.
+            ink = tuple(bytes.fromhex(chip))
+            for filled, rows in groupby(range(frame.height - 60), lambda y: frame.getpixel((left+9, y)) == ink):
+                if not filled:
+                    continue
+                ys = list(rows)
+                if not 24 <= len(ys) <= 44:
+                    continue
+                cy = (ys[0]+ys[-1]+1)//2
+                x = left
+                try:
+                    for label in labels:
+                        w = len(label)*14
+                        fill = signal if label.startswith('确认') else chip
+                        verify_caption(frame.crop((x+14, cy-11, x+18+w, cy+11)), fill, label, 14)
+                        target = (x+16+w//2, cy)
+                        x += w+46+8
+                except AssertionError:
+                    continue
+                return target
+            return None
+
+        def certificate_action(*labels, save=None):
+            subprocess.run(['xdotool', 'mousemove', '--window', window, '125', '450',
+                            'click', '--repeat', '12' if labels else '65', '--delay', '12', '5'], check=True, timeout=5)
+            target = None
+            def ready(frame):
+                nonlocal target
+                target = find_action(frame, (refresh, *labels))
+                return target is not None
+            image = capture(Path(scratch) / 'certificate', ready)
+            if save:
+                image.save(directory / f'{save}-{theme}.png')
+            mouse(*target)
+
+        certificate_action()
+        certificate_action('创建')
+        certificate_action('取消')
+        certificate_action('创建')
+        assert not (authority / 'ca.der').exists(), 'cancelling creation wrote an identity'
+        certificate_action('取消', '确认创建')
+        certificate_action('撤销', save='local-certificate')
+        key = authority / 'ca.key.der'
+        public = authority / 'ca.der'
+        assert key.stat().st_mode & 0o777 == 0o600
+        digest = hashlib.sha256(public.read_bytes()).hexdigest()
+        certificate_action('取消')
+        certificate_action('撤销')
+        assert hashlib.sha256(public.read_bytes()).hexdigest() == digest
+        certificate_action('取消', '确认撤销')
+        capture(Path(scratch) / 'revoked', lambda im: find_action(im, (refresh, '重新创建')) is not None)
+        marker = json.loads((authority / 'revoked.json').read_bytes())
+        assert marker == {'status': 'revoked', 'revoked_sha256': digest}
+        assert not key.exists() and not public.exists() and not (authority / 'ca.pem').exists()
+        print(f'{theme}: X11 local certificate cancel, create, protected key, revoke and matching marker passed')
+
 
 if __name__ == '__main__':
-    exercise(sys.argv[1], Path(sys.argv[2]), sys.argv[3])
+    exercise(sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))

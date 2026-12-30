@@ -34,7 +34,7 @@ fn private_dir(base: &Path) -> Result<PathBuf, &'static str> {
 #[derive(Clone, PartialEq, Eq)]
 enum State {
     Empty,
-    Ready { fingerprint: String, protected: bool, valid: bool },
+    Ready { fingerprint: String, protected: bool, valid: bool, creation_unconfirmed: bool },
     Revoked(Option<String>),
 }
 
@@ -52,6 +52,7 @@ fn parse(value: Value) -> Reply {
             fingerprint: fingerprint("fingerprint_sha256")?,
             protected: value["key_protected"].as_bool().ok_or(FAILED)?,
             valid: value["identity_valid"].as_bool().ok_or(FAILED)?,
+            creation_unconfirmed: false,
         }),
         Some("revoked") => match value.get("revoked_sha256") {
             Some(Value::Null) => Ok(State::Revoked(None)),
@@ -81,11 +82,21 @@ impl Request {
         };
         let written = parse(manage_ca(dir, &serde_json::to_vec(&body).map_err(|_| FAILED)?));
         let reread = status();
-        let written = written?;
-        if written != reread? { return Err(CHANGED); }
-        match (&self, &written) {
-            (Self::Create(old), State::Ready { fingerprint, .. }) if old.as_ref() != Some(fingerprint) => Ok(written),
-            (Self::Revoke(old), State::Revoked(Some(actual))) if actual == old => Ok(written),
+        self.checked(written?, reread?)
+    }
+
+    fn checked(self, written: State, current: State) -> Reply {
+        match (self, written, current) {
+            (Self::Create(old), State::Ready { fingerprint: created, protected: safe, valid: matched, .. },
+                State::Ready { fingerprint, protected, valid, .. })
+                if old.as_ref() != Some(&fingerprint) && created == fingerprint => {
+                // Keep the last observation revocable even if the key changed
+                // protection without changing the public fingerprint.
+                Ok(State::Ready { fingerprint, protected, valid,
+                    creation_unconfirmed: !(safe && matched && protected && valid) })
+            }
+            (Self::Revoke(expected), State::Revoked(Some(written)), State::Revoked(Some(current)))
+                if written == expected && current == expected => Ok(State::Revoked(Some(current))),
             _ => Err(CHANGED),
         }
     }
@@ -176,7 +187,7 @@ impl Manager {
             Page::Mitm.heading("LOCAL CERTIFICATE", "本机证书", 20),
             caption("仅保存在本机。创建不会安装或启用证书；撤销不会移除系统或浏览器中的信任。"),
         ];
-        let mut buttons = row![action("刷新状态", Tone::Panel,
+        let mut buttons = row![action("刷新证书状态", Tone::Panel,
             self.pending.is_none().then(|| event(Action::Refresh)))].spacing(8);
         let (label, fingerprint) = match &self.result {
             None => {
@@ -195,11 +206,15 @@ impl Manager {
                 body = body.push(title(if old.is_some() { "已撤销" } else { "已撤销 · 无旧指纹，不能重新创建" }, 15));
                 (old.as_ref().map(|_| "重新创建"), old.as_deref())
             }
-            Some(Ok(State::Ready { fingerprint, protected, valid })) => {
+            Some(Ok(State::Ready { fingerprint, protected, valid, creation_unconfirmed })) => {
                 body = body.push(title(format!("{} · {}",
                     if *protected { "私钥已保护" } else { "私钥未受保护" },
                     if *valid { "身份校验通过" } else { "身份校验失败" }), 15));
-                if !*protected || !*valid { body = body.push(title("警告：请勿信任此证书。", 16)); }
+                if *creation_unconfirmed {
+                    body = body.push(title("创建未确认。请勿信任此证书，请核对当前指纹后撤销。", 16));
+                } else if !*protected || !*valid {
+                    body = body.push(title("警告：请勿信任此证书。", 16));
+                }
                 (Some("撤销"), Some(fingerprint.as_str()))
             }
         };
@@ -256,7 +271,7 @@ mod tests {
         assert!(matches!(Request::Status.run(&dir), Ok(State::Empty)));
         let create = press(&mut manager, Action::Confirm).unwrap();
         finish(&mut manager, create, &dir);
-        let Some(Ok(State::Ready { fingerprint, protected: true, valid: true })) = &manager.result else {
+        let Some(Ok(State::Ready { fingerprint, protected: true, valid: true, creation_unconfirmed: false })) = &manager.result else {
             panic!("new certificate failed protection checks");
         };
         let first = fingerprint.clone();
@@ -274,6 +289,47 @@ mod tests {
         finish(&mut other, stale, &dir);
         assert!(matches!(other.result, Some(Err(CHANGED))));
         assert!(manager.result == Some(Request::Status.run(&dir)));
+    }
+
+    #[test]
+    fn local_certificate_creation_and_rotation_need_two_protected_observations() {
+        let fingerprint = "a1".repeat(32);
+        let state = |(protected, valid)| State::Ready {
+            fingerprint: fingerprint.clone(), protected, valid, creation_unconfirmed: false,
+        };
+        let flags = [(true, true), (false, true), (true, false), (false, false)];
+        for old in [None, Some("b2".repeat(32))] {
+            for written in flags {
+                for current in flags {
+                    let result = Request::Create(old.clone()).checked(state(written), state(current));
+                    let Ok(State::Ready { fingerprint: actual, protected, valid, creation_unconfirmed }) = result else {
+                        panic!("same identity must remain available for revocation");
+                    };
+                    assert!(actual == fingerprint && (protected, valid) == current);
+                    assert_eq!(creation_unconfirmed, written != (true, true) || current != (true, true));
+                }
+            }
+        }
+        let same = Request::Create(Some(fingerprint.clone())).checked(state(flags[0]), state(flags[0]));
+        assert!(matches!(same, Err(CHANGED)));
+    }
+
+    #[test]
+    fn local_certificate_permission_loss_after_create_keeps_revocation_available() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = private_dir(temp.path()).unwrap();
+        let written = Request::Create(None).run(&dir).unwrap();
+        let key = dir.join("ca.key.der");
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
+        let current = Request::Status.run(&dir).unwrap();
+        let result = Request::Create(None).checked(written, current);
+        assert!(matches!(&result, Ok(State::Ready { protected: false, valid: false, creation_unconfirmed: true, .. })));
+        let mut manager = Manager { result: Some(result), ..Manager::default() };
+        let revoke = reviewed(&mut manager);
+        finish(&mut manager, revoke, &dir);
+        assert!(matches!(manager.result, Some(Ok(State::Revoked(Some(_))))));
+        assert!(!key.exists());
     }
 
     #[test]

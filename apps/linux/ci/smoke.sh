@@ -249,7 +249,7 @@ PY
     fi
     sleep .25
   done
-  /usr/bin/python3 ci/overview.py "$window" "$out" "$theme"
+  /usr/bin/python3 ci/overview.py "$window" "$out" "$theme" "$home/state"
   kill "$pid"
   wait "$pid" || [[ $? == 143 ]]
   trap - EXIT
