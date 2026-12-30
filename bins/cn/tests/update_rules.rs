@@ -8,11 +8,15 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
     thread,
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
+
+#[path = "support/activation.rs"]
+mod activation;
+use activation::Activation;
 
 fn bundle(target: &str) -> Vec<u8> {
     compile_cnrb_bytes(&[RuleSpec {
@@ -175,15 +179,10 @@ fn rejects_tamper_wrong_signer_invalid_source_length_and_cnrb() {
 fn post_load_corruption_rolls_back_and_concurrent_updater_is_excluded() {
     let f = Fixture::new();
     f.seed_active();
-    let mut child = f.offline().stderr(Stdio::piped()).spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while fs::read(f.state.join("active-slot")).unwrap() != b"B" {
-        assert!(child.try_wait().unwrap().is_none() && Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(20));
-    }
+    let child = Activation::start(f.offline(), &f.state, b"B", Duration::from_secs(8));
     failed(f.offline().output().unwrap(), "exclusive updater lock");
     fs::write(f.state.join("slot-b.cnrb"), b"truncated").unwrap();
-    failed(child.wait_with_output().unwrap(), "rolled back");
+    failed(child.wait(), "rolled back");
     f.assert_old();
     assert!(!f.state.join("pending-previous-slot").exists());
 }
