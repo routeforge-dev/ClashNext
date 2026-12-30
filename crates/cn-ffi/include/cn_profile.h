@@ -91,6 +91,7 @@ size_t cn_profile_backup(bool restore, const uint8_t *input, size_t input_len,
                          const uint8_t *password, size_t password_len,
                          uint8_t *out, size_t capacity);
 
+#define CN_MAX_PREFERENCE_VAULT_BYTES 65620u
 /* Memory only, worker thread. Input: local sparse settings JSON (<=64 KiB),
  * or a typed CNS1 preference object (restore, <=65620 bytes). selection is a
  * nonempty JSON array of unique portable keys (<=512 bytes); password 1..1024

@@ -204,6 +204,116 @@ final class ProfileSyncTests: XCTestCase {
     }
 
     @MainActor
+    func testPreferenceDocumentSelectiveAdoptionRecheckAndOfflineUndo() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sender = try await device(root.appendingPathComponent("sender"), local: Self.second)
+        let right = root.appendingPathComponent("receiver")
+        let receiver = try await device(right, local: Self.first)
+        let folder = root.appendingPathComponent("documents", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let source = right.appendingPathComponent("input.yaml")
+        let state = right.appendingPathComponent("settings.json")
+        let password = "preference-test-only"
+        let sent = await sender.saveSettings { settings in
+            settings.routingMode = "global"
+            settings.networkIPv6 = false
+            settings.mixedPort = 9164
+            settings.autoRoute = false
+        }
+        let local = await receiver.saveSettings { settings in
+            settings.routingMode = "rule"
+            settings.mixedPort = 7301
+            settings.ipv6 = true
+        }
+        XCTAssertTrue(sent && local)
+        let original = try Data(contentsOf: state)
+        let session = receiver.sessionRevision
+        let keys: [PortablePreference] = [.routing, .nodes]
+        let output = ProfileBackup.Selection(action: .create, url: folder, session: sender.sessionRevision, preferenceKeys: keys)
+        await sender.transferPreferences(output, password: password)
+        let file = folder.appendingPathComponent(output.filename)
+        let vault = try Data(contentsOf: file)
+        XCTAssertThrowsError(try ProfileBackup.transform(vault, password: password, action: .restore))
+        let opened = try PreferenceBackup.transform(vault, restore: true, keys: keys, password: password)
+        let sparse = try XCTUnwrap(JSONSerialization.jsonObject(with: opened) as? NSDictionary)
+        XCTAssertTrue(sparse.isEqual(to: ["mode":"global", "ipv6":false]))
+        XCTAssertThrowsError(try PreferenceBackup.transform(vault, restore: true, keys: [.aaaa], password: password))
+        await sender.transferPreferences(output, password: password)
+        XCTAssertEqual(try Data(contentsOf: file), vault)
+        let input = ProfileBackup.Selection(action: .restore, url: file, session: session, preferenceKeys: [.nodes])
+        await receiver.transferPreferences(input, password: "wrong")
+        XCTAssertNil(receiver.preferenceReview)
+        await receiver.transferPreferences(input, password: password)
+        let cancelled = try XCTUnwrap(receiver.preferenceReview)
+        XCTAssertNil(cancelled.previous.networkIPv6)
+        XCTAssertEqual(cancelled.selected.networkIPv6, false)
+        XCTAssertFalse(receiver.profileReadyToStart)
+        receiver.discardPreferenceReview()
+        XCTAssertTrue(receiver.profileReadyToStart)
+        for change in ["re-encrypted", "source", "settings", "deleted"] {
+            await receiver.transferPreferences(input, password: password)
+            let current = try XCTUnwrap(receiver.preferenceReview)
+            await receiver.acceptPreferenceReview(id: cancelled.id)
+            XCTAssertEqual(receiver.preferenceReview?.id, current.id)
+            switch change {
+            case "re-encrypted":
+                let replacement = try PreferenceBackup.transform(opened, restore: false, keys: keys, password: password)
+                XCTAssertNotEqual(vault, replacement)
+                try replacement.write(to: file, options: .atomic)
+            case "source": try Self.third.write(to: source, options: .atomic)
+            case "settings": try Data("{}".utf8).write(to: state, options: .atomic)
+            default: try FileManager.default.removeItem(at: file)
+            }
+            await receiver.acceptPreferenceReview(id: current.id)
+            XCTAssertNil(receiver.preferenceReview)
+            XCTAssertFalse(receiver.hasPreferenceUndo)
+            XCTAssertEqual(try Data(contentsOf: state), change == "settings" ? Data("{}".utf8) : original)
+            try vault.write(to: file, options: .atomic)
+            try Self.first.write(to: source, options: .atomic)
+            try original.write(to: state, options: .atomic)
+        }
+        await receiver.transferPreferences(input, password: password)
+        let approved = try XCTUnwrap(receiver.preferenceReview)
+        await receiver.acceptPreferenceReview(id: approved.id)
+        XCTAssertTrue(receiver.hasPreferenceUndo)
+        XCTAssertEqual(receiver.runtimeSettings.networkIPv6, false)
+        XCTAssertEqual(receiver.runtimeSettings.ipv6, true)
+        XCTAssertEqual(receiver.runtimeSettings.mixedPort, 7301)
+        XCTAssertEqual(receiver.runtimeSettings.routingMode, "rule")
+        XCTAssertNil(receiver.runtimeSettings.autoRoute)
+        XCTAssertEqual(try RuntimePreferences(file: state).load().fields, receiver.runtimeSettings)
+        XCTAssertEqual(receiver.currentProfile?.bytes, Self.first)
+        XCTAssertEqual(receiver.sessionRevision, session)
+        XCTAssertFalse(receiver.isLocalRuntimeRunning || receiver.isSystemTunnelConnected)
+        try FileManager.default.removeItem(at: folder)
+        await receiver.reviewPreferenceUndo()
+        let undo = try XCTUnwrap(receiver.preferenceReview)
+        XCTAssertTrue(undo.reverting)
+        await receiver.acceptPreferenceReview(id: undo.id)
+        XCTAssertFalse(receiver.hasPreferenceUndo)
+        XCTAssertNil(receiver.runtimeSettings.networkIPv6)
+        XCTAssertEqual(receiver.runtimeSettings.ipv6, true)
+        XCTAssertEqual(try Data(contentsOf: source), Self.first)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: right.appendingPathComponent("ClashNext.ProfileSync").path))
+        print("CN_APPLE_PREFERENCE_DOCUMENT_RECHECK_UNDO_OK")
+    }
+
+    func testFirstPreferenceSaveCannotReplaceAnInterveningEmptyObject() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let file = root.appendingPathComponent("settings.json")
+        let store = RuntimePreferences(file: file)
+        var snapshot = try store.load()
+        snapshot.fields.networkIPv6 = false
+        let preview = try store.preview(snapshot)
+        try Data("{}".utf8).write(to: file)
+        XCTAssertThrowsError(try store.commit(preview))
+        XCTAssertEqual(try Data(contentsOf: file), Data("{}".utf8))
+    }
+
+    @MainActor
     func testBackupDocumentRoundTripRechecksCiphertextAndUndoNeedsNoProvider() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

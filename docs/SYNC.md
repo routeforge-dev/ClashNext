@@ -94,6 +94,16 @@ retrying: lack of a reply does not mean the server left the object untouched.
 
 ## Selected preferences
 
+On iOS and macOS disconnect first and open **配置同步 → 选择偏好**.
+No items are preselected. **导出偏好** writes a new encrypted file in the
+chosen folder. Only explicitly saved values can be exported. To restore,
+select the keys to take from the file, choose **导入偏好**, then review the
+old and proposed values. **确认导入** checks the encrypted bytes again and
+saves the selected overrides for the next connection. **撤销导入** reviews
+the previous values without reopening the backup, while the same session
+and settings revision are still available. Profile and preference documents
+are separate even though both use the `.cns` extension.
+
 Use a **separate** `.cns` file or WebDAV/S3 object for preferences. A normal
 profile backup never includes them. Choose one or more explicitly saved keys:
 `mode`, `ipv6` (node addresses), `dns.ipv6` (AAAA), `dns.enhanced-mode` or

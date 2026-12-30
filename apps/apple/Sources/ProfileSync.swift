@@ -370,6 +370,7 @@ struct ProfileSyncPlane: View {
     @State private var pickerSession: UUID?
     @State private var selection: ProfileBackup.Selection?
     @State private var pickerNotice: String?
+    @State private var preferencesOpen = false
 
     private var fields: Binding<ProfileSyncRequest> {
         Binding(get: { request }, set: { next in
@@ -398,6 +399,13 @@ struct ProfileSyncPlane: View {
                     Button("从加密文件恢复…") { choose(.restore) }.accessibilityIdentifier("backup-restore")
                 }.buttonStyle(InstrumentButtonStyle()).disabled(!store.canSyncProfile || picking)
                 if let pickerNotice { Text(pickerNotice).font(InstrumentType.text(.caption)) }
+                Button("选择偏好…") {
+                    closeReview()
+                    preferencesOpen = true
+                }
+                .buttonStyle(InstrumentButtonStyle())
+                .disabled(!store.canTransferPreferences || picking)
+                .accessibilityIdentifier("preferences-open")
             }
             // A container identifier overrides the text fields' own AX identifiers on iOS.
             Button {
@@ -496,6 +504,7 @@ struct ProfileSyncPlane: View {
                     .accessibilityIdentifier("sync-undo")
             }
         }
+        .sheet(isPresented: $preferencesOpen) { PreferenceDocumentSheet(store: store) }
         .fileImporter(isPresented: $picking, allowedContentTypes: documentAction == .create ? [.folder] : [.data]) { result in
             guard let session = pickerSession, session == store.sessionRevision, store.canSyncProfile else { return }
             pickerSession = nil
@@ -564,7 +573,7 @@ struct ProfileSyncPlane: View {
 }
 
 @MainActor
-private struct BackupAuthorization: View {
+struct BackupAuthorization: View {
     let selection: ProfileBackup.Selection
     let source: String?
     let cancel: () -> Void
@@ -575,13 +584,21 @@ private struct BackupAuthorization: View {
 
     var body: some View {
         let create = selection.action == .create
+        let preferences = !selection.preferenceKeys.isEmpty
         VStack(alignment: .leading, spacing: 8) {
-            Text(create ? "新建加密备份" : "打开加密备份").font(InstrumentType.text(.headline))
+            Text(preferences ? (create ? "新建偏好备份" : "打开偏好备份") : (create ? "新建加密备份" : "打开加密备份"))
+                .font(InstrumentType.text(.headline))
             if create, let source { Text(verbatim: "当前配置：" + source) }
             Text(verbatim: create ? "保存至：\(selection.url.lastPathComponent) / \(selection.filename)" : "所选文件：\(selection.filename)")
                 .fixedSize(horizontal: false, vertical: true)
-            Text(create ? "仅保存原文，包括注释。不要写入密钥。请另存口令，丢失后无法找回，不会覆盖同名文件。" : "只读验证文件，核对差异并确认后才会更换当前会话。")
-                .font(InstrumentType.text(.caption))
+            if preferences {
+                Text(selection.preferenceKeys.map(\.title).joined(separator: " / "))
+                Text(create ? "只导出已选偏好。请另存口令，丢失后无法找回。" : "只读取已选偏好，确认后才会保存到本机。")
+                    .font(InstrumentType.text(.caption))
+            } else {
+                Text(create ? "仅保存原文，包括注释。不要写入密钥。请另存口令，丢失后无法找回，不会覆盖同名文件。" : "只读验证文件，核对差异并确认后才会更换当前会话。")
+                    .font(InstrumentType.text(.caption))
+            }
             SyncField(title: "独立加密口令", value: $password, id: "backup-password", focus: $focus,
                       next: create ? "backup-repeat" : nil, masked: true)
             if create {

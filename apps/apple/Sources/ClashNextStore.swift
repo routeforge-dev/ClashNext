@@ -582,6 +582,11 @@ final class ClashNextStore {
     private var syncSource = ProfileSync.Source.session("remote")
     private var pendingImportURL: URL?
     private var syncUndo: ProfileSync.Undo?
+    private var preferenceUndo: PreferenceBackup.Undo?
+    private(set) var preferenceReview: PreferenceBackup.Review? {
+        didSet { updateLaunchLease() }
+    }
+    private(set) var preferenceNotice = ""
     private var syncConflictSlot: String?
     private(set) var syncRetry: ProfileSyncRequest.Action?
     private(set) var syncAccessRevoked = false
@@ -705,6 +710,90 @@ final class ClashNextStore {
         } catch {
             syncMessage = "无法确认文件操作，请检查存储权限、网络或可用空间。当前配置未替换。"
         }
+    }
+
+    var canTransferPreferences: Bool { canEditMode && offlineForReview && savedSettings != nil }
+    var hasPreferenceUndo: Bool {
+        guard let preferenceUndo else { return false }
+        return preferenceUndo.session == sessionRevision && savedSettings?.revision == preferenceUndo.revision
+    }
+
+    func transferPreferences(_ selection: ProfileBackup.Selection, password: String) async {
+        guard selection.session == sessionRevision, !selection.preferenceKeys.isEmpty, canTransferPreferences,
+              let snapshot = savedSettings, let context = syncContext, !Task.isCancelled else { return }
+        isCheckingProfile = true
+        preferenceNotice = selection.action == .create ? "正在加密所选偏好…" : "正在验证偏好备份…"
+        defer { isCheckingProfile = false }
+        do {
+            let review = try await PreferenceBackup.transfer(selection, password: password, snapshot: snapshot, context: context)
+            try validateSync(context.ticket)
+            preferenceReview = review
+            preferenceNotice = review == nil ? "已新建 \(selection.filename)。配置和同步记录未变。" : ""
+        } catch is CancellationError {
+            preferenceNotice = ""
+        } catch PreferenceBackup.Failure.unchanged {
+            preferenceNotice = "所选偏好与本机一致，无需修改。"
+        } catch ProfileBackup.Failure.collision {
+            preferenceNotice = "同名文件已存在，未覆盖。请重新选择文件夹。"
+        } catch ProfileBackup.Failure.invalid {
+            preferenceNotice = "请检查独立口令和所选项目。只能使用偏好备份，不能使用配置原文备份。"
+        } catch {
+            preferenceNotice = "未能确认文件或本机版本。请重新载入设置并选择文件。"
+        }
+    }
+
+    func reviewPreferenceUndo() async {
+        guard canTransferPreferences, let undo = preferenceUndo, let snapshot = savedSettings,
+              let context = syncContext else { return }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        do {
+            let review = try await PreferenceBackup.undo(undo, snapshot: snapshot, context: context)
+            try validateSync(context.ticket)
+            preferenceReview = review
+            preferenceNotice = ""
+        } catch {
+            preferenceNotice = "配置或本机设置已变化，无法撤销先前的导入。"
+        }
+    }
+
+    func discardPreferenceReview() {
+        preferenceReview = nil
+        preferenceNotice = ""
+    }
+
+    func acceptPreferenceReview(id: UUID) async {
+        guard !isCheckingProfile, let review = preferenceReview, review.id == id, let context = syncContext else { return }
+        isCheckingProfile = true
+        preferenceNotice = "正在核对偏好版本…"
+        defer { isCheckingProfile = false }
+        do {
+            try validateSync(review.ticket)
+            try await review.recheck(context)
+            try validateSync(review.ticket)
+            guard preferenceReview?.id == id else { return }
+            // No suspension between the final ticket check and the locked local replacement.
+            let saved = try context.preferences.commit(review.preview)
+            savedSettings = saved.snapshot
+            if review.keys.contains(.routing) {
+                nextConnectionMode = review.temporary
+                modePending = false
+                modeFeedback = "已保存，下次连接生效。"
+            }
+            preferenceUndo = review.reverting ? nil : PreferenceBackup.Undo(session: sessionRevision,
+                revision: saved.snapshot.revision, keys: review.keys, previous: review.previous, temporary: review.ticket.temporaryMode)
+            preferenceNotice = review.reverting ? "已撤销导入。仍未连接。" : "已保存所选偏好，下次连接生效。"
+            settingsFeedback = preferenceNotice
+        } catch {
+            guard preferenceReview?.id == id else { return }
+            switch error {
+            case RuntimePreferences.Failure.unconfirmed:
+                preferenceNotice = "保存后无法确认，请重新读取设置。"
+            default:
+                preferenceNotice = "文件、配置或本机设置已变化，未采用。请重新审阅。"
+            }
+        }
+        preferenceReview = nil
     }
 
     func discardSyncReview(id: UUID) {
@@ -1462,7 +1551,7 @@ final class ClashNextStore {
     var hasOnDemandRules: Bool { installedTunnelManager.map { !TunnelOnDemand.isClear($0) } ?? false }
     var profileReadyToStart: Bool {
         sourceDraft == nil && !isCheckingProfile && !pendingSourceEdit && !pendingManagedOpen
-            && pendingReplacementProfile == nil && syncReview == nil
+            && pendingReplacementProfile == nil && syncReview == nil && preferenceReview == nil
     }
 
     var canEnableOnDemand: Bool {
@@ -2052,6 +2141,8 @@ final class ClashNextStore {
         dnsLookup.invalidate()
         syncReview = nil
         syncUndo = nil
+        discardPreferenceReview()
+        preferenceUndo = nil
         syncFormEdited()
         sampleSession = derivedSample || ManagedClashCopy.isSample(profile.bytes)
         openedRevision = managedRevision

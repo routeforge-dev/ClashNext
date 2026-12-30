@@ -1134,11 +1134,43 @@ final class InspectorTests: XCTestCase {
             XCTAssertFalse(app.secureTextFields["backup-password"].firstMatch.exists)
             XCTAssertFalse(app.buttons["sync-confirm"].firstMatch.exists)
         }
+        let open = app.buttons["preferences-open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        tapMakingVisible(open, in: app)
+        let route = app.buttons["preference-mode"].firstMatch
+        let restore = app.buttons["preferences-import"].firstMatch
+        XCTAssertTrue(route.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertFalse(route.isSelected)
+        XCTAssertTrue(restore.exists && !restore.isEnabled)
+        XCTAssertFalse(app.buttons["preferences-export"].firstMatch.isEnabled)
+        for name in ["mode", "ipv6", "dns.ipv6", "dns.enhanced-mode", "dns.x-clashnext-exclude-simple-hostnames"] {
+            let choice = app.buttons["preference-" + name].firstMatch
+            XCTAssertTrue(choice.exists)
+            XCTAssertGreaterThanOrEqual(choice.frame.height, minimumTouchExtent)
+        }
+        route.tap()
+        XCTAssertTrue(route.isSelected && restore.isEnabled && restore.isHittable)
+        XCTAssertFalse(app.buttons["preference-ipv6"].firstMatch.isSelected)
+        capture("Preferences-selected", app: app)
+        restore.tap()
+        let cancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(route.isSelected)
+        XCTAssertFalse(app.secureTextFields["backup-password"].firstMatch.exists)
+        try tapEnabled("preferences-close", in: app)
+        XCTAssertTrue(route.waitForNonExistence(timeout: 5))
+        let back = app.buttons["返回配置"].firstMatch
+        XCTAssertTrue(back.isHittable)
+        XCTAssertGreaterThan(back.frame.width, back.frame.height)
+        capture("Preferences-return", app: app)
         try tapEnabled("返回配置", in: app)
         XCTAssertTrue(counts.waitForExistence(timeout: 10))
         XCTAssertEqual(counts.label, before)
         XCTAssertFalse(app.staticTexts["local-runtime-active-badge"].firstMatch.exists)
         print("CN_APPLE_BACKUP_PICKERS_CANCEL_OK")
+        print("CN_APPLE_PREFERENCE_PICKER_CANCEL_OK")
     }
 
     @MainActor

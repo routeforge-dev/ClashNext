@@ -12,9 +12,11 @@ enum ProfileBackup {
         let action: Action
         let url: URL
         let session: UUID
+        var preferenceKeys: [PortablePreference] = []
 
         var filename: String {
-            action == .create ? "ClashNext-\(id.uuidString.prefix(12)).cns" : url.lastPathComponent
+            let prefix = preferenceKeys.isEmpty ? "ClashNext" : "ClashNext-Preferences"
+            return action == .create ? "\(prefix)-\(id.uuidString.prefix(12)).cns" : url.lastPathComponent
         }
     }
 
@@ -22,8 +24,8 @@ enum ProfileBackup {
         let file: URL
         let digest: String
 
-        func check() throws {
-            guard try ProfileBackup.read(file).sha256Hex == digest else { throw Failure.changed }
+        func check(maximum: Int = ProfileBackup.limit + ProfileBackup.overhead) throws {
+            guard try ProfileBackup.read(file, maximum: maximum).sha256Hex == digest else { throw Failure.changed }
         }
     }
 
@@ -57,7 +59,7 @@ enum ProfileBackup {
         return try body()
     }
 
-    private static func read(_ url: URL) throws -> Data {
+    static func read(_ url: URL, maximum: Int = limit + overhead) throws -> Data {
         guard url.pathExtension.lowercased() == "cns" else { throw Failure.invalid }
         return try withAccess(url) {
             var error: NSError?
@@ -70,7 +72,7 @@ enum ProfileBackup {
                     defer { try? handle.close() }
                     var info = stat()
                     guard fstat(fd, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
-                          info.st_nlink == 1, info.st_size > overhead, info.st_size <= limit + overhead else {
+                          info.st_nlink == 1, info.st_size > overhead, info.st_size <= maximum else {
                         throw Failure.invalid
                     }
                     let data = try handle.read(upToCount: Int(info.st_size) + 1) ?? Data()
@@ -87,7 +89,7 @@ enum ProfileBackup {
         }
     }
 
-    private static func publish(_ data: Data, to selection: Selection) throws {
+    static func publish(_ data: Data, to selection: Selection) throws {
         try withAccess(selection.url) {
             let file = selection.url.appendingPathComponent(selection.filename)
             var error: NSError?
@@ -119,6 +121,7 @@ enum ProfileBackup {
     // Run on the generic executor, keeping the parent's cancellation signal even
     // while the provider is downloading a document or the native call is busy.
     static func transfer(_ selection: Selection, password: String, in context: ProfileSync.Context) async throws -> ProfileSync.Review? {
+        guard selection.preferenceKeys.isEmpty else { throw Failure.invalid }
         try Task.checkCancellation()
         try context.checkSource()
         switch selection.action {
