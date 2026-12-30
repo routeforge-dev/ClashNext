@@ -8,7 +8,7 @@ mod store;
 #[path = "sync_tests.rs"]
 mod tests;
 
-use super::{compare_source, dns, feeds, Dashboard, Draft, Message, Page, Pins, ProxyRuntime, Review, Scope, Source};
+use super::{compare_source, dns, feeds, Comparison, Dashboard, Draft, Message, Page, Pins, ProxyRuntime, Review, Scope, Source};
 use cn_sync::{
     backend::{webpki_roots, Etag, RemoteVault, S3Client, SyncError, WebDavAuth, WebDavClient},
     profile::{sync, Action, Settings, Status},
@@ -214,7 +214,7 @@ pub(super) struct Candidate {
 pub(super) enum Outcome {
     Note(&'static str),
     StagedPush(Arc<Candidate>, Arc<tempfile::TempDir>),
-    Preview(Arc<Candidate>, Review, String),
+    Preview(Arc<Candidate>, Review, Arc<Report>),
 }
 
 fn failure(error: SyncError) -> &'static str {
@@ -311,6 +311,62 @@ impl Transaction {
     }
 }
 
+pub(super) struct Report {
+    effective: String,
+    summary: String,
+    current: Comparison,
+    saved: Option<Comparison>,
+}
+
+impl Report {
+    fn setting<'a>(key: &str, value: &'a str) -> &'a str {
+        match (key, value) {
+            ("log-level", v) => dns::log_level_label(v),
+            (_, "true") => "开启", (_, "false") => "关闭",
+            (_, "fake-ip") => "Fake-IP", (_, "redir-host") => "Redir-Host",
+            (_, v) => v,
+        }
+    }
+
+    fn describe(diff: &Comparison) -> Result<String, &'static str> {
+        use std::fmt::Write;
+        let data = &diff.changes;
+        let old = data["old_mode"].as_str().ok_or(INVALID)?;
+        let new = data["new_mode"].as_str().ok_or(INVALID)?;
+        let mut text = format!("原文模式：{} → {}", super::mode_label(old), super::mode_label(new));
+        for (key, label) in [("nodes", "节点"), ("groups", "策略组")] {
+            let count = |field: &str| data[key][field].as_array().map(Vec::len).ok_or(INVALID);
+            let _ = write!(text, "\n{label}：新增 {} / 移除 {} / 修改 {}", count("added")?, count("removed")?, count("changed")?);
+        }
+        let rules = &data["rules"];
+        let status = if rules["equal"] == true { "未变" }
+            else if rules["order_changed"] == true { "顺序有变" } else { "内容有变" };
+        let _ = write!(text, "\n规则：{} → {} 条 / {status}", rules["old_count"].as_u64().ok_or(INVALID)?,
+                       rules["new_count"].as_u64().ok_or(INVALID)?);
+        if let Some(changes) = data["setting_changes"].as_object() {
+            for (key, pair) in changes {
+                let _ = write!(text, "\n{}：{} → {}", super::field_label(key),
+                    Self::setting(key, pair[0].as_str().ok_or(INVALID)?), Self::setting(key, pair[1].as_str().ok_or(INVALID)?));
+            }
+        }
+        if data["old_profile_id"] != data["new_profile_id"] {
+            text.push_str("\n原文指纹不同，注释等差异未逐项列出。");
+        }
+        Ok(text)
+    }
+
+    fn details(&self) -> String {
+        use std::fmt::Write;
+        let mut text = format!("当前会话 SHA256 {}\n候选 SHA256 {}\n{}",
+            self.current.changes["old_profile_id"].as_str().unwrap_or_default(),
+            self.current.changes["new_profile_id"].as_str().unwrap_or_default(), self.current);
+        if let Some(saved) = &self.saved {
+            let _ = write!(text, "\n本机副本 SHA256 {} → 候选\n{saved}", saved.changes["old_profile_id"].as_str().unwrap_or_default());
+        }
+        text
+    }
+}
+
 impl Candidate {
     fn preview(self) -> Result<Outcome, &'static str> {
         let bytes = self.next.current.clone().ok_or(NO_COPY)?;
@@ -318,17 +374,18 @@ impl Candidate {
         let session = &self.tx.session;
         let (config, ir) = session.settings.compose("clash", &bytes)?;
         let pins = Pins::review(self.tx.store.scope.clone(), &ir)?;
-        let (source, diff) = compare_source(&session.source, "clash", bytes, String::new()).map_err(|_| INVALID)?;
-        let mut report = format!("{} · 端口 {} · {}\n{}\n当前会话 SHA256 {:x}\n候选 SHA256 {:x}\n{diff}",
-            super::mode_label(cn_client::routing_mode_slug(ir.mode)), config.port, config.readback["allow-lan"], config.summary,
-            Sha256::digest(&*session.source.1), Sha256::digest(&*source.1));
-        if session.builtin {
-            if let Some(local) = self.tx.before.current.as_ref().filter(|v| *v != &session.source.1) {
-                let (_, saved_diff) = compare_source(&("clash", local.clone()), "clash", source.1.clone(), String::new())
-                    .map_err(|_| INVALID)?;
-                report.push_str(&format!("\n本机副本 SHA256 {:x} → 候选\n{saved_diff}", Sha256::digest(&**local)));
-            }
-        }
+        let (source, current) = compare_source(&session.source, "clash", bytes, String::new()).map_err(|_| INVALID)?;
+        let effective = format!("本机预览：{} / 端口 {} / {}\n{}",
+            super::mode_label(cn_client::routing_mode_slug(ir.mode)), config.port, config.readback["allow-lan"], config.summary);
+        let mut summary = Report::describe(&current)?;
+        let saved = if let Some(local) = self.tx.before.current.as_ref().filter(|v| session.builtin && *v != &session.source.1) {
+            let (_, copy) = compare_source(&("clash", local.clone()), "clash", source.1.clone(), String::new())
+                .map_err(|_| INVALID)?;
+            summary.push_str("\n\n本机副本与候选的差异\n");
+            summary.push_str(&Report::describe(&copy)?);
+            Some(copy)
+        } else { None };
+        let report = Arc::new(Report { effective, summary, current, saved });
         Ok(Outcome::Preview(Arc::new(self), Review { source, pins, pending_save: false }, report))
     }
 
@@ -390,11 +447,18 @@ pub(super) enum Event {
     Input(usize, Field), Provider(Provider), PathStyle(bool), Clear,
     Start(Operation), Retry,
     Finished(Arc<()>, Result<Arc<Outcome>, &'static str>),
-    Confirm(Arc<()>), Prepared(Arc<()>, Result<Arc<Prepared>, &'static str>),
+    Details(Arc<()>), Confirm(Arc<()>), Prepared(Arc<()>, Result<Arc<Prepared>, &'static str>),
 }
 
 impl fmt::Debug for Event {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("ProfileSync") }
+}
+
+struct Inspection {
+    nonce: Arc<()>,
+    candidate: Arc<Candidate>,
+    report: Arc<Report>,
+    details: Option<String>,
 }
 
 #[derive(Default)]
@@ -406,7 +470,7 @@ pub(super) struct Form {
     retry: Option<Operation>,
     pending: Option<(Arc<()>, Operation)>,
     cancelled: Arc<AtomicBool>,
-    review: Option<(Arc<()>, Arc<Candidate>)>,
+    review: Option<Inspection>,
 }
 
 impl Form {
@@ -422,10 +486,10 @@ impl Form {
         self.note = "";
     }
     fn reviewed(&self, nonce: &Arc<()>, review: &Review) -> Result<Arc<Candidate>, &'static str> {
-        let (token, candidate) = self.review.as_ref().ok_or(STALE)?;
-        if !Arc::ptr_eq(token, nonce) { return Err(STALE); }
-        candidate.authorize(review)?;
-        Ok(candidate.clone())
+        let active = self.review.as_ref().ok_or(STALE)?;
+        if !Arc::ptr_eq(&active.nonce, nonce) { return Err(STALE); }
+        active.candidate.authorize(review)?;
+        Ok(active.candidate.clone())
     }
     fn failed(&mut self, note: &'static str, op: Operation) {
         if note == DENIED { self.fields.clear_auth(); }

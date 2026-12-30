@@ -85,6 +85,22 @@ def row(frame, review=False):
     return None
 
 
+def decision(frame, expanded):
+    y = row(frame, review=True)
+    if not y:
+        return None
+    x = left + (6+7)*14 + 2*(46+8)
+    try:
+        verify_caption(frame.crop((x+14, y-11, x+74, y+11)), chip, '收起详情' if expanded else '技术详情', 14)
+    except AssertionError:
+        return None
+    # Text from the digest and JSON must appear only after an explicit click.
+    below = pixels(frame, (left, y+44, left+660, min(y+159, frame.height-60)), 'ecedef', 50)
+    if expanded and below < 180 or not expanded and below > 80:
+        return None
+    return x+44, y
+
+
 def fields(frame):
     y = row(frame)
     if not y:
@@ -128,10 +144,17 @@ else:
         scroll_end()
         _, y = wait_for('open', row)
         click(left+180, y)
-        preview, y = wait_for('review', lambda frame: row(frame, review=True))
-        assert y < preview.height//2, 'review opened below the working area'
+        preview, (x, y) = wait_for('review', lambda frame: decision(frame, False))
+        assert y+22 < preview.height-60, 'review decision obscured by dock'
         assert not list(slots.glob('*/active'))
         preview.save(out / 'backup-reviewed.png')
+        click(x, y)
+        detail, (x, y) = wait_for('detail', lambda frame: decision(frame, True))
+        detail.save(out / 'backup-details.png')
+        assert not list(slots.glob('*/active'))
+        if not cancel:
+            click(x, y)
+            _, (_, y) = wait_for('collapsed', lambda frame: decision(frame, False))
         click(left+52 if cancel else left+180, y)
         if cancel:
             wait_for('cancel', lambda frame: not row(frame, review=True))
@@ -141,4 +164,5 @@ else:
     assert (saved / 'profile.yaml').read_bytes() == (work / 'from.yaml').read_bytes()
     assert (saved / 'profile.yaml.bak').read_bytes() == (work / 'to.yaml').read_bytes()
     assert (saved / 'profile.yaml.sync.json').is_file() and vault.read_bytes() == encoded
+    print('Linux file review: summary, expanded details, cancelled, reopened collapsed and explicit hide passed')
     print('Linux file backup: second client cancelled, re-read, adopted and retained its prior version')

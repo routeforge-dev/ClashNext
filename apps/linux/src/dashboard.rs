@@ -359,12 +359,24 @@ fn edit_candidate(initial: &str, draft: String) -> Result<Vec<u8>, String> {
     Ok(draft.into_bytes())
 }
 
+struct Comparison {
+    format: &'static str,
+    estimate: String,
+    changes: serde_json::Value,
+}
+
+impl std::fmt::Display for Comparison {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} · CNRB 映像预估 {}\n{:#}", self.format, self.estimate, self.changes)
+    }
+}
+
 fn compare_source(
     old: &Source,
     fmt: &'static str,
     bytes: impl Into<Arc<Vec<u8>>>,
     target: String,
-) -> Result<(Source, String), String> {
+) -> Result<(Source, Comparison), String> {
     let bytes = bytes.into();
     let ir = profile::parse(fmt, &bytes)?;
     let estimate = cn_rules::RuleCatalog::from_profile(&ir, None, None, None)
@@ -377,8 +389,7 @@ fn compare_source(
     if diff["status"] != "ok" {
         return Err("差异分析失败".into());
     }
-    let report = serde_json::to_string_pretty(&diff).map_err(|e| e.to_string())?;
-    Ok(((fmt, bytes), format!("{fmt} · CNRB 映像预估 {estimate}\n{report}")))
+    Ok(((fmt, bytes), Comparison { format: fmt, estimate, changes: diff }))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -4121,7 +4132,7 @@ mod source_tests {
         let candidate = setting_candidate(&old, "mode", "global").unwrap();
         let (preview, report) = compare_source(&old, old.0, candidate, String::new()).unwrap();
         assert_eq!(preview.1.as_slice(), b"mode: 'global' # original\r\nallow-lan: false");
-        assert!(report.contains("\"new_mode\": \"global\""));
+        assert_eq!(report.changes["new_mode"], "global");
         drop(preview);
         assert_eq!(old.1.as_slice(), bytes.as_slice());
         let lan = setting_candidate(&old, "allow-lan", "true").unwrap();
@@ -4141,7 +4152,7 @@ mod source_tests {
         let (candidate, report) = compare_source(&old, old.0, bytes, String::new()).unwrap();
         assert_eq!(candidate.0, old.0);
         assert_eq!(candidate.1.as_slice(), changed.as_bytes());
-        assert!(report.contains("\"new_mode\": \"global\""));
+        assert_eq!(report.changes["new_mode"], "global");
         assert_eq!(old.1.as_slice(), profile::DEFAULT);
     }
 }

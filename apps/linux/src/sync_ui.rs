@@ -1,5 +1,5 @@
 use super::*;
-use crate::dashboard::{action, caption, code_input, hub, input, panel, record, report_text, Tone};
+use crate::dashboard::{action, caption, code_input, hub, input, panel, record, report_text, title, Tone};
 use iced::{widget::{column, row, Column}, Element};
 
 impl Dashboard {
@@ -87,15 +87,19 @@ impl Dashboard {
                         }
                     }
                     Outcome::Preview(candidate, review, report) if self.sync_current(candidate) => {
-                        self.sync.review = Some((nonce, candidate.clone()));
+                        self.sync.review = Some(Inspection { nonce, candidate: candidate.clone(), report: report.clone(), details: None });
                         self.preview = Some(review.clone());
-                        self.profile_report.clone_from(report);
                         self.pin_note = "";
                         self.sync.note = "";
                         return hub::top();
                     }
                     _ => STALE,
                 };
+            }
+            Event::Details(nonce) if !self.reading => {
+                if let Some(active) = self.sync.review.as_mut().filter(|r| Arc::ptr_eq(&r.nonce, &nonce)) {
+                    active.details = active.details.is_none().then(|| active.report.details());
+                }
             }
             Event::Confirm(nonce) if self.sync_ready() => {
                 let Some(review) = self.preview.clone() else { return Task::none(); };
@@ -218,7 +222,7 @@ impl Dashboard {
     }
 
     pub(in crate::dashboard) fn sync_review(&self) -> Option<Column<'_, Message>> {
-        let (nonce, candidate) = self.sync.review.as_ref()?;
+        let Inspection { nonce, candidate, report, details } = self.sync.review.as_ref()?;
         let review = self.preview.as_ref()?;
         let op = candidate.tx.op;
         let (label, note) = match op {
@@ -233,6 +237,8 @@ impl Dashboard {
             Page::Profile.heading("SYNC REVIEW", label, 20),
             caption(format!("{} · {}", candidate.tx.target.label, &candidate.tx.target.id[..12])),
             caption(format!("当前来源：{}。{note}", self.pins.scope.label)),
+            record(column![Page::Profile.tint(title("当前会话与候选的差异", 16)),
+                title(report.summary.as_str(), 15), caption(report.effective.as_str())].spacing(6)),
         ];
         if op != Operation::Compare {
             body = body.push(caption("核对路由和手选，明确的直连规则可能放行流量。确认后仍断开，不启用接管。"))
@@ -243,6 +249,11 @@ impl Dashboard {
             buttons = buttons.push(action(if op == Operation::Undo { "确认离线回退" } else { "确认采用此版本" },
                 Tone::Primary, (self.sync_ready() && !review.pins.blocked()).then(|| Message::Sync(Event::Confirm(nonce.clone())))));
         }
-        Some(column![panel(body.push(buttons).push(caption(self.sync.note)).push(record(report_text(&self.profile_report))))])
+        buttons = buttons.push(action(if details.is_some() { "收起详情" } else { "技术详情" }, Tone::Panel,
+            (!self.reading).then(|| Message::Sync(Event::Details(nonce.clone())))));
+        body = body.push(buttons);
+        if !self.sync.note.is_empty() { body = body.push(caption(self.sync.note)); }
+        if let Some(text) = details { body = body.push(record(report_text(text))); }
+        Some(column![panel(body)])
     }
 }
