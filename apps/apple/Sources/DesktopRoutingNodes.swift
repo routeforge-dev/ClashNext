@@ -179,6 +179,28 @@ struct RoutingExit: View {
     }
 }
 
+// Move a trailing word to the next line before splitting a short place name.
+// Names without a suitable break can wrap normally; the readout has no line cap.
+@MainActor
+private struct RoutingNodeTitle: View {
+    let name: String
+    var lineLimit: Int? = nil
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(verbatim: name).fixedSize()
+            if let space = name.lastIndex(of: " "), space != name.startIndex, name.index(after: space) != name.endIndex {
+                Text(verbatim: name.replacingCharacters(in: space...space, with: "\n")).fixedSize()
+            }
+            Text(verbatim: name).fixedSize(horizontal: false, vertical: true)
+        }
+        .lineLimit(lineLimit)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel(Text(verbatim: name))
+    }
+}
+
 @MainActor
 private struct RoutingCell: View {
     let node: RuntimeNodeSnapshotV2
@@ -189,23 +211,6 @@ private struct RoutingCell: View {
     let select: () -> Void
     @Environment(\.colorScheme) private var scheme
     @State private var hovered = false
-
-    // Prefer a whole trailing word on line two over breaking a short place
-    // name to fill the first line. Long or unspaced names still wrap normally.
-    private var tileTitle: some View {
-        let name = node.name
-        return ViewThatFits(in: .horizontal) {
-            Text(verbatim: name).fixedSize().lineLimit(3)
-            if let space = name.lastIndex(of: " "), space != name.startIndex, name.index(after: space) != name.endIndex {
-                Text(verbatim: name.replacingCharacters(in: space...space, with: "\n")).fixedSize().lineLimit(3)
-            }
-            Text(verbatim: name).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-        }
-        .font(InstrumentType.fixed(narrow ? 12 : 13, weight: .bold))
-        .multilineTextAlignment(.leading)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityLabel(Text(verbatim: name))
-    }
 
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
@@ -224,7 +229,8 @@ private struct RoutingCell: View {
                     Text("EXIT MISMATCH").font(InstrumentPalette.saira(narrow ? 18 : 22, weight: 900, width: 100))
                         .rotationEffect(.degrees(-5)).frame(maxWidth: .infinity).padding(.bottom, 8)
                 }
-                tileTitle
+                RoutingNodeTitle(name: node.name, lineLimit: 3)
+                    .font(InstrumentType.fixed(narrow ? 12 : 13, weight: .bold))
                 if !map {
                     Text("可用性：\(node.routingHealth.rawValue)").font(InstrumentType.text(.caption))
                         .foregroundStyle(palette.inkSecondary)
@@ -310,10 +316,14 @@ private struct RoutingReadout: View {
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         VStack(alignment: .leading, spacing: 12) {
-            InstrumentActionRow {
-                Text(verbatim: node.name).font(InstrumentType.fixed(20, weight: .bold)).accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 8) {
+                RoutingNodeTitle(name: node.name)
+                    .font(InstrumentType.fixed(20, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("node-readout-name")
                 RoutingProtocol(node: node)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("node-readout-protocol")
             }
             ZStack {
                 Circle().inset(by: 4.44).stroke(palette.inkPrimary, style: StrokeStyle(lineWidth: 7.4, dash: [0.89, 3.97]))
