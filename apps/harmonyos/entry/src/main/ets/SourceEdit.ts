@@ -146,6 +146,24 @@ interface RuleCounts {
   new_count: number;
   equal?: boolean;
   order_changed?: boolean;
+  added_lines?: string[];
+  removed_lines?: string[];
+}
+
+function ruleChange(rules: RuleCounts): string {
+  const added = rules.added_lines;
+  const removed = rules.removed_lines;
+  if ((added !== undefined && !Array.isArray(added)) || (removed !== undefined && !Array.isArray(removed)) ||
+      (rules.equal !== undefined && typeof rules.equal !== 'boolean') ||
+      (rules.order_changed !== undefined && typeof rules.order_changed !== 'boolean')) throw new Error('invalid diff');
+  // The bounded lists indicate a change. Never include their private rule text.
+  const edited = (added !== undefined && added.length > 0) || (removed !== undefined && removed.length > 0);
+  if (rules.equal === true) {
+    if (rules.order_changed || edited || rules.old_count !== rules.new_count) throw new Error('invalid diff');
+    return '（未变）';
+  }
+  if (rules.order_changed) return edited || rules.old_count !== rules.new_count ? '（内容和顺序改变）' : '（顺序改变）';
+  return rules.equal === false || edited ? '（内容改变）' : '';
 }
 
 interface ChangeSet {
@@ -955,13 +973,13 @@ export class SourceEdit {
     if (result.origin !== 'offline_profile' || result.status !== 'ok' ||
         (result.schema_version !== 2 && result.schema_version !== 3)) throw new Error('invalid diff');
     if (!validScalar('mode', result.old_mode) || !validScalar('mode', result.new_mode) ||
-        !Number.isSafeInteger(result.rules.old_count) || !Number.isSafeInteger(result.rules.new_count)) {
+        !Number.isSafeInteger(result.rules.old_count) || !Number.isSafeInteger(result.rules.new_count) ||
+        result.rules.old_count < 0 || result.rules.new_count < 0) {
       throw new Error('invalid diff');
     }
     let summary = `路由模式：${routingLabel(result.old_mode)} → ${routingLabel(result.new_mode)}` +
       ` │ 规则数：${result.rules.old_count} → ${result.rules.new_count}`;
-    if (result.rules.order_changed) summary += '（顺序改变）';
-    else if (result.rules.equal === false) summary += '（内容改变）';
+    summary += ruleChange(result.rules);
     summary += changeSummary('策略组', result.groups) + changeSummary('节点', result.nodes);
     const changes = result.setting_changes;
     if (changes !== undefined) {

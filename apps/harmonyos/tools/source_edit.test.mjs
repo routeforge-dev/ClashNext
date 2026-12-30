@@ -1474,6 +1474,28 @@ test('CN36-HARMONYOS local publication failure and racing push preserve the last
   assert.equal(d.state(), before);
 });
 
+test('CN36-HARMONYOS distinguishes simultaneous rule edits and reorder without disclosing lines', () => {
+  const report = JSON.parse(compare());
+  const describe = rules => SourceEdit.describe(JSON.stringify({ ...report, rules: { old_count: 3, new_count: 3, ...rules } }));
+  const edited = { added_lines: ['DOMAIN,private.test,DIRECT'], removed_lines: ['MATCH,REJECT'] };
+  for (const [rules, expected] of [
+    [{ equal: true, order_changed: false }, '未变'],
+    [{ equal: false, order_changed: false, ...edited }, '内容改变'],
+    [{ equal: false, order_changed: true, added_lines: [], removed_lines: [] }, '顺序改变'],
+    [{ equal: false, order_changed: true, ...edited }, '内容和顺序改变'],
+    [{ equal: false, order_changed: true, removed_lines: ['private.test'] }, '内容和顺序改变']
+  ]) {
+    const summary = describe(rules);
+    assert.ok(summary.includes(`规则数：3 → 3（${expected}）`));
+    assert.doesNotMatch(summary, /private|REJECT/);
+  }
+  assert.doesNotMatch(describe({}), /未变|改变/);
+  for (const invalid of [{ equal: true, ...edited }, { equal: true, order_changed: true }, { order_changed: 'false' },
+                          { new_count: -1 }, { removed_lines: 'private.test' }]) {
+    assert.throws(() => describe(invalid), /invalid diff/);
+  }
+});
+
 test('CN36-HARMONYOS privacy: diff reports same-count edits without names or raw provider errors', () => {
   const report = JSON.parse(compare());
   report.rules = { old_count: 2, new_count: 2, equal: false, added_lines: ['private-token'] };
