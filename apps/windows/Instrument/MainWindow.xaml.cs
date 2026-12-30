@@ -54,6 +54,7 @@ public sealed partial class MainWindow : Window
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClashNext")
         };
         InitializeComponent();
+        BindSyncForm();
         BuildConsole();
         ClearRequests();
         DnsName.TextChanging += (_, _) => ResetDnsQuery();
@@ -67,7 +68,7 @@ public sealed partial class MainWindow : Window
         icon.MouseClick += (_, _) => DispatcherQueue.TryEnqueue(() => tray.ShowAtTray());
         AppWindow.Closing += (window, e) => { e.Cancel = !quitting; if (!quitting) _ = Quit(); };
         Surface.Loaded += Loaded;
-        if (!smoke) Activated += (_, args) => SetSubscriptionActivity(args.WindowActivationState != WindowActivationState.Deactivated);
+        if (!smoke) Activated += (_, args) => SetForeground(args.WindowActivationState != WindowActivationState.Deactivated);
         timer.Tick += async (_, _) =>
         {
             if (!busy && !quitting) _ = CheckDueSubscriptions(DateTimeOffset.UtcNow);

@@ -16,18 +16,47 @@ namespace ClashNext.Instrument;
 public sealed partial class MainWindow
 {
     private sealed record SyncDestination(bool S3, string[] Options, string Id, string Label);
-    private (string Operation, string Target, string? Profile, string? Hash)? retrySync;
+    private (string Operation, string Target, string? Profile, string? Hash, string? Account)? retrySync;
 
-    private void SyncProviderChanged(object sender, SelectionChangedEventArgs e)
+    private void BindSyncForm()
     {
-        if (S3Fields == null || VaultPassword == null) return;
-        bool s3 = SyncProvider.SelectedIndex == 1;
-        S3Fields.Visibility = s3 ? Visibility.Visible : Visibility.Collapsed;
-        DavUser.Visibility = s3 ? Visibility.Collapsed : Visibility.Visible;
-        SyncTarget.Text = DavUser.Text = AccessId.Password = StorageSecret.Password = VaultPassword.Password = "";
+        foreach (var field in new[] { SyncTarget, DavUser, SyncRegion, SyncBucket, SyncKey })
+            field.TextChanging += (_, _) => SyncTargetEdited();
+        PathStyle.Checked += (_, _) => SyncTargetEdited();
+        PathStyle.Unchecked += (_, _) => SyncTargetEdited();
+        // Entering a different ID must never reuse the previous account's secrets.
+        // A retry still needs to let the user re-enter the ID after automatic clearing.
+        AccessId.PasswordChanging += (_, _) => StorageSecret.Password = VaultPassword.Password = "";
+        SyncTargetEdited();
+    }
+
+    private void ClearSyncSecrets()
+    {
+        AccessId.Password = StorageSecret.Password = VaultPassword.Password = "";
+    }
+
+    private void SyncTargetEdited()
+    {
+        ClearSyncSecrets();
         retrySync = null;
         SyncRetry.Visibility = Visibility.Collapsed;
         SyncReport.Text = "尚未同步";
+        try { SyncDestinationLabel.Text = Destination().Label; }
+        catch (Exception error) when (error is ArgumentException or UriFormatException)
+        { SyncDestinationLabel.Text = "请先填写有效的 HTTPS 存储目标。"; }
+    }
+
+    private void SyncProviderChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (SyncReport == null) return;
+        bool s3 = SyncProvider.SelectedIndex == 1;
+        S3Fields.Visibility = Show(s3);
+        DavUser.Visibility = Show(!s3);
+        SyncTarget.Header = s3 ? "S3 端点（使用 AWS 区域地址时留空）" : "HTTPS 文件地址";
+        StorageSecret.Header = s3 ? "Secret Access Key" : "WebDAV 密码";
+        SyncTarget.Text = DavUser.Text = SyncRegion.Text = SyncBucket.Text = SyncKey.Text = "";
+        PathStyle.IsChecked = false;
+        SyncTargetEdited();
     }
 
     private SyncDestination Destination()
@@ -50,7 +79,9 @@ public sealed partial class MainWindow
         }
         else args.AddRange(["--target", target, "--username", user]);
         var digest = Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(string.Join("\0", args))));
-        return new(s3, args.ToArray(), digest, $"{(s3 ? "S3" : "WebDAV")} · {uri.IdnHost} · 对象 {digest[..12]}");
+        var host = uri.HostNameType == UriHostNameType.IPv6 ? $"[{uri.IdnHost}]" : uri.IdnHost;
+        if (!uri.IsDefaultPort) host += $":{uri.Port}";
+        return new(s3, args.ToArray(), digest, $"{(s3 ? "S3" : "WebDAV")} · {host} · 对象 {digest[..12]}");
     }
 
     private static ProcessStartInfo SyncCommand(SyncDestination destination, string operation, string path,
@@ -97,7 +128,7 @@ public sealed partial class MainWindow
         retrySync = null;
         SyncRetry.Visibility = Visibility.Collapsed;
         string id = AccessId.Password, secret = StorageSecret.Password, password = VaultPassword.Password;
-        AccessId.Password = StorageSecret.Password = VaultPassword.Password = "";
+        ClearSyncSecrets();
         if (!SyncOffline) { SyncReport.Text = "请先断开连接并恢复系统代理。"; return; }
         if (DnsDirty || dnsUnreadable) { SyncReport.Text = "请先在设置中处理本机覆写。"; return; }
         var selected = profilePath;
@@ -107,11 +138,16 @@ public sealed partial class MainWindow
         var settings = dns;
         SyncDestination destination;
         try { destination = Destination(); }
-        catch (ArgumentException) { SyncReport.Text = "请填写存储目标。仅支持 HTTPS，地址不能含认证信息、查询或片段。"; return; }
+        catch (Exception error) when (error is ArgumentException or UriFormatException)
+        { SyncReport.Text = "请填写存储目标。仅支持 HTTPS，地址不能含认证信息、查询或片段。"; return; }
+        // The persistent slot excludes S3 credentials; a one-shot retry must
+        // nevertheless be bound to the account that authorized the first request.
+        string? Account() => destination.S3 ? Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(id))) : null;
         if (operation == "retry")
         {
-            if (retry is not { } prior || prior.Target != destination.Id || prior.Profile != selected || prior.Hash != reviewed)
-            { SyncReport.Text = "目标或配置已变化，请重新选择同步操作。"; return; }
+            if (retry is not { } prior || prior.Target != destination.Id || prior.Profile != selected ||
+                prior.Hash != reviewed || prior.Account != Account())
+            { SyncReport.Text = "目标、账号或配置已变化，请重新选择同步操作。"; return; }
             operation = prior.Operation;
         }
         if (operation != "undo" && (secret.Length == 0 || password.Length == 0 || destination.S3 && id.Length == 0))
@@ -133,7 +169,7 @@ public sealed partial class MainWindow
             try { return await send(SyncCommand(destination, action, path, id, secret, password)); }
             catch (Exception error) when (error is IOException or InvalidDataException or OperationCanceledException or System.ComponentModel.Win32Exception)
             {
-                retrySync = (operation, destination.Id, selected, reviewed);
+                retrySync = (operation, destination.Id, selected, reviewed, Account());
                 throw;
             }
         }

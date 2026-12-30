@@ -26,7 +26,7 @@ public sealed partial class MainWindow
             await CaptureUnconfigured(theme, commit, Path.Combine(output, "ui-audit"));
             await PickProfile(args[2]);
             ExerciseReadingBoundaries();
-            await ExerciseSyncReview(args[2], theme);
+            await ExerciseSyncReview(args[2], theme, commit, output);
             await ExerciseSourceEdit(args[2]);
             await ExerciseModuleLibrary(args[2]);
             await ExerciseSubscriptionSelections(args[2], theme, commit, output);
@@ -199,14 +199,14 @@ public sealed partial class MainWindow
         int started = 0;
         Task<HttpResponseMessage> Delayed(System.Threading.CancellationToken _) { started++; return pending.Task; }
         Task<HttpResponseMessage> Count(System.Threading.CancellationToken _) { started++; return Task.FromResult(Response(source)); }
-        SetSubscriptionActivity(true);
+        SetForeground(true);
         await CheckDueSubscriptions(now, Count);
         AutomaticSource.IsChecked = true;
         AutomaticSourceClick(AutomaticSource, null!);
-        SetSubscriptionActivity(false);
+        SetForeground(false);
         await CheckDueSubscriptions(now, Count);
         if (started != 0 || first.Current.Attempt != null) throw new InvalidDataException("Refresh without foreground consent");
-        SetSubscriptionActivity(true);
+        SetForeground(true);
         var fetch = CheckDueSubscriptions(now, Delayed);
         await CheckDueSubscriptions(now.AddHours(1), Count);
         SubscriptionList.SelectedIndex = 1;
@@ -1793,6 +1793,7 @@ public sealed partial class MainWindow
         { view, theme, commit, width = bitmap.PixelWidth, height = bitmap.PixelHeight, outerWidth, outerHeight,
             scale = element.XamlRoot.RasterizationScale, source = "WinUI RenderTargetBitmap",
             origin = view switch { "certificate" => "isolated_local_certificate", "subscriptions" => "isolated_subscription_recovery",
+                "sync-destination" => "isolated_profile_sync",
                 "override-protocols" => "offline_settings_preview",
                 "overview-empty" or "navigation-empty" or "flyout-empty" => "unconfigured", _ => "live_runtime" } }));
         if (!visible) throw new InvalidDataException($"Clipped or missing content in {name}");

@@ -15,7 +15,7 @@ public sealed partial class MainWindow
 {
     // Run the packaged cn.exe against a single conditional object. Both clients
     // use the real profile validation, encryption, CLI sidecars and conflict rules.
-    private async Task ExerciseSyncReview(string fixture, string theme)
+    private async Task ExerciseSyncReview(string fixture, string theme, string commit, string output)
     {
         static void Check(bool value, string failure)
         {
@@ -30,8 +30,35 @@ public sealed partial class MainWindow
         Check(SyncFields.IsEnabled && SyncCompare.IsEnabled && SyncUndo.IsEnabled && SyncFields.ActualTheme == Surface.ActualTheme,
             "offline sync controls unavailable");
         var original = await ReadSource();
+        void FillSecrets()
+        {
+            if (SyncProvider.SelectedIndex == 1) AccessId.Password = access;
+            StorageSecret.Password = secret;
+            VaultPassword.Password = password;
+        }
+        void CheckCleared(string reason)
+        {
+            Check(StorageSecret.Password == "" && VaultPassword.Password == "" && AccessId.Password == "", reason);
+        }
         DavUser.Text = "operator";
-        SyncTarget.Text = "https://dav.invalid/private-object";
+        SyncTarget.Text = "https://dav.invalid:8443/private-object";
+        Check(SyncDestinationLabel.Text.Contains("dav.invalid:8443") && Private(SyncDestinationLabel.Text), "WebDAV display");
+        FillSecrets();
+        SyncTarget.Text = "https://another.invalid/private-object";
+        CheckCleared("WebDAV host retained old credentials");
+        await RunSync("status", _ => throw new Exception("credentials sent to changed host"));
+        Check(SyncReport.Text.Contains("存储凭据"), "missing reauthorization");
+        FillSecrets();
+        DavUser.Text = "new-user";
+        CheckCleared("account retained old credentials");
+        FillSecrets();
+        OpenPage(0);
+        CheckCleared("navigation left passwords visible");
+        OpenPage(3);
+        FillSecrets();
+        SetForeground(false);
+        CheckCleared("deactivation retained passwords");
+        SetForeground(true);
         var dav = SyncCommand(Destination(), "status", fixture, "", secret, password);
         Check(dav.Environment["CN_WEBDAV_PASSWORD"] == secret && dav.Environment["CN_SYNC_PASSWORD"] == password &&
             !dav.ArgumentList.Contains(secret) && !dav.ArgumentList.Contains(password), "WebDAV secret in arguments");
@@ -99,10 +126,44 @@ public sealed partial class MainWindow
         try
         {
             SyncProvider.SelectedIndex = 1;
+            foreach (var field in new[] { SyncTarget, SyncBucket, SyncKey, SyncRegion })
+            {
+                FillSecrets();
+                field.Text = "changed";
+                CheckCleared("S3 destination retained secrets");
+            }
+            FillSecrets();
+            PathStyle.IsChecked = true;
+            CheckCleared("S3 addressing retained secrets");
+            FillSecrets();
+            AccessId.Password = "different";
+            Check(AccessId.Password == "different" && StorageSecret.Password == "" && VaultPassword.Password == "",
+                "S3 account change retained passwords or erased the new ID");
             SyncRegion.Text = "test-1";
             SyncBucket.Text = "cn-test";
+            SyncKey.Text = "backup.cns";
+            SyncTarget.Text = "https://storage.example.invalid:8443";
+            var savedSize = AppWindow.Size;
+            await ResizeCaptureWindow(500, 900);
+            await WaitForLayout(SyncPull);
+            ScrollTo(SyncDestinationLabel);
+            await Task.Yield();
+            Surface.UpdateLayout();
+            var firstButton = SyncPull.TransformToVisual(SyncPanel).TransformPoint(default);
+            var secondButton = SyncCompare.TransformToVisual(SyncPanel).TransformPoint(default);
+            Check(SyncDestinationLabel.Text.Contains("storage.example.invalid:8443") && !SyncDestinationLabel.IsTextTrimmed &&
+                Private(SyncDestinationLabel.Text) && SyncPull.ActualHeight >= 44 && SyncCompare.ActualHeight >= 44 &&
+                firstButton.X >= 0 && firstButton.X + SyncPull.ActualWidth <= secondButton.X &&
+                secondButton.X + SyncCompare.ActualWidth <= SyncPanel.ActualWidth + .5, "narrow sync destination clipped");
+            CheckCleared("capture contains a credential");
+            await Capture(Surface, "sync-destination", theme, commit, output, AppWindow.Size.Width, AppWindow.Size.Height,
+                (_, _) => {
+                    var top = SyncDestinationLabel.TransformToVisual(Scroller).TransformPoint(default).Y;
+                    var bottom = SyncCompare.TransformToVisual(Scroller).TransformPoint(default).Y + SyncCompare.ActualHeight;
+                    return top >= -.5 && bottom <= Scroller.ActualHeight + .5;
+                });
+            await ResizeCaptureWindow(savedSize.Width, savedSize.Height);
             SyncKey.Text = "private-object";
-            PathStyle.IsChecked = true;
             SyncTarget.Text = "https://" + address;
             var destination = Destination();
             var root = Path.Combine(smokeDirectory, "Sync", destination.Id);
@@ -145,6 +206,23 @@ public sealed partial class MainWindow
                 await File.ReadAllTextAsync(peer) == original, "independent client did not receive selected source");
             var local = original + "\n# private-note\n";
             Check(await PreviewEdit(original, local, Accept), "local edit not selected");
+            Interlocked.Exchange(ref failPut, 1);
+            await Run("push");
+            Check(SyncRetry.Visibility == Visibility.Visible, "missing failure recovery");
+            int requestsBeforeRetry = requests;
+            AccessId.Password = "otherAccount";
+            StorageSecret.Password = secret;
+            VaultPassword.Password = password;
+            await RunSync("retry", _ => throw new Exception("stale S3 retry sent"));
+            CheckCleared("rejected retry retained credentials");
+            Check(SyncReport.Text.Contains("账号") && requests == requestsBeforeRetry && Current() == first,
+                "S3 retry changed account or advanced baseline");
+            Interlocked.Exchange(ref failPut, 1);
+            await Run("push");
+            Check(SyncRetry.Visibility == Visibility.Visible, "missing retry before target edit");
+            SyncKey.Text = "different";
+            Check(SyncRetry.Visibility == Visibility.Collapsed && retrySync == null, "old retry survived a target change");
+            SyncKey.Text = "private-object";
             Interlocked.Exchange(ref failPut, 1);
             await Run("push");
             Check(SyncRetry.Visibility == Visibility.Visible && Current() == first && revision == 1 && await ReadSource() == local,
@@ -222,6 +300,7 @@ public sealed partial class MainWindow
             SyncRegion.Text = SyncBucket.Text = SyncKey.Text = "";
             PathStyle.IsChecked = false;
             OpenPage(0);
+            Console.WriteLine($"sync-destination/{theme}: narrow window, host and port, account-bound retry, edits, navigation and focus cleanup passed");
             Console.WriteLine($"sync-review/{theme}: two clients, cancel, stale session/file/baseline/remote, failed publish, retry, offline undo, conflict compare and privacy passed");
         }
         finally { stop.Cancel(); await server; }
