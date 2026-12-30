@@ -1,9 +1,11 @@
 //! App preferences are never written back to the input profile.
 use super::{profile_bytes, profile_dir, Format};
 use cn_client::runtime_config::{compose_with_state, parse_settings, read_settings, RuntimeConfig, SETTINGS_LIMIT};
-use cn_client::runtime_config::{settings_revision, SettingsFiles};
+use cn_client::runtime_config::{settings_revision, SettingsFiles, SettingsLock};
 use serde_json::{json, Value};
 use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}};
+
+pub(crate) mod preferences;
 
 impl Format {
     pub(crate) fn config_name(self) -> &'static str {
@@ -194,33 +196,86 @@ impl ModeStore for Input {
     }
 }
 
-fn save(args: SetArgs, apply: Option<(&ProxyRuntime, RoutingMode)>) -> Result<Value, String> {
-    let input = args.input;
-    let source = fs::canonicalize(&input.profile).map_err(|_| "cannot open profile")?;
-    let dir = fs::canonicalize(profile_dir(&input.settings_file)).map_err(|_| "invalid settings directory")?;
-    let path = dir.join(input.settings_file.file_name().ok_or("invalid settings path")?);
-    if path == source || fs::canonicalize(&path).is_ok_and(|p| p == source) {
-        return Err("settings must be separate from the subscription".into());
-    }
-    let _global_lock = if let Some(shared) = &input.global_settings_file {
-        let global_path = fs::canonicalize(shared).map_err(|_| "cannot open global settings")?;
-        if global_path == source || global_path == path || fs::canonicalize(&path).is_ok_and(|p| p == global_path) {
-            return Err("global settings must use a separate file".into());
+const CONFLICT: &str = "settings conflict: not saved";
+
+struct Edit<'a> {
+    input: &'a Input,
+    source: PathBuf,
+    path: PathBuf,
+    existing: bool,
+    original: Value,
+    bytes: Vec<u8>,
+    global: Option<Value>,
+    _lock: SettingsLock,
+    _global_lock: Option<SettingsLock>,
+}
+
+impl<'a> Edit<'a> {
+    fn open(input: &'a Input) -> Result<Self, String> {
+        let source = fs::canonicalize(&input.profile).map_err(|_| "cannot open profile")?;
+        let dir = fs::canonicalize(profile_dir(&input.settings_file)).map_err(|_| "invalid settings directory")?;
+        let path = dir.join(input.settings_file.file_name().ok_or("invalid settings path")?);
+        if path == source || fs::canonicalize(&path).is_ok_and(|p| p == source) {
+            return Err("settings must be separate from the subscription".into());
         }
-        Some(cn_client::runtime_config::lock_settings(&global_path, Some(&source))?)
-    } else { None };
-    let _lock = cn_client::runtime_config::lock_settings(&path, Some(&source))?;
-    let existing = path.try_exists().map_err(|_| "cannot inspect settings")?;
-    if apply.is_some() && !existing { return Err("settings conflict: not saved".into()); }
-    let original = local_or_empty(&path)?;
-    let bytes = profile_bytes(&input.profile)?;
-    let format = input.format.config_name();
-    let global = input.global()?;
-    let revision = revision_for(format, &bytes, global.as_ref(), &original);
+        let global_lock = if let Some(shared) = &input.global_settings_file {
+            let global_path = fs::canonicalize(shared).map_err(|_| "cannot open global settings")?;
+            if global_path == source || global_path == path || fs::canonicalize(&path).is_ok_and(|p| p == global_path) {
+                return Err("global settings must use a separate file".into());
+            }
+            Some(cn_client::runtime_config::lock_settings(&global_path, Some(&source))?)
+        } else { None };
+        let lock = cn_client::runtime_config::lock_settings(&path, Some(&source))?;
+        let existing = path.try_exists().map_err(|_| "cannot inspect settings")?;
+        let original = local_or_empty(&path)?;
+        let bytes = profile_bytes(&input.profile)?;
+        let global = input.global()?;
+        Ok(Self { input, source, path, existing, original, bytes, global, _lock: lock, _global_lock: global_lock })
+    }
+
+    fn revision(&self, local: &Value) -> String {
+        revision_for(self.input.format.config_name(), &self.bytes, self.global.as_ref(), local)
+    }
+
+    fn compose(&self, local: &Value) -> Result<RuntimeConfig, String> {
+        self.input.compose(&self.bytes, &layers(self.global.as_ref(), local))
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.path.try_exists().map_err(|_| "cannot inspect settings")? != self.existing
+            || fs::canonicalize(&self.input.profile).map_err(|_| CONFLICT)? != self.source
+            || profile_bytes(&self.input.profile)? != self.bytes
+            || local_or_empty(&self.path)? != self.original || self.input.global()? != self.global {
+            return Err(CONFLICT.into());
+        }
+        Ok(())
+    }
+
+    fn publish(&self, local: &Value) -> Result<(), String> {
+        let data = serde_json::to_vec(local).map_err(|_| "invalid settings")?;
+        if data.len() > SETTINGS_LIMIT { return Err("settings too large".into()); }
+        let mut tmp = tempfile::NamedTempFile::new_in(profile_dir(&self.path)).map_err(|_| "cannot stage settings")?;
+        tmp.write_all(&data).and_then(|_| tmp.as_file().sync_all()).map_err(|_| "cannot write settings")?;
+        self.check()?;
+        if self.existing {
+            tmp.persist(&self.path).map_err(|_| "cannot replace settings")?;
+        } else {
+            tmp.persist_noclobber(&self.path).map_err(|_| "settings changed")?;
+        }
+        let saved = read_settings(&self.path).map_err(|_| "settings replaced; readback failed")?;
+        if &saved != local { return Err("settings replaced; readback mismatch".into()); }
+        Ok(())
+    }
+}
+
+fn save(args: SetArgs, apply: Option<(&ProxyRuntime, RoutingMode)>) -> Result<Value, String> {
+    let edit = Edit::open(&args.input)?;
+    if apply.is_some() && !edit.existing { return Err(CONFLICT.into()); }
+    let revision = edit.revision(&edit.original);
     if args.expect_revision.as_ref().is_some_and(|token| token != &revision) {
         return Err("settings conflict: not saved".into());
     }
-    let mut local = original.clone();
+    let mut local = edit.original.clone();
     let map = local.as_object_mut().ok_or("invalid settings")?;
     if args.inherit {
         if map.remove(&args.key).is_none() {
@@ -231,35 +286,22 @@ fn save(args: SetArgs, apply: Option<(&ProxyRuntime, RoutingMode)>) -> Result<Va
             .map_err(|_| "use a JSON value or --inherit")?;
         map.insert(args.key.clone(), value);
     }
-    let result = input.compose(&bytes, &layers(global.as_ref(), &local))?;
+    let result = edit.compose(&local)?;
     if apply.is_some_and(|(_, mode)| result.ir.mode != mode) { return Err("invalid candidate mode".into()); }
     if args.preview {
-        let before = input.compose(&bytes, &layers(global.as_ref(), &original))?;
+        let before = edit.compose(&edit.original)?;
         return Ok(json!({"status":"preview", "key":args.key, "revision":revision,
-            "changed":original != local, "inherited":args.inherit, "before":before.effective,
+            "changed":edit.original != local, "inherited":args.inherit, "before":before.effective,
             "effective":result.effective, "runtime_revision":result.revision(), "applied":false}));
     }
-    let data = serde_json::to_vec(&local).map_err(|_| "invalid settings")?;
-    if data.len() > SETTINGS_LIMIT { return Err("settings too large".into()); }
-    let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|_| "cannot stage settings")?;
-    tmp.write_all(&data).and_then(|_| tmp.as_file().sync_all()).map_err(|_| "cannot write settings")?;
-    if profile_bytes(&input.profile)? != bytes || local_or_empty(&path)? != original || input.global()? != global {
-        return Err("settings conflict: not saved".into());
-    }
-    if existing {
-        tmp.persist(&path).map_err(|_| "cannot replace settings")?;
-    } else {
-        tmp.persist_noclobber(&path).map_err(|_| "settings changed")?;
-    }
-    let saved = read_settings(&path).map_err(|_| "settings replaced; readback failed")?;
-    if saved != local { return Err("settings replaced; readback mismatch".into()); }
+    edit.publish(&local)?;
     if let Some((runtime, mode)) = apply {
         runtime.set_routing_mode(mode);
         let actual = runtime.routing_mode();
         return Ok(json!({"status":"saved", "mode":actual, "applied":actual == mode,
-            "revision":revision_for(format, &bytes, global.as_ref(), &saved)}));
+            "revision":edit.revision(&local)}));
     }
     Ok(json!({"status":"saved", "key":args.key, "inherited":args.inherit,
-              "revision":revision_for(format, &bytes, global.as_ref(), &saved),
+              "revision":edit.revision(&local),
               "runtime_revision":result.revision(), "effective":result.effective, "applied":false}))
 }
