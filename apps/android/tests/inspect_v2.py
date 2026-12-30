@@ -1555,7 +1555,7 @@ def main():
                    'storage denial S3:', 'storage denial WebDAV:',
                    'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'VPN route requirements:', 'VPN preflight:', 'local certificate:',
-                   'cron grants:', 'rule plans:', 'module library:', 'module remote:', 'module rewrite:', 'session rewrite:'):
+                   'cron grants:', 'cron failures:', 'rule plans:', 'module library:', 'module remote:', 'module rewrite:', 'session rewrite:'):
         entry = next((line for line in reversed(notes) if marker in line), None)
         if not entry:
             raise RuntimeError(f'Missing fixture instrumentation result: {marker}')

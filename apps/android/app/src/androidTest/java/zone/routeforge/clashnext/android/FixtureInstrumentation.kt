@@ -1214,6 +1214,24 @@ class FixtureInstrumentation : Instrumentation() {
         stopped.stop()
         check(stopped.commit(reply, true).isEmpty())
         check(runCatching { stopped.execute(input) }.isFailure)
+        for ((body, expected) in listOf("for (;;) {}" to "timeout", "throw Error('private-guest-error')" to "execution",
+            "${'$'}done(['界'.repeat(50000), '界'.repeat(50000)])" to "size")) {
+            val code = "${'$'}persistentStore.write('sensitive','key'); ${'$'}notification.post('private'); " + body
+            val failed = CronSession(code, "* * * * *")
+            val failure = failed.execute(checkNotNull(failed.prepare(now)))
+            check(failure.getString("status") == "script_error" && failure.getString("reason") == expected)
+            check(!failure.has("effects") && !failure.toString().contains("private"))
+            check(failed.commit(failure, true).isEmpty() && failed.prepare(now.plusSeconds(1)) == null)
+            check(when (expected) {
+                "timeout" -> "超时" in failed.status
+                "size" -> "大小限制" in failed.status
+                else -> failed.status == "脚本执行失败"
+            })
+            val subsequent = org.json.JSONObject(checkNotNull(failed.prepare(now.plusMinutes(1))).decodeToString())
+            check(subsequent.getLong("last_attempt") == now.toEpochSecond() / 60)
+            check(subsequent.getJSONObject("input").getJSONObject("store").length() == 0)
+        }
+        android.util.Log.i("ClashNextVPN", "cron failures: timeout, execution and byte limit classified without effects")
         val grants = CronGrants()
         grants.allowNetwork(true)
         grants.editEndpoint("https://1.1.1.1/status")
