@@ -54,11 +54,11 @@ def transfer(proxy, origin, number):
             return len(request), len(payload)
 
 
-def capture(window, out, theme, page, accept, y=None, *, ready=None):
+def capture(window, out, theme, page, accept, y=None, *, ready=None, prefix=''):
     if y is not None:
         subprocess.run(['xdotool', 'mousemove', '--window', window, '55', str(y), 'click', '1',
                         'mousemove', '--window', window, '125', '50'], check=True)
-    path = out / f'{page}-{theme}.png'
+    path = out / f'{prefix}{page}-{theme}.png'
     palette = [tuple(bytes.fromhex(c)) for c in PALETTES[theme].split()]
     end = time.monotonic() + 10
     while True:
@@ -251,12 +251,12 @@ def exercise(binary, out, theme, rollover):
                 downloaded += down
             # No exit probe ran: every completed connection must stay hatched
             # slate, never take its policy's colour on the measured exit dial.
-            capture(window, out, theme, prefix + 'closed-exits', lambda p: p[7] > 8000 and max(p[:7]) < 1000)
-            capture(window, out, theme, prefix + 'policy-wheel', lambda p: min(p) > 50)
+            capture(window, out, theme, 'closed-exits', lambda p: p[7] > 8000 and max(p[:7]) < 1000, prefix=prefix)
+            capture(window, out, theme, 'policy-wheel', lambda p: min(p) > 50, prefix=prefix)
             # Traffic, DNS and Rules are fixed destinations in the first two
             # groups. Visit DNS between the ledgers so no previous frame can pass.
-            daily = capture(window, out, theme, prefix + 'daily-traffic', lambda p: p[0] > 150 and p[3] > 30
-                            and sum(n > 40 for n in p) >= 4, 180)
+            daily = capture(window, out, theme, 'daily-traffic', lambda p: p[0] > 150 and p[3] > 30
+                            and sum(n > 40 for n in p) >= 4, 180, prefix=prefix)
             sample = json.loads(ledger.read_bytes())
             expected = []
             if rollover:
