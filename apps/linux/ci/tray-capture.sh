@@ -898,3 +898,27 @@ echo "$text"
 jq -e '. == {"allow-lan":false}' "$settings" >/dev/null
 cmp "$work/lan.yaml" "$work/original.yaml"
 echo 'LXQt LAN recovery: no listener until confirmation, SOCKS on restart, unsafe inheritance kept local-only.'
+
+# Both X11 sessions use local profiles and separate config roots. Neither
+# profile nor the backup password is shared through provider metadata.
+mkdir -m 700 "$work/portable"
+cp default.yaml "$work/portable/from.yaml"
+sed 's/^mode: rule$/mode: global/' default.yaml > "$work/portable/to.yaml"
+phrase=$(openssl rand -hex 12)
+for mode in save restore; do
+  kill "$app"
+  wait "$app" || [[ $? == 143 ]]
+  opts=(--profile "$work/portable/from.yaml")
+  if [[ $mode == restore ]]; then opts=(--dark --profile "$work/portable/to.yaml"); fi
+  XDG_CONFIG_HOME="$work/portable/$mode" "$binary" "${opts[@]}" --listen 127.0.0.1:0 &
+  app=$!
+  activate_window '^ClashNext$'
+  xdotool key alt+1
+  sleep .4
+  disconnect
+  sleep 1
+  printf '%s' "$phrase" | /usr/bin/python3 ci/backup.py "$window" "$mode" "$work/portable" "$out"
+done
+unset phrase
+cmp default.yaml "$work/portable/from.yaml"
+grep -qx 'mode: global' "$work/portable/to.yaml"

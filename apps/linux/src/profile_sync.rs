@@ -1,5 +1,7 @@
 //! Manual encrypted sync. Workers may contact the vault and prepare a private
 //! snapshot, but only the window can publish it and switch the detached runtime.
+#[path = "sync_file.rs"]
+mod file;
 #[path = "sync_store.rs"]
 mod store;
 #[cfg(test)]
@@ -48,10 +50,18 @@ impl Operation {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Provider {
+    #[default]
+    WebDav,
+    S3,
+    File,
+}
+
 #[derive(Clone, Default)]
 struct Fields {
     values: [String; 8],
-    s3: bool,
+    provider: Provider,
     path_style: bool,
 }
 
@@ -79,6 +89,7 @@ impl Fields {
 
     fn target(&self) -> Result<Target, &'static str> {
         let [url, user, region, bucket, key, ..] = &self.values;
+        if self.provider == Provider::File { return file::target(url); }
         let (url, user, region, bucket, key) = (url.trim(), user.trim(), region.trim(), bucket.trim(), key.trim());
         if self.values.iter().any(|v| v.len() > 8192 || v.chars().any(char::is_control))
             || url.contains(['@', '?', '#', '\\']) || url.chars().any(char::is_whitespace)
@@ -86,8 +97,8 @@ impl Fields {
                 || reqwest::Url::parse(url).map_err(|_| ADDRESS)?.host().is_none())) { return Err(ADDRESS); }
         // Retain the destination IDs and opaque Settings written by the former
         // CLI adapter. The references are identifiers, not credential values.
-        let mut args = vec![if self.s3 { "s3" } else { "webdav" }];
-        let (path, credential_ref, label) = if self.s3 {
+        let mut args = vec![if self.provider == Provider::S3 { "s3" } else { "webdav" }];
+        let (path, credential_ref, label) = if self.provider == Provider::S3 {
             if region.is_empty() || bucket.is_empty() || key.is_empty() || key.contains(['?', '#', '\\'])
                 || !region.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
                 || !bucket.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) {
@@ -114,10 +125,14 @@ impl Fields {
             settings: Settings { provider: args[0].into(), path, enabled: true, credential_ref: credential_ref.into() } })
     }
 
-    fn connect(&self) -> Result<Box<dyn RemoteVault>, &'static str> {
+    fn connect(&self, op: Operation) -> Result<Box<dyn RemoteVault>, &'static str> {
         let [url, user, region, bucket, key, id, secret, password] = &self.values;
-        if secret.is_empty() || !(1..=cn_sync::MAX_PASSWORD_LEN).contains(&password.len()) { return Err(AUTH); }
-        if self.s3 {
+        if !(1..=cn_sync::MAX_PASSWORD_LEN).contains(&password.len()) { return Err("请输入独立同步加密口令，最多 1024 字节。"); }
+        if self.provider == Provider::File {
+            return Ok(Box::new(file::Backup::open(url, op == Operation::Push)?));
+        }
+        if secret.is_empty() { return Err(AUTH); }
+        if self.provider == Provider::S3 {
             let region = region.trim();
             let origin = if url.trim().is_empty() { format!("https://s3.{region}.amazonaws.com") } else { url.trim().to_owned() };
             let client = S3Client::with_roots(&origin, region, bucket.trim(), key.trim(), self.path_style,
@@ -255,15 +270,25 @@ impl Transaction {
             Operation::Inspect => Action::Inspect,
             _ => return Err(FAILED),
         };
-        // Only a read-only comparison may ignore the local baseline. It can
-        // neither promote a reused ETag nor issue a write.
-        let scratch = if self.op == Operation::Compare { self.store.scratch(None, None)? }
+        // Standalone backups never update an existing object. A restore is
+        // explicitly reviewed, even when it differs from the current session.
+        let file = self.target.settings.provider == "file";
+        let scratch = if file {
+            self.store.scratch(selected.filter(|_| self.op == Operation::Push), None)?
+        } else if self.op == Operation::Compare { self.store.scratch(None, None)? }
             else { self.store.scratch(selected, self.before.baseline.as_ref())? };
         let checked = Checked { remote, tx: &self, pulled: Cell::new(None) };
         let result = sync(&checked, &scratch.path().join(PROFILE), self.target.settings.clone(),
-            password, action).map_err(failure)?;
+            password, action).map_err(|error| if file { file::failure(error) } else { failure(error) })?;
         let pulled = checked.pulled.into_inner();
         self.check()?;
+        if file && self.op == Operation::Push {
+            return match result {
+                Status::Pushed => Ok(Outcome::Note(file::SAVED)),
+                Status::Conflict => Err(file::EXISTS),
+                _ => Err(file::IO),
+            };
+        }
         match result {
             Status::Conflict => return Ok(Outcome::Note(CONFLICT)),
             Status::LocalChanged => return Ok(Outcome::Note("本地有更改，远端未变。")),
@@ -326,12 +351,17 @@ impl Candidate {
             // provider can reuse an ETag, or advance it without changing the bytes.
             let (tag, digest) = self.pulled.as_ref().ok_or(STALE)?;
             if session.cancelled.load(Ordering::Acquire) { return Err(STALE); }
-            let latest = remote.ok_or(STALE)?.get().map_err(|error| match failure(error) {
-                NETWORK => RECHECK_NETWORK,
-                note => note,
+            let file = self.tx.target.settings.provider == "file";
+            let latest = remote.ok_or(STALE)?.get().map_err(|error| {
+                if file { return file::failure(error); }
+                match failure(error) {
+                    NETWORK => RECHECK_NETWORK,
+                    note => note,
+                }
             })?;
-            let (bytes, revision) = latest.ok_or(REMOTE_CHANGED)?;
-            if revision != *tag || Sha256::digest(&bytes)[..] != digest[..] { return Err(REMOTE_CHANGED); }
+            let changed = if file { file::CHANGED } else { REMOTE_CHANGED };
+            let (bytes, revision) = latest.ok_or(changed)?;
+            if revision != *tag || Sha256::digest(&bytes)[..] != digest[..] { return Err(changed); }
             if session.cancelled.load(Ordering::Acquire) { return Err(STALE); }
         }
         let stage = if self.tx.op == Operation::Reopen { None } else { Some(self.tx.store.prepare(&self.next)?) };
@@ -355,7 +385,7 @@ pub(super) struct Prepared {
 
 #[derive(Clone)]
 pub(super) enum Event {
-    Input(usize, Field), Provider(bool), PathStyle(bool), Clear,
+    Input(usize, Field), Provider(Provider), PathStyle(bool), Clear,
     Start(Operation), Retry,
     Finished(Arc<()>, Result<Arc<Outcome>, &'static str>),
     Confirm(Arc<()>), Prepared(Arc<()>, Result<Arc<Prepared>, &'static str>),
@@ -423,7 +453,7 @@ async fn run(session: Session, fields: Fields, op: Operation) -> Result<Arc<Outc
     worker(move || {
         let tx = Transaction::open(session, fields.target()?, op)?;
         if op.offline() { return tx.offline(); }
-        tx.transfer(&*fields.connect()?, fields.values[7].as_bytes())
+        tx.transfer(&*fields.connect(op)?, fields.values[7].as_bytes())
     }).await
 }
 

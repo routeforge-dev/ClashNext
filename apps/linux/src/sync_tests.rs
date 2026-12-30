@@ -30,7 +30,7 @@ impl RemoteVault for Object {
 
 fn fields(s3: bool) -> Fields {
     let mut f = Fields::default();
-    f.s3 = s3;
+    f.provider = if s3 { Provider::S3 } else { Provider::WebDav };
     f.values = [if s3 { "https://store.example.org" } else { "https://dav.example.org/a/test.cns" },
         "test-only-account", "us-east-1", "cn-backups", "profile.cns", "test-only-id", "test-only-secret", PASS].map(str::to_owned);
     f
@@ -243,6 +243,79 @@ async fn linux_sync_review_https_rechecks_etag_and_bytes_before_adoption_on_both
 }
 
 #[tokio::test]
+async fn linux_sync_file_creation_restore_recheck_and_detached_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let media = root.join("user storage");
+    fs::create_dir(&media).unwrap();
+    let path = media.join("profile.cns");
+    let mut form = Fields::default();
+    form.provider = Provider::File;
+    form.change(0, path.to_str().unwrap().to_owned());
+    form.change(7, PASS.into());
+    let tx = |profile, op| Transaction::open(session(root, profile), form.target().unwrap(), op).unwrap();
+    let export = form.connect(Operation::Push).unwrap();
+    let restore = form.connect(Operation::Pull).unwrap();
+    let initial = tx(A, Operation::Push);
+    let store = initial.store.clone();
+    assert!(matches!(initial.transfer(&*export, PASS.as_bytes()), Ok(Outcome::Note(file::SAVED))));
+    assert!(store.snapshot().unwrap() == Snapshot::default());
+    assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+    let encoded = fs::read(&path).unwrap();
+    assert!(encoded.starts_with(b"CNS1") && cn_sync::decrypt(&encoded, PASS.as_bytes()).unwrap() == A);
+    assert!(matches!(tx(B, Operation::Push).transfer(&*export, PASS.as_bytes()), Err(file::EXISTS)));
+    assert!(matches!(export.put(&encoded, None), Err(SyncError::Conflict)));
+    assert_eq!(fs::read_dir(&media).unwrap().count(), 1);
+    assert!(tx(B, Operation::Pull).transfer(&*restore, b"wrong").is_err());
+    let pull = || review(tx(B, Operation::Pull).transfer(&*restore, PASS.as_bytes()).unwrap());
+    let (old, shown) = pull();
+    fs::write(&path, cn_sync::encrypt(C, PASS.as_bytes()).unwrap()).unwrap();
+    assert!(matches!(old.prepare(&shown, Some(&*restore)), Err(file::CHANGED)));
+    assert!(store.snapshot().unwrap() == Snapshot::default());
+    let (new, reviewed) = pull();
+    let adopted = adopt(&new, &reviewed, Some(&*restore));
+    assert!(adopted.current.as_deref().unwrap().as_slice() == C && adopted.previous.as_deref().unwrap().as_slice() == B);
+    let checkpoint = std::str::from_utf8(adopted.baseline.as_ref().unwrap()).unwrap();
+    assert!(!checkpoint.contains(PASS) && !checkpoint.contains("user storage"));
+    fs::rename(&media, root.join("unmounted")).unwrap();
+    let (undo, previous) = review(tx(C, Operation::Undo).offline().unwrap());
+    let reverted = adopt(&undo, &previous, None);
+    assert!(reverted.current == adopted.previous && reverted.baseline == adopted.baseline);
+}
+
+#[tokio::test]
+async fn linux_sync_file_rejects_aliases_oversize_tampering_and_unsafe_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for path in ["relative.cns", "https://example.org/file.cns", "/tmp/../bad.cns", "/path/file.yaml", "/bad\nname.cns"] {
+        assert!(file::target(path).is_err());
+    }
+    let path = root.join("copy.cns");
+    let name = path.to_str().unwrap();
+    let input = file::Backup::open(name, false).unwrap();
+    let output = file::Backup::open(name, true).unwrap();
+    let secret = b"secret: test-only\nrules: ['MATCH,REJECT']\n";
+    let tx = |profile, op| Transaction::open(session(root, profile), file::target(name).unwrap(), op).unwrap();
+    assert!(matches!(tx(secret, Operation::Push).transfer(&output, PASS.as_bytes()), Err(INVALID)));
+    assert!(!path.exists());
+    let other = root.join("other.cns");
+    let mut vault = cn_sync::encrypt(A, PASS.as_bytes()).unwrap();
+    fs::write(&other, &vault).unwrap();
+    symlink(&other, &path).unwrap();
+    assert!(input.get().is_err() && output.put(&vault, None).is_err());
+    fs::remove_file(&path).unwrap();
+    fs::hard_link(&other, &path).unwrap();
+    assert!(input.get().is_err());
+    fs::remove_file(&path).unwrap();
+    assert!(fs::read(&other).unwrap() == vault);
+    *vault.last_mut().unwrap() ^= 1;
+    fs::write(&path, &vault).unwrap();
+    assert!(tx(B, Operation::Pull).transfer(&input, PASS.as_bytes()).is_err());
+    fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(cn_sync::MAX_VAULT_LEN as u64 + 1).unwrap();
+    assert!(matches!(input.get(), Err(SyncError::InvalidVault)));
+}
+
+#[tokio::test]
 async fn linux_sync_review_private_s3_webdav_raw_yaml_retry_and_reject_secret_or_symlink() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -253,7 +326,7 @@ async fn linux_sync_review_private_s3_webdav_raw_yaml_retry_and_reject_secret_or
     for s3 in [false, true] {
         form.fields = fields(s3);
         let target = form.fields.target().unwrap();
-        assert!(form.fields.connect().is_ok());
+        assert!(form.fields.connect(Operation::Push).is_ok());
         ids.push(target.id.clone());
         let mut active = session(root, A);
         fs::write(&active.settings_path, br#"{"mixed-port":8199}"#).unwrap();
