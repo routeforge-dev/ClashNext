@@ -13,7 +13,7 @@ export function certificateWorker(filesDir: string, request: string): string {
 }
 
 @Concurrent
-export function remoteModuleWorker(dir: string, path: string, importScope: string, sourceRevision: string,
+export function remoteModuleWorker(dir: string, path: string | ArrayBuffer, importScope: string, sourceRevision: string,
   request: string, expected: string): string {
   const profile = moduleProfile(path, importScope, sourceRevision);
   if (!fs.lstatSync(dir).isDirectory()) throw new Error('directory');
@@ -26,12 +26,50 @@ export function remoteModuleWorker(dir: string, path: string, importScope: strin
 }
 
 @Concurrent
-export function rewriteWorker(dir: string, path: string, importScope: string, sourceRevision: string,
+export function rewriteWorker(dir: string, path: string | ArrayBuffer, importScope: string, sourceRevision: string,
   revision: string, test: boolean, input: string): string {
   const profile = moduleProfile(path, importScope, sourceRevision);
   return reviewRewrites(test ? input : null, revision, (request: ArrayBuffer, expected: string): string => {
     return core.moduleLibrary(dir, profile, request, expected);
   }, encodeText);
+}
+
+@Concurrent
+export function backupWorker(restore: boolean, data: ArrayBuffer, key: ArrayBuffer): ArrayBuffer {
+  try {
+    return core.profileBackup(restore, data, key);
+  } finally {
+    new Uint8Array(key).fill(0);
+    if (!restore) new Uint8Array(data).fill(0);
+  }
+}
+
+// Only system picker URIs reach these workers. No path is derived from them.
+@Concurrent
+export function readBackupWorker(uri: string): ArrayBuffer {
+  if (!uri.startsWith('file://')) throw new Error('invalid document');
+  const vault = readProfile(uri, 8 * 1024 * 1024 + 61);
+  if (vault.byteLength <= 61) throw new Error('invalid document');
+  return vault;
+}
+
+@Concurrent
+export function writeBackupWorker(uri: string, vault: ArrayBuffer): string {
+  if (!uri.startsWith('file://') || vault.byteLength <= 61 || vault.byteLength > 8 * 1024 * 1024 + 61) {
+    throw new Error('invalid document');
+  }
+  // Do not open with TRUNC: the provider may have returned a pre-existing file.
+  const file = fs.openSync(uri, fs.OpenMode.READ_WRITE | fs.OpenMode.APPEND);
+  try {
+    file.tryLock(true);
+    const stat = fs.statSync(file.fd);
+    if (!stat.isFile() || stat.size !== 0 || fs.writeSync(file.fd, vault) !== vault.byteLength) throw new Error('not empty');
+    fs.fsyncSync(file.fd);
+    if (fs.statSync(file.fd).size !== vault.byteLength) throw new Error('write not confirmed');
+  } finally {
+    fs.closeSync(file);
+  }
+  return revisionOf(readProfile(uri, 8 * 1024 * 1024 + 61));
 }
 
 export interface SyncRequest {
