@@ -357,7 +357,7 @@ pub struct ProxyRuntime {
     session_probes: RwLock<Option<crate::prober::SessionProbes>>,
     kill_switch: AtomicBool,
     kill_switch_tripped: AtomicBool,
-    probe_stop: tokio::sync::watch::Sender<()>,
+    traffic_stop: tokio::sync::watch::Sender<()>,
     rewrites: RwLock<crate::rewrite_session::RewriteSession>,
     mitm_authority: RwLock<Option<Arc<crate::mitm::MitmAuthority>>>,
     asn_table: RwLock<Arc<AsnTable>>,
@@ -403,7 +403,7 @@ impl ProxyRuntime {
             session_probes: RwLock::default(),
             kill_switch: AtomicBool::new(false),
             kill_switch_tripped: AtomicBool::new(false),
-            probe_stop: tokio::sync::watch::channel(()).0,
+            traffic_stop: tokio::sync::watch::channel(()).0,
             rewrites: RwLock::default(),
             mitm_authority: RwLock::new(None),
             asn_table: RwLock::new(Arc::new(AsnTable::default())),
@@ -1047,7 +1047,7 @@ impl ProxyRuntime {
         let _guard = self.session_probes.write();
         self.kill_switch.store(enabled, Ordering::Release);
         if !enabled {
-            self.kill_switch_tripped.store(false, Ordering::Release);
+            self.resume_traffic();
         }
     }
 
@@ -1069,7 +1069,7 @@ impl ProxyRuntime {
             }
             self.kill_switch_tripped.store(true, Ordering::Release);
             probes.take();
-            self.probe_stop.send_replace(());
+            self.traffic_stop.send_replace(());
         }
         let closed = self.close_all_connections();
         self.telemetry.record_event(
@@ -1083,20 +1083,30 @@ impl ProxyRuntime {
     /// Explicit user-confirmed recovery from a tripped Kill Switch while keeping it armed.
     pub fn reset_kill_switch(&self) {
         let _guard = self.session_probes.write();
-        self.kill_switch_tripped.store(false, Ordering::Release);
+        self.resume_traffic();
     }
 
-    // Subscribe once per request or batch. Reset must not revive previously queued dials.
-    pub(crate) fn probe_guard(&self) -> tokio::sync::watch::Receiver<()> {
-        self.probe_stop.subscribe()
+    // Called under the same lock as a trip. Never resume a handshake accepted
+    // while blocked. A redundant reset must not interrupt a healthy session.
+    fn resume_traffic(&self) {
+        if self.kill_switch_tripped() {
+            self.traffic_stop.send_replace(());
+            self.kill_switch_tripped.store(false, Ordering::Release);
+        }
+    }
+
+    // Subscribe before queuing work. A receiver keeps its previous version even
+    // if trip and reset both happen before a task gets its first poll.
+    pub(crate) fn traffic_guard(&self) -> tokio::sync::watch::Receiver<()> {
+        self.traffic_stop.subscribe()
     }
 
     async fn run_probe<F: Future>(&self, probe: F) -> Option<F::Output> {
-        self.run_guarded_probe(self.probe_guard(), probe).await
+        self.run_guarded(self.traffic_guard(), probe).await
     }
 
-    pub(crate) async fn run_guarded_probe<F: Future>(
-        &self, mut stop: tokio::sync::watch::Receiver<()>, probe: F,
+    pub(crate) async fn run_guarded<F: Future>(
+        &self, mut stop: tokio::sync::watch::Receiver<()>, work: F,
     ) -> Option<F::Output> {
         if self.kill_switch_tripped() {
             return None;
@@ -1104,13 +1114,15 @@ impl ProxyRuntime {
         tokio::select! {
             biased;
             _ = stop.changed() => None,
-            result = probe => Some(result),
+            result = work => Some(result),
         }
     }
 
     /// Voluntary user disconnect closes active sessions without tripping the Kill Switch.
     pub fn voluntary_disconnect(&self) -> usize {
-        self.session_probes.write().take();
+        let mut probes = self.session_probes.write();
+        probes.take();
+        self.traffic_stop.send_replace(());
         self.close_all_connections()
     }
 
@@ -3442,16 +3454,20 @@ impl ProxyRuntime {
         payload: &[u8],
         deadline: Duration,
     ) -> Result<Vec<u8>, Reply> {
-        match self
-            .dispatch_udp_datagram(request, src_port, payload, deadline)
-            .await?
-        {
-            UdpDispatch::Reply(bytes) => Ok(bytes),
-            UdpDispatch::SnellQuic(dispatch) => timeout(deadline, dispatch.exchange(payload))
-                .await
-                .map_err(|_| Reply::GeneralFailure)?
-                .map_err(|error| error.reply),
-        }
+        // A standalone L3 exchange has no Mixed connection or TUN worker to
+        // cancel it. Keep deferred QUIC I/O inside the same lifetime as routing.
+        self.run_guarded(self.traffic_guard(), async {
+            match self.dispatch_udp_datagram(request, src_port, payload, deadline).await? {
+                UdpDispatch::Reply(bytes) => Ok(bytes),
+                UdpDispatch::SnellQuic(dispatch) => timeout(deadline, dispatch.exchange(payload))
+                    .await
+                    .map_err(|_| Reply::GeneralFailure)?
+                    .map_err(|error| error.reply),
+            }
+        }).await.unwrap_or_else(|| {
+            self.telemetry.record_rejected();
+            Err(Reply::NotAllowed)
+        })
     }
 
     pub(crate) async fn dispatch_udp_datagram(
@@ -3461,6 +3477,10 @@ impl ProxyRuntime {
         payload: &[u8],
         deadline: Duration,
     ) -> Result<UdpDispatch, Reply> {
+        if self.kill_switch_tripped() {
+            self.telemetry.record_rejected();
+            return Err(Reply::NotAllowed);
+        }
         let policy = self.policy.load_full();
         let dns = self.dns();
         let port = request.port;

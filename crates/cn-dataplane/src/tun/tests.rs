@@ -272,6 +272,63 @@ async fn tun_dns_protection_denial_prevents_udp_egress() {
 }
 
 #[tokio::test]
+async fn kill_switch_discards_queued_tun_frames_and_restarts_the_same_udp_tuple() {
+    let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let destination = peer.local_addr().unwrap();
+    let client = "192.0.2.2:56001".parse().unwrap();
+    let packet = |bytes: &[u8]| encode_udp_reply(destination, client, bytes, MTU).unwrap();
+    let profile = import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
+    let rt = ProxyRuntime::from_profile(&profile).unwrap();
+    rt.set_kill_switch(true);
+    let engine = UserspaceTunEngine::start(rt.clone(), MTU as u16, &Handle::current()).unwrap();
+    let mut buf = [0; MTU];
+    timeout(WAIT, async {
+        engine.send_packet(&packet(b"first")).unwrap();
+        let (n, source) = peer.recv_from(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"first");
+        peer.send_to(b"old reply", source).await.unwrap();
+        while engine.output.lock().packets.is_empty() { tokio::task::yield_now().await; }
+        // No yield between queueing and resetting: the actor sees both events together.
+        engine.send_packet(&packet(b"queued")).unwrap();
+        rt.trip_kill_switch("lost route");
+        engine.send_packet(&packet(b"blocked")).unwrap();
+        rt.reset_kill_switch();
+        assert_eq!(engine.recv_packet(&mut buf), Err(QueueError::Again));
+        engine.send_packet(&packet(b"new")).unwrap();
+        let (n, source) = peer.recv_from(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"new");
+        peer.send_to(b"fresh", source).await.unwrap();
+        let reply = recv(&engine).await;
+        assert_eq!(IpPacket::parse(&reply).unwrap().udp().unwrap().1, b"fresh");
+        engine.send_packet(&packet(b"before disconnect")).unwrap();
+        rt.voluntary_disconnect();
+        assert!(!rt.kill_switch_tripped());
+        engine.send_packet(&packet(b"after disconnect")).unwrap();
+        let (n, _) = peer.recv_from(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"after disconnect");
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn kill_switch_rejects_both_dns_transports_before_tun_admission() {
+    let profile = import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
+    let rt = ProxyRuntime::from_profile(&profile).unwrap();
+    rt.set_kill_switch(true);
+    let (output, mut replies) = mpsc::channel(8);
+    let mut stack = Stack::new(rt.clone(), MTU, output).unwrap();
+    rt.trip_kill_switch("dns unavailable");
+    for (source, destination, kind) in [("192.0.2.2:56001", "192.0.2.53:53", 1),
+        ("[2001:db8::2]:56001", "[2001:db8::53]:53", 28)] {
+        let key = FlowKey { source: source.parse().unwrap(), destination: destination.parse().unwrap() };
+        stack.ingress(tcp_packet(key, 42, 0, 0x02, &[]));
+        stack.ingress(encode_udp_reply(key.destination, key.source, &dns_query(kind), MTU).unwrap());
+    }
+    assert!(stack.tcp.is_empty() && stack.udp.is_empty());
+    assert!(matches!(replies.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    assert_eq!(rt.snapshot().rejected_connections, 4);
+}
+
+#[tokio::test]
 async fn drop_group_discards_syn_and_udp_before_allocating_flows() {
     let profile = import_clash_yaml("proxy-groups: [{name: Block, type: select, proxies: [REJECT-DROP, REJECT]}]\nrules: ['MATCH,Block']").unwrap();
     let rt = ProxyRuntime::from_profile(&profile).unwrap();

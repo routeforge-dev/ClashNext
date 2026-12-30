@@ -284,7 +284,7 @@ impl SessionProbes {
         if targets.is_empty() || targets.values().any(|url| ParsedHttpTarget::parse(url).is_err()) {
             return None;
         }
-        let stop = runtime.probe_guard();
+        let stop = runtime.traffic_guard();
         let runtime = Arc::downgrade(runtime);
         let grant = Arc::new(());
         let current = Arc::downgrade(&grant);
@@ -338,7 +338,7 @@ impl ProxyRuntime {
         exit_check_url: Option<&str>,
         timeout_dur: Duration,
     ) -> Result<DetailedProbeReport, ProbeError> {
-        let stop = self.probe_guard();
+        let stop = self.traffic_guard();
         self.probe_with_policy(self.policy_arc(), target_name, url_str, exit_check_url, timeout_dur, stop).await
     }
 
@@ -482,7 +482,7 @@ impl ProxyRuntime {
         });
 
         // The exit lookup belongs to the same operation, even after the RTT is known.
-        self.run_guarded_probe(stop, ACTIVE_PROBE.scope((), async {
+        self.run_guarded(stop, ACTIVE_PROBE.scope((), async {
             let started = tokio::time::Instant::now();
             let mut report = match timeout(timeout_dur, probe_fut).await {
                 Ok(result) => result?,
@@ -609,7 +609,7 @@ impl ProxyRuntime {
         exit_check_url: Option<&str>,
         timeout_dur: Duration,
     ) -> Value {
-        let stop = self.probe_guard();
+        let stop = self.traffic_guard();
         let targets: Vec<String> = match target {
             Some(t) => vec![t.to_owned()],
             None => {
@@ -669,7 +669,7 @@ impl ProxyRuntime {
     }
 
     async fn probe_health_round(&self, override_url: Option<&str>) {
-        let stop = self.probe_guard();
+        let stop = self.traffic_guard();
         let policy = self.policy_arc();
         for (name, group_url) in policy.outbounds.auto_probe_targets() {
             // A replacement can reuse the name with a different server. Both the
