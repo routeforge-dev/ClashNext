@@ -1,4 +1,5 @@
 import type { ProfileSession } from './SourceEdit';
+import type { DnsSettings, PreferenceState, SettingsPreview } from './DnsSettings';
 
 export interface BackupSource {
   readonly session: ProfileSession;
@@ -77,6 +78,88 @@ export class BackupDocuments {
       this.previous = previous;
       this.previousRevision = previousRevision;
       this.replaced = previous ? review.candidate.session : undefined;
+    } finally {
+      if (review === this.pending) this.cancel();
+    }
+  }
+}
+
+export interface PreferenceReview {
+  readonly undo: boolean;
+  readonly before: PreferenceState;
+  readonly candidate: DnsSettings;
+  readonly after: string;
+  readonly preview: SettingsPreview;
+  readonly selection: string;
+  readonly expires: number;
+}
+
+interface PreferenceUndo {
+  readonly keys: string[];
+  readonly patch: string;
+  readonly revision: string;
+}
+
+// Unlike profile recovery, preference imports never publish a new source. The
+// single undo entry holds only the old sparse selection and a post-write digest.
+export class PreferenceDocuments {
+  private previous?: PreferenceUndo;
+  private pending?: PreferenceReview;
+  private file: string = '';
+  private confirming: boolean = false;
+
+  canUndo(): boolean { return !!this.previous; }
+
+  cancel(): void {
+    this.pending = undefined;
+    this.file = '';
+    this.confirming = false;
+  }
+
+  reset(): void {
+    this.cancel();
+    this.previous = undefined;
+  }
+
+  review(before: PreferenceState, keys: string[], patch: string, file: string,
+    preview: (value: DnsSettings) => SettingsPreview, digest: (text: string) => string): PreferenceReview {
+    this.cancel();
+    if (!file) throw new Error('missing preference file');
+    const candidate = before.settings.withPreferences(keys, patch);
+    if (candidate.json() === before.settings.json()) throw new Error('unchanged preferences');
+    this.pending = { undo: false, before: before, candidate: candidate, after: digest(candidate.json()),
+      preview: preview(candidate), selection: JSON.stringify(keys), expires: Date.now() + 120000 };
+    this.file = file;
+    return this.pending;
+  }
+
+  undo(before: PreferenceState, preview: (value: DnsSettings) => SettingsPreview,
+    digest: (text: string) => string): PreferenceReview {
+    this.cancel();
+    const previous = this.previous;
+    if (!previous) throw new Error('no previous preferences');
+    const candidate = before.checked(previous.revision).withPreferences(previous.keys, previous.patch, true);
+    this.pending = { undo: true, before: before, candidate: candidate, after: digest(candidate.json()),
+      preview: preview(candidate), selection: JSON.stringify(previous.keys), expires: Date.now() + 120000 };
+    return this.pending;
+  }
+
+  async confirm(review: PreferenceReview, selected: () => string[], current: () => boolean,
+    reread: () => Promise<string>, save: (review: PreferenceReview) => boolean): Promise<void> {
+    if (review !== this.pending || this.confirming) throw new Error('expired review');
+    this.confirming = true;
+    const valid = (): boolean => review === this.pending && Date.now() < review.expires &&
+      JSON.stringify(selected()) === review.selection && current();
+    try {
+      if (!valid()) throw new Error('stale preferences');
+      const file = review.undo ? '' : await reread();
+      if (!valid() || this.file !== file) throw new Error('changed preference review');
+      const keys = selected().slice();
+      const previous: PreferenceUndo | undefined = review.undo ? undefined : {
+        keys: keys, patch: review.before.settings.preferences(keys, false), revision: review.after
+      };
+      if (!save(review)) throw new Error('preference save failed');
+      this.previous = previous;
     } finally {
       if (review === this.pending) this.cancel();
     }

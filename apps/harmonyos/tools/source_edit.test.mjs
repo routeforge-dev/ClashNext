@@ -10,12 +10,12 @@ import { DraftUndo, SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Sele
   readModules, RemoteModuleReview, reviewRewrites, RewriteReview } from '../entry/src/main/ets/SourceEdit.ts';
 import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, SAVED_PENDING,
   SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation, vpnBlockMessage, launchFailure,
-  stagedVpnBlock } from '../entry/src/main/ets/DnsSettings.ts';
+  stagedVpnBlock, preferenceSelection, PreferenceState } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
 import { cardDisplay, cardPolicy, MAX_AGE, publicationPhase, releasePhase, vpnReply } from '../entry/src/main/ets/ConnectionState.ts';
 import { CardRefresh } from '../entry/src/main/ets/widget/CardRefresh.ts';
 import { SyncCredentials, SyncSlot, syncStatus } from '../entry/src/main/ets/SyncSlot.ts';
-import { BackupDocuments } from '../entry/src/main/ets/BackupDocuments.ts';
+import { BackupDocuments, PreferenceDocuments } from '../entry/src/main/ets/BackupDocuments.ts';
 import { LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
 import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
 import { checkAddress, SubscriptionBody, SUBSCRIPTION_LIMIT, REFRESH_INTERVAL, Subscriptions } from '../entry/src/main/ets/Subscriptions.ts';
@@ -2063,6 +2063,107 @@ const report = {
   settings: { ...inheritedDns, ...origins({}), mode: { source: 'inherited', value: 'rule' }, 'dns.ipv6': { source: 'local', value: false } }
 };
 const preview = settings => settings.preview(base, bytes, () => JSON.stringify(report));
+
+test('CN39-HARMONYOS preferences distinguish false from inheritance and reject unselected fields', () => {
+  const state = DnsSettings.parse('{"mixed-port":7891,"dns.ipv6":false,"dns.listen":"127.0.0.1:1053"}');
+  const keys = ['mode', 'dns.ipv6'];
+  assert.equal(state.preferences(keys, false), '{"dns.ipv6":false}');
+  assert.equal(state.preferences(['dns.ipv6']), '{"dns.ipv6":false}');
+  assert.throws(() => state.preferences(keys), /inherited/);
+  for (const invalid of [[], ['mode', 'mode'], ['mixed-port'], ['dns.listen'], ['dns.nameserver'], ['allow-lan'], ['__proto__']]) {
+    assert.throws(() => preferenceSelection(invalid), /selection/);
+    assert.throws(() => state.preferences(invalid), /selection/);
+    assert.throws(() => state.withPreferences(invalid, '{}'), /selection/);
+  }
+  for (const patch of ['{}', '{"mode":"rule","ipv6":false}', '{"mode":"rule","mixed-port":1}',
+    '{"mode":"rule","mode":"direct"}', '{"mode":"follow"}', '{"mode":false}']) {
+    assert.throws(() => state.withPreferences(['mode'], patch));
+  }
+  const applied = state.withPreferences(keys, '{"mode":"direct","dns.ipv6":true}');
+  assert.deepEqual(JSON.parse(applied.json()), { 'mixed-port': 7891, 'dns.ipv6': true, mode: 'direct', 'dns.listen': '127.0.0.1:1053' });
+  assert.equal(applied.withPreferences(keys, state.preferences(keys, false), true).json(), state.json());
+});
+
+test('CN39-HARMONYOS pending preferences expire and reject cancellation, changed session or selection during read', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const docs = new PreferenceDocuments();
+  const state = new PreferenceState(undefined, sourceHash);
+  const keys = () => ['dns.ipv6'];
+  const begin = () => docs.review(state, keys(), '{"dns.ipv6":false}', 'file-a', preview, sourceHash);
+  let session = true;
+  let selected = keys();
+  for (const change of [() => docs.cancel(), () => { session = false; }, () => { selected = ['ipv6']; },
+    () => t.mock.timers.tick(120000)]) {
+    session = true;
+    selected = keys();
+    const pending = begin();
+    await assert.rejects(docs.confirm(pending, () => selected, () => session,
+      async () => { change(); return 'file-a'; }, unexpected), /changed preference review/);
+    await assert.rejects(docs.confirm(pending, keys, offline, unexpected, unexpected), /expired/);
+    assert.equal(docs.canUndo(), false);
+  }
+  const old = begin();
+  const fresh = begin();
+  await assert.rejects(docs.confirm(old, keys, offline, unexpected, unexpected), /expired/);
+  await assert.rejects(docs.confirm(fresh, keys, offline, async () => 'file-a', () => false), /save failed/);
+  assert.equal(docs.canUndo(), false);
+});
+
+test('CN39-HARMONYOS settings versions guard missing versus empty, external edits and undo without media', async t => {
+  const device = syncDevice(t);
+  await adoptSync(device, syncReply(base, 'remote-v1'));
+  const checkpoint = device.state();
+  const path = join(device.files, 'dns-settings.json');
+  const media = join(device.cache, 'selected.cns');
+  writeFileSync(media, 'selected ciphertext');
+  const file = async () => digest(readFileSync(media));
+  const read = () => new PreferenceState(existsSync(path) ? readFileSync(path, 'utf8') : undefined, sourceHash);
+  const docs = new PreferenceDocuments();
+  const keys = () => ['dns.ipv6'];
+  const candidate = value => value.preview(base, bytes, () => JSON.stringify({ ...report,
+    settings: { ...report.settings, ...origins(JSON.parse(value.json())),
+      'dns.ipv6': { source: value.mode === 'follow' ? 'inherited' : 'local', value: value.mode === 'on' } } }));
+  const begin = async () => docs.review(read(), keys(), '{"dns.ipv6":false}', await file(), candidate, sourceHash);
+  const save = review => {
+    let replaced = false;
+    review.before.settings.save(review.candidate, candidate, offline,
+      () => read().checked(replaced ? review.after : review.before.revision), text => {
+        device.io.replace(path, text);
+        replaced = true;
+      }, review.preview);
+    return true;
+  };
+  const missing = await begin();
+  writeFileSync(path, '{}');
+  await assert.rejects(docs.confirm(missing, keys, offline, file, save), /stale settings/);
+  const empty = await begin();
+  rmSync(path);
+  await assert.rejects(docs.confirm(empty, keys, offline, file, save), /stale settings/);
+  assert.equal(existsSync(path), false);
+  const changed = await begin();
+  const before = { 'mixed-port': 8000, ipv6: true };
+  writeFileSync(path, JSON.stringify(before));
+  await assert.rejects(docs.confirm(changed, keys, offline, file, save), /stale settings/);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), before);
+  const reordered = await begin();
+  writeFileSync(path, '{"ipv6":true,"mixed-port":8000}');
+  await assert.rejects(docs.confirm(reordered, keys, offline, file, save), /stale settings/);
+  await docs.confirm(await begin(), keys, offline, file, save);
+  const applied = readFileSync(path, 'utf8');
+  assert.deepEqual(JSON.parse(applied), { ...before, 'dns.ipv6': false });
+  rmSync(media);
+  const undo = docs.undo(read(), candidate, sourceHash);
+  writeFileSync(path, '{"mixed-port":8080}');
+  await assert.rejects(docs.confirm(undo, keys, offline, unexpected, save), /stale settings/);
+  assert.throws(() => docs.undo(read(), candidate, sourceHash), /stale settings/);
+  assert.equal(readFileSync(path, 'utf8'), '{"mixed-port":8080}');
+  device.io.replace(path, applied);
+  await docs.confirm(docs.undo(read(), candidate, sourceHash), keys, offline, unexpected, save);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), before);
+  assert.equal(docs.canUndo(), false);
+  assert.equal(device.state(), checkpoint);
+  assert.equal(device.yaml(), decode(base));
+});
 
 test('local DNS retains false, omits inherited keys and clears upstreams independently', () => {
   for (const [mode, expected] of [['follow', {}], ['on', { 'dns.ipv6': true }], ['off', { 'dns.ipv6': false }]]) {
