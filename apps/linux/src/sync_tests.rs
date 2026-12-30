@@ -58,9 +58,9 @@ fn push(tx: Transaction, object: &Object) -> Snapshot {
 
 fn review(result: Outcome) -> (Arc<Candidate>, Review) {
     let Outcome::Preview(candidate, review, diff) = result else { panic!("missing review") };
-    let details = diff.details();
-    assert!(diff.effective.contains("端口") && diff.summary.contains("规则："));
-    assert!(details.contains("CNRB") && details.contains("SHA256") && !details.contains(PASS));
+    assert!(diff.effective.starts_with("本机预览：规则 / 端口 ") && diff.current.rules.contains("规则："));
+    assert!(diff.details.contains("CNRB") && diff.details.contains("SHA256") && !diff.details.contains(PASS));
+    assert!(diff.details.contains(&format!("候选 SHA256 {:x}", Sha256::digest(&*review.source.1))));
     assert!(candidate.tx.store.snapshot().unwrap() == candidate.tx.before);
     (candidate, review)
 }
@@ -83,16 +83,17 @@ async fn linux_sync_review_two_devices_cancel_stale_ticket_undo_is_local_edit_an
     let Outcome::Preview(cancelled, first, report) = pull() else { panic!("missing initial review") };
     let old = Arc::new(());
     let mut form = Form::new(true);
-    form.review = Some(Inspection { nonce: old.clone(), candidate: cancelled.clone(), report, details: None });
+    form.review = Some(Inspection { nonce: old.clone(), candidate: cancelled.clone(), report, expanded: true });
     form.cancel_review();
     assert!(form.reviewed(&old, &first).is_err());
     assert!(cancelled.tx.store.snapshot().unwrap() == Snapshot::default());
     let Outcome::Preview(candidate, current, report) = pull() else { panic!("missing replacement review") };
     let nonce = Arc::new(());
-    form.review = Some(Inspection { nonce: nonce.clone(), candidate, report, details: None });
+    form.review = Some(Inspection { nonce: nonce.clone(), candidate, report, expanded: false });
     assert!(form.reviewed(&old, &current).is_err());
     assert!(form.reviewed(&nonce, &first).is_err());
-    let accepted = adopt(&form.reviewed(&nonce, &current).unwrap(), &current, Some(&remote));
+    let candidate = form.reviewed(&nonce, &current).unwrap();
+    let accepted = adopt(&candidate, &current, Some(&remote));
     assert!(accepted.current == uploaded.current && accepted.baseline == uploaded.baseline);
     assert!(accepted.previous.as_ref().unwrap().as_slice() == profile::DEFAULT);
     push(transaction(left, B, Operation::Push), &remote);
@@ -289,12 +290,43 @@ async fn linux_sync_review_distinguishes_rule_replacement_reordering_and_local_m
         local.settings = dns::Settings::read(&local.settings_path).unwrap();
         let tx = Transaction::open(local, fields(false).target().unwrap(), Operation::Compare).unwrap();
         let Outcome::Preview(_, _, report) = tx.transfer(&remote, PASS.as_bytes()).unwrap() else { panic!("missing comparison") };
-        assert!(report.summary.contains("原文模式：全局 → 规则") && report.summary.contains("混合端口："));
-        assert!(report.summary.contains(&format!("规则：3 → 3 条 / {label}")));
-        assert!(report.effective.contains("本机预览：直连 / 端口 9071"));
-        assert!(!report.summary.contains(".test") && !report.summary.contains("SHA256"));
-        assert!(report.details().contains("\"new_mode\": \"rule\""));
+        assert_eq!(report.current.routing, "原文模式：全局 → 规则");
+        assert!(report.current.settings.contains("混合端口：") && report.effective.contains("本机预览：直连 / 端口 9071"));
+        assert_eq!(report.current.rules, format!("规则：3 → 3 条 / {label}"));
+        assert!(!report.current.rules.contains(".test") && !report.destination.contains("test.cns"));
+        assert!(report.details.contains("\"new_mode\": \"rule\"") && report.details.contains("test.cns"));
         fs::remove_file(root.join("dns-overrides.json")).unwrap();
+    }
+}
+
+#[test]
+fn linux_sync_review_keeps_same_count_replacements_and_comment_only_edits_distinct() {
+    let old = "proxies: [{name: private-node, type: socks5, server: 127.0.0.1, port: 1080}]\nproxy-groups: [{name: private-group, type: select, proxies: [private-node]}]\nrules: ['MATCH,REJECT']\n";
+    let source = ("clash", Arc::new(old.as_bytes().to_vec()));
+    let describe = |text: String| {
+        let (_, diff) = compare_source(&source, "clash", text.into_bytes(), String::new()).unwrap();
+        Summary::describe(&diff).unwrap()
+    };
+    let replacement = describe(old.replace("private-", "replacement-"));
+    assert_eq!(replacement.inventory, "节点：新增 1 / 移除 1 / 修改 0\n策略组：新增 1 / 移除 1 / 修改 0");
+    let comment = describe(format!("{old}# private comment\n"));
+    assert!(comment.settings.contains("指纹不同") && !comment.settings.contains("private"));
+    assert!(comment.rules.ends_with("未变") && !comment.inventory.contains("新增 1"));
+    assert!(describe(old.into()).settings.contains("指纹相同"));
+}
+
+#[test]
+fn linux_sync_review_account_edits_require_new_secrets() {
+    for (s3, index) in [(false, 1), (true, 5)] {
+        let mut form = fields(s3);
+        let original = form.values[index].clone();
+        form.change(index, original.clone());
+        assert_eq!(form.values[7], PASS);
+        form.change(index, "another".into());
+        assert_eq!(form.values[index], "another");
+        assert!(form.values[6].is_empty() && form.values[7].is_empty());
+        form.change(index, original);
+        assert!(form.connect(Operation::Pull).is_err());
     }
 }
 

@@ -1,6 +1,6 @@
 use super::*;
 use crate::dashboard::{action, caption, code_input, hub, input, panel, record, report_text, title, Tone};
-use iced::{widget::{column, row, Column}, Element};
+use iced::{widget::{column, row, Column}, Element, Length};
 
 impl Dashboard {
     fn sync_ready(&self) -> bool {
@@ -87,7 +87,7 @@ impl Dashboard {
                         }
                     }
                     Outcome::Preview(candidate, review, report) if self.sync_current(candidate) => {
-                        self.sync.review = Some(Inspection { nonce, candidate: candidate.clone(), report: report.clone(), details: None });
+                        self.sync.review = Some(Inspection { nonce, candidate: candidate.clone(), report: report.clone(), expanded: false });
                         self.preview = Some(review.clone());
                         self.pin_note = "";
                         self.sync.note = "";
@@ -98,7 +98,7 @@ impl Dashboard {
             }
             Event::Details(nonce) if !self.reading => {
                 if let Some(active) = self.sync.review.as_mut().filter(|r| Arc::ptr_eq(&r.nonce, &nonce)) {
-                    active.details = active.details.is_none().then(|| active.report.details());
+                    active.expanded = !active.expanded;
                 }
             }
             Event::Confirm(nonce) if self.sync_ready() => {
@@ -221,8 +221,17 @@ impl Dashboard {
         panel(body)
     }
 
+    fn sync_changes<'a>(&self, summary: &'a Summary, effective: Option<&'a str>) -> Element<'a, Message> {
+        let changes = column![Page::Routing.tint(title(summary.routing.as_str(), 16)),
+            Page::Rules.tint(title(summary.rules.as_str(), 15)), title(summary.inventory.as_str(), 15)].width(Length::Fill);
+        let mut settings = column![].width(Length::Fill).spacing(5);
+        if let Some(value) = effective { settings = settings.push(title(value, 15)); }
+        settings = settings.push(caption(summary.settings.as_str()));
+        record(self.policy_columns(changes.into(), settings.into()))
+    }
+
     pub(in crate::dashboard) fn sync_review(&self) -> Option<Column<'_, Message>> {
-        let Inspection { nonce, candidate, report, details } = self.sync.review.as_ref()?;
+        let Inspection { nonce, candidate, report, expanded } = self.sync.review.as_ref()?;
         let review = self.preview.as_ref()?;
         let op = candidate.tx.op;
         let (label, note) = match op {
@@ -234,12 +243,16 @@ impl Dashboard {
             _ => ("远端候选", "确认时会重新读取远端，版本和内容都未变才保存副本及基线。原始文件不会改写。"),
         };
         let mut body = column![
-            Page::Profile.heading("SYNC REVIEW", label, 20),
-            caption(format!("{} · {}", candidate.tx.target.label, &candidate.tx.target.id[..12])),
-            caption(format!("当前来源：{}。{note}", self.pins.scope.label)),
-            record(column![Page::Profile.tint(title("当前会话与候选的差异", 16)),
-                title(report.summary.as_str(), 15), caption(report.effective.as_str())].spacing(6)),
+            row![Page::Profile.heading("SYNC REVIEW", label, 20),
+                caption(format!("当前：{} → 候选：{}", self.pins.scope.label, report.destination))]
+                .spacing(20).align_y(iced::Alignment::Center),
+            caption(note),
+            self.sync_changes(&report.current, Some(&report.effective)),
         ];
+        if let Some(saved) = &report.saved {
+            body = body.push(Page::Profile.tint(title("本机副本与候选的差异", 16)))
+                .push(self.sync_changes(saved, None));
+        }
         if op != Operation::Compare {
             body = body.push(caption("核对路由和手选，明确的直连规则可能放行流量。确认后仍断开，不启用接管。"))
                 .push(self.pin_actions(&review.pins, true));
@@ -249,11 +262,11 @@ impl Dashboard {
             buttons = buttons.push(action(if op == Operation::Undo { "确认离线回退" } else { "确认采用此版本" },
                 Tone::Primary, (self.sync_ready() && !review.pins.blocked()).then(|| Message::Sync(Event::Confirm(nonce.clone())))));
         }
-        buttons = buttons.push(action(if details.is_some() { "收起详情" } else { "技术详情" }, Tone::Panel,
+        buttons = buttons.push(action(if *expanded { "收起详情" } else { "技术详情" }, Tone::Panel,
             (!self.reading).then(|| Message::Sync(Event::Details(nonce.clone())))));
         body = body.push(buttons);
         if !self.sync.note.is_empty() { body = body.push(caption(self.sync.note)); }
-        if let Some(text) = details { body = body.push(record(report_text(text))); }
+        if *expanded { body = body.push(record(report_text(&report.details))); }
         Some(column![panel(body)])
     }
 }

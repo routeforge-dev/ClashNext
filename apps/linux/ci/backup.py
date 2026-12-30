@@ -145,7 +145,10 @@ else:
         _, y = wait_for('open', row)
         click(left+180, y)
         preview, (x, y) = wait_for('review', lambda frame: decision(frame, False))
+        assert y < preview.height//2, 'review opened below the working area'
         assert y+22 < preview.height-60, 'review decision obscured by dock'
+        assert pixels(preview, (left, 165, left+365, y-22), '90b5ff', 32) >= 55, 'missing routing comparison'
+        assert pixels(preview, (left, 165, left+365, y-22), 'ffaa65', 32) >= 55, 'missing rule comparison'
         assert not list(slots.glob('*/active'))
         preview.save(out / 'backup-reviewed.png')
         click(x, y)

@@ -903,7 +903,7 @@ echo 'LXQt LAN recovery: no listener until confirmation, SOCKS on restart, unsaf
 # profile nor the backup password is shared through provider metadata.
 mkdir -m 700 "$work/portable"
 cp default.yaml "$work/portable/from.yaml"
-sed 's/^mode: rule$/mode: global/' default.yaml > "$work/portable/to.yaml"
+sed -e 's/^mode: rule$/mode: global/' -e 's/MATCH,Local policy$/MATCH,REJECT/' default.yaml > "$work/portable/to.yaml"
 phrase=$(openssl rand -hex 12)
 for mode in save restore; do
   kill "$app"
@@ -922,3 +922,4 @@ done
 unset phrase
 cmp default.yaml "$work/portable/from.yaml"
 grep -qx 'mode: global' "$work/portable/to.yaml"
+grep -qx '  - MATCH,REJECT' "$work/portable/to.yaml"

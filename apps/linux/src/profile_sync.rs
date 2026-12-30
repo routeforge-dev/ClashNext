@@ -82,8 +82,9 @@ impl Fields {
     }
 
     fn change(&mut self, index: usize, value: String) {
-        // Never silently carry a credential over to a different host/account.
-        if index < 5 { self.values[5..].iter_mut().for_each(Zeroize::zeroize); }
+        if self.values[index] == value { return; }
+        // Includes both WebDAV username (1) and S3 Access Key ID (5).
+        if index <= 5 { self.clear_auth(); }
         self.values[index].zeroize();
         self.values[index] = value;
     }
@@ -312,13 +313,21 @@ impl Transaction {
 }
 
 pub(super) struct Report {
+    destination: String,
     effective: String,
-    summary: String,
-    current: Comparison,
-    saved: Option<Comparison>,
+    current: Summary,
+    saved: Option<Summary>,
+    details: String,
 }
 
-impl Report {
+struct Summary {
+    routing: String,
+    rules: String,
+    inventory: String,
+    settings: String,
+}
+
+impl Summary {
     fn setting<'a>(key: &str, value: &'a str) -> &'a str {
         match (key, value) {
             ("log-level", v) => dns::log_level_label(v),
@@ -328,42 +337,36 @@ impl Report {
         }
     }
 
-    fn describe(diff: &Comparison) -> Result<String, &'static str> {
+    fn describe(diff: &Comparison) -> Result<Self, &'static str> {
         use std::fmt::Write;
         let data = &diff.changes;
         let old = data["old_mode"].as_str().ok_or(INVALID)?;
         let new = data["new_mode"].as_str().ok_or(INVALID)?;
-        let mut text = format!("原文模式：{} → {}", super::mode_label(old), super::mode_label(new));
-        for (key, label) in [("nodes", "节点"), ("groups", "策略组")] {
+        let routing = format!("原文模式：{} → {}", super::mode_label(old), super::mode_label(new));
+        let mut inventory = String::new();
+        for (key, label) in [("nodes", "节点"), ("groups", "\n策略组")] {
             let count = |field: &str| data[key][field].as_array().map(Vec::len).ok_or(INVALID);
-            let _ = write!(text, "\n{label}：新增 {} / 移除 {} / 修改 {}", count("added")?, count("removed")?, count("changed")?);
+            let _ = write!(inventory, "{label}：新增 {} / 移除 {} / 修改 {}", count("added")?, count("removed")?, count("changed")?);
         }
         let rules = &data["rules"];
+        // The line lists are capped: they establish whether an edit occurred,
+        // never how many rules changed.
+        let edited = ["added_lines", "removed_lines"].iter().any(|key| rules[*key].as_array().is_some_and(|v| !v.is_empty()));
         let status = if rules["equal"] == true { "未变" }
-            else if rules["order_changed"] == true { "顺序有变" } else { "内容有变" };
-        let _ = write!(text, "\n规则：{} → {} 条 / {status}", rules["old_count"].as_u64().ok_or(INVALID)?,
-                       rules["new_count"].as_u64().ok_or(INVALID)?);
+            else if rules["order_changed"] != true { "内容有变" }
+            else if edited { "内容与顺序有变" } else { "顺序有变" };
+        let rules = format!("规则：{} → {} 条 / {status}", rules["old_count"].as_u64().ok_or(INVALID)?,
+                            rules["new_count"].as_u64().ok_or(INVALID)?);
+        let mut settings = if data["old_profile_id"] != data["new_profile_id"] {
+            String::from("原文指纹不同，注释等差异未逐项列出。")
+        } else { String::from("原文指纹相同。") };
         if let Some(changes) = data["setting_changes"].as_object() {
             for (key, pair) in changes {
-                let _ = write!(text, "\n{}：{} → {}", super::field_label(key),
+                let _ = write!(settings, "\n{}：{} → {}", super::field_label(key),
                     Self::setting(key, pair[0].as_str().ok_or(INVALID)?), Self::setting(key, pair[1].as_str().ok_or(INVALID)?));
             }
         }
-        if data["old_profile_id"] != data["new_profile_id"] {
-            text.push_str("\n原文指纹不同，注释等差异未逐项列出。");
-        }
-        Ok(text)
-    }
-
-    fn details(&self) -> String {
-        use std::fmt::Write;
-        let mut text = format!("当前会话 SHA256 {}\n候选 SHA256 {}\n{}",
-            self.current.changes["old_profile_id"].as_str().unwrap_or_default(),
-            self.current.changes["new_profile_id"].as_str().unwrap_or_default(), self.current);
-        if let Some(saved) = &self.saved {
-            let _ = write!(text, "\n本机副本 SHA256 {} → 候选\n{saved}", saved.changes["old_profile_id"].as_str().unwrap_or_default());
-        }
-        text
+        Ok(Self { routing, rules, inventory, settings })
     }
 }
 
@@ -377,15 +380,27 @@ impl Candidate {
         let (source, current) = compare_source(&session.source, "clash", bytes, String::new()).map_err(|_| INVALID)?;
         let effective = format!("本机预览：{} / 端口 {} / {}\n{}",
             super::mode_label(cn_client::routing_mode_slug(ir.mode)), config.port, config.readback["allow-lan"], config.summary);
-        let mut summary = Report::describe(&current)?;
+        // Format once on the worker. Expanding a large diff never serializes
+        // JSON on the window thread or duplicates it for the next frame.
+        use std::fmt::Write;
+        let target = &self.tx.target;
+        let destination = if target.settings.provider == "file" {
+            format!("加密文件 / {}", &target.id[..12])
+        } else {
+            let host = target.settings.path.strip_prefix("https://").ok_or(ADDRESS)?.split('/').next().ok_or(ADDRESS)?;
+            let service = if target.settings.provider == "s3" { "S3" } else { "WebDAV" };
+            format!("{service} / {host} / {}", &target.id[..12])
+        };
+        let mut details = format!("{}\n当前会话 SHA256 {}\n候选 SHA256 {}\n{current}", target.label,
+            current.changes["old_profile_id"].as_str().ok_or(INVALID)?, current.changes["new_profile_id"].as_str().ok_or(INVALID)?);
+        let current = Summary::describe(&current)?;
         let saved = if let Some(local) = self.tx.before.current.as_ref().filter(|v| session.builtin && *v != &session.source.1) {
             let (_, copy) = compare_source(&("clash", local.clone()), "clash", source.1.clone(), String::new())
                 .map_err(|_| INVALID)?;
-            summary.push_str("\n\n本机副本与候选的差异\n");
-            summary.push_str(&Report::describe(&copy)?);
-            Some(copy)
+            let _ = write!(details, "\n本机副本 SHA256 {} → 候选\n{copy}", copy.changes["old_profile_id"].as_str().ok_or(INVALID)?);
+            Some(Summary::describe(&copy)?)
         } else { None };
-        let report = Arc::new(Report { effective, summary, current, saved });
+        let report = Arc::new(Report { destination, effective, current, saved, details });
         Ok(Outcome::Preview(Arc::new(self), Review { source, pins, pending_save: false }, report))
     }
 
@@ -458,7 +473,7 @@ struct Inspection {
     nonce: Arc<()>,
     candidate: Arc<Candidate>,
     report: Arc<Report>,
-    details: Option<String>,
+    expanded: bool,
 }
 
 #[derive(Default)]
