@@ -6,7 +6,7 @@ enum LocalCertificateState: Equatable, Sendable, Decodable {
     case uninitialized
     case ready(String, keyProtected: Bool, identityValid: Bool, creationUnconfirmed: Bool = false)
     case revoked(String?)
-    case conflict, busy, unavailable
+    case conflict, expired, busy, unavailable
 
     private enum Field: String, CodingKey {
         case status, fingerprint_sha256, key_protected, identity_valid, revoked_sha256
@@ -75,6 +75,21 @@ enum LocalCertificateChange: Equatable, Sendable {
     }
 }
 
+struct LocalCertificateReview: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let change: LocalCertificateChange
+    let opened: ContinuousClock.Instant
+
+    init(change: LocalCertificateChange, opened: ContinuousClock.Instant = .now) {
+        self.change = change
+        self.opened = opened
+    }
+
+    func valid(at now: ContinuousClock.Instant) -> Bool {
+        now >= opened && now < opened.advanced(by: .seconds(60))
+    }
+}
+
 // One serial executor for blocking file access and FFI. No app group, profile or sync paths.
 actor LocalCertificateVault {
     static let shared: LocalCertificateVault = {
@@ -113,11 +128,14 @@ actor LocalCertificateVault {
         return root.appendingPathComponent("identity", isDirectory: true)
     }
 
-    func perform(_ change: LocalCertificateChange? = nil) -> LocalCertificateState {
+    func perform(_ review: LocalCertificateReview? = nil) -> LocalCertificateState {
         guard !Task.isCancelled, let directory = try? directory(), !Task.isCancelled else { return .unavailable }
-        guard let change else { return call(directory, ["op": "status"]) }
-        let reply = call(directory, change.request)
-        return change.checked(reply, readback: call(directory, ["op": "status"]))
+        guard let review else { return call(directory, ["op": "status"]) }
+        // Queueing and directory protection consume the original authorization.
+        // Do not apply the deadline to readback after a committed operation.
+        guard review.valid(at: .now) else { return .expired }
+        let reply = call(directory, review.change.request)
+        return review.change.checked(reply, readback: call(directory, ["op": "status"]))
     }
 
     private func call(_ directory: URL, _ request: [String: String]) -> LocalCertificateState {
