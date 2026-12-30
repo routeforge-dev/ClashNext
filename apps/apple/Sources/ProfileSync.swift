@@ -359,6 +359,53 @@ private struct SyncField: View {
 }
 
 @MainActor
+struct StorageFields: View {
+    @Binding var request: ProfileSyncRequest
+    let focus: FocusState<String?>.Binding
+    let preferences: Bool
+    @Environment(\.revealSyncField) private var reveal
+
+    var body: some View {
+        Picker("存储服务", selection: $request.provider) {
+            Text("WebDAV").tag("webdav")
+            Text("S3").tag("s3")
+        }.pickerStyle(.segmented)
+        SyncField(title: request.provider == "s3" ? "HTTPS 服务地址" : (preferences ? "偏好文件 HTTPS 地址" : "HTTPS 文件地址"),
+                  value: $request.endpoint, id: "sync-endpoint", focus: focus,
+                  next: request.provider == "s3" ? "sync-region" : "sync-account")
+        if request.provider == "s3" {
+            SyncField(title: "区域", value: $request.region, id: "sync-region", focus: focus, next: "sync-bucket")
+            SyncField(title: "存储桶", value: $request.bucket, id: "sync-bucket", focus: focus, next: "sync-key")
+            SyncField(title: preferences ? "偏好对象键" : "对象键", value: $request.key, id: "sync-key", focus: focus, next: "sync-account")
+            Toggle("路径式寻址", isOn: $request.path_style).toggleStyle(InstrumentToggleStyle())
+        }
+        SyncField(title: request.provider == "s3" ? "Access Key ID" : "用户名",
+                  value: $request.username, id: "sync-account", focus: focus, next: "sync-secret", masked: true)
+            .onChange(of: focus.wrappedValue) { previous, current in
+                // Re-entering a masked account starts a new authorization,
+                // even before the keyboard commits the first replacement.
+                if current == "sync-account", !request.secret.isEmpty || !request.password.isEmpty {
+                    var next = request
+                    next.clearPasswords()
+                    request = next
+                } else if previous == "sync-password", current == nil, request.provider == "webdav", request.ready {
+                    reveal?(preferences ? "preference-storage" : "manual-profile-sync")
+                }
+            }
+        SyncField(title: request.provider == "s3" ? "Secret Access Key" : "服务密码",
+                  value: $request.secret, id: "sync-secret", focus: focus, next: "sync-password", masked: true)
+        SyncField(title: "同步加密口令", value: $request.password, id: "sync-password", focus: focus, masked: true)
+        if request.password.utf8.count > 1024 {
+            Text("口令不能超过 1024 个 UTF-8 字节。").font(InstrumentType.text(.caption))
+        }
+        if request.ready, let object = try? request.slot(profile: preferences ? "preferences" : "remote") {
+            Text(verbatim: "存储目标：\(request.destination) / \(object.prefix(12))")
+                .instrumentReading().accessibilityIdentifier("sync-destination")
+        }
+    }
+}
+
+@MainActor
 struct ProfileSyncPlane: View {
     let store: ClashNextStore
     @Environment(\.scenePhase) private var phase
@@ -432,42 +479,7 @@ struct ProfileSyncPlane: View {
             }
             if expanded {
                 VStack(alignment: .leading, spacing: 10) {
-                    Picker("存储服务", selection: fields.provider) {
-                        Text("WebDAV").tag("webdav")
-                        Text("S3").tag("s3")
-                    }.pickerStyle(.segmented)
-                    SyncField(title: request.provider == "s3" ? "HTTPS 服务地址" : "HTTPS 文件地址",
-                              value: fields.endpoint, id: "sync-endpoint", focus: $focusedField,
-                              next: request.provider == "s3" ? "sync-region" : "sync-account")
-                    if request.provider == "s3" {
-                        SyncField(title: "区域", value: fields.region, id: "sync-region", focus: $focusedField, next: "sync-bucket")
-                        SyncField(title: "存储桶", value: fields.bucket, id: "sync-bucket", focus: $focusedField, next: "sync-key")
-                        SyncField(title: "对象键", value: fields.key, id: "sync-key", focus: $focusedField, next: "sync-account")
-                        Toggle("路径式寻址", isOn: fields.path_style).toggleStyle(InstrumentToggleStyle())
-                    }
-                    SyncField(title: request.provider == "s3" ? "Access Key ID" : "用户名",
-                              value: fields.username, id: "sync-account", focus: $focusedField, next: "sync-secret", masked: true)
-                        .onChange(of: focusedField) { previous, current in
-                            // Re-entering a masked account starts a new authorization,
-                            // even before the keyboard commits the first replacement.
-                            if current == "sync-account", !request.secret.isEmpty || !request.password.isEmpty {
-                                var next = request
-                                next.clearPasswords()
-                                fields.wrappedValue = next
-                            } else if previous == "sync-password", current == nil, request.provider == "webdav", request.ready {
-                                reveal?("manual-profile-sync")
-                            }
-                        }
-                    SyncField(title: request.provider == "s3" ? "Secret Access Key" : "服务密码",
-                              value: fields.secret, id: "sync-secret", focus: $focusedField, next: "sync-password", masked: true)
-                    SyncField(title: "同步加密口令", value: fields.password, id: "sync-password", focus: $focusedField, masked: true)
-                    if request.password.utf8.count > 1024 {
-                        Text("口令不能超过 1024 个 UTF-8 字节。").font(InstrumentType.text(.caption))
-                    }
-                    if request.ready, let object = try? request.slot(profile: "remote") {
-                        Text(verbatim: "存储目标：\(request.destination) / \(object.prefix(12))")
-                            .instrumentReading().accessibilityIdentifier("sync-destination")
-                    }
+                    StorageFields(request: fields, focus: $focusedField, preferences: false)
                     if let profile = store.currentProfile {
                         Text(verbatim: "当前会话：\(profile.sourceName) · \((profile.report.profile_id ?? "").prefix(12))")
                     }

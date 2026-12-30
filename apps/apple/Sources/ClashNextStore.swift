@@ -742,6 +742,29 @@ final class ClashNextStore {
         }
     }
 
+    func reviewRemotePreferences(_ request: ProfileSyncRequest, keys: [PortablePreference],
+                                 exchange: PreferenceNetwork.Exchange = PreferenceNetwork.exchange) async {
+        guard canTransferPreferences, let snapshot = savedSettings, let context = syncContext, !Task.isCancelled else { return }
+        isCheckingProfile = true
+        preferenceNotice = "正在读取远端偏好…"
+        defer { isCheckingProfile = false }
+        do {
+            let review = try await PreferenceNetwork.review(request, keys: keys, snapshot: snapshot,
+                                                            context: context, exchange: exchange)
+            try validateSync(context.ticket)
+            preferenceReview = review
+            preferenceNotice = ""
+        } catch is CancellationError {
+            preferenceNotice = ""
+        } catch PreferenceBackup.Failure.unchanged {
+            preferenceNotice = "所选偏好与远端一致，无需写入。"
+        } catch ProfileSync.Failure.accessDenied {
+            preferenceNotice = "存储服务拒绝访问。请核对权限，重新填写账号和口令。"
+        } catch {
+            preferenceNotice = "无法审阅偏好。请核对独立存储地址、口令和所选项目，重新读取设置。"
+        }
+    }
+
     func reviewPreferenceUndo() async {
         guard canTransferPreferences, let undo = preferenceUndo, let snapshot = savedSettings,
               let context = syncContext else { return }
@@ -762,18 +785,25 @@ final class ClashNextStore {
         preferenceNotice = ""
     }
 
-    func acceptPreferenceReview(id: UUID) async {
-        guard !isCheckingProfile, let review = preferenceReview, review.id == id, let context = syncContext else { return }
+    func acceptPreferenceReview(id: UUID, request: ProfileSyncRequest? = nil,
+                                exchange: PreferenceNetwork.Exchange = PreferenceNetwork.exchange) async {
+        guard !isCheckingProfile, let review = preferenceReview, review.id == id,
+              let context = syncContext, let snapshot = savedSettings else { return }
         isCheckingProfile = true
         preferenceNotice = "正在核对偏好版本…"
         defer { isCheckingProfile = false }
         do {
             try validateSync(review.ticket)
-            try await review.recheck(context)
+            try await review.recheck(context, snapshot: snapshot, request: request, exchange: exchange)
             try validateSync(review.ticket)
             guard preferenceReview?.id == id else { return }
+            guard case .local(let preview) = review.publication else {
+                preferenceNotice = "已推送并回读所选偏好。未更改本机设置。"
+                preferenceReview = nil
+                return
+            }
             // No suspension between the final ticket check and the locked local replacement.
-            let saved = try context.preferences.commit(review.preview)
+            let saved = try context.preferences.commit(preview)
             savedSettings = saved.snapshot
             if review.keys.contains(.routing) {
                 nextConnectionMode = review.temporary
@@ -789,8 +819,11 @@ final class ClashNextStore {
             switch error {
             case RuntimePreferences.Failure.unconfirmed:
                 preferenceNotice = "保存后无法确认，请重新读取设置。"
+            case ProfileSync.Failure.accessDenied:
+                preferenceNotice = "存储服务拒绝访问。请重新授权。若刚才推送，请先重新审阅以确认是否已写入。"
             default:
-                preferenceNotice = "文件、配置或本机设置已变化，未采用。请重新审阅。"
+                preferenceNotice = review.uploading ? "推送结果未确认，可能已写入。请先重新审阅远端。" :
+                    "备份、配置或本机设置已变化，未采用。请重新审阅。"
             }
         }
         preferenceReview = nil

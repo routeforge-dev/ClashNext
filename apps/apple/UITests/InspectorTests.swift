@@ -1166,6 +1166,27 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 10))
         XCTAssertTrue(route.isSelected)
         XCTAssertFalse(app.secureTextFields["backup-password"].firstMatch.exists)
+        let network = app.buttons["preferences-network"].firstMatch
+        tapMakingVisible(network, in: app)
+        let address = app.textFields["sync-endpoint"].firstMatch
+        XCTAssertTrue(address.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertEqual(address.label, "偏好文件 HTTPS 地址")
+        let pull = app.buttons["preferences-pull"].firstMatch
+        XCTAssertTrue(pull.exists && !pull.isEnabled)
+        XCTAssertFalse(app.buttons["preferences-push"].firstMatch.isEnabled)
+        capture("Preferences-network", app: app)
+        let s3 = app.segmentedControls.buttons["S3"].firstMatch
+        XCTAssertTrue(s3.isHittable)
+        s3.tap()
+        let key = app.textFields["sync-key"].firstMatch
+        XCTAssertTrue(key.waitForExistence(timeout: 10))
+        XCTAssertEqual(key.label, "偏好对象键")
+        XCTAssertFalse(pull.isEnabled)
+        try tapEnabled("preferences-back", in: app)
+        XCTAssertTrue(route.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(route.isSelected && restore.isEnabled)
+        XCTAssertFalse(key.exists)
+        print("CN_APPLE_PREFERENCE_NETWORK_FORM_OK")
         try tapEnabled("preferences-close", in: app)
         XCTAssertTrue(route.waitForNonExistence(timeout: 5))
         let back = app.buttons["返回配置"].firstMatch

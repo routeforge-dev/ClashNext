@@ -104,6 +104,13 @@ the previous values without reopening the backup, while the same session
 and settings revision are still available. Profile and preference documents
 are separate even though both use the `.cns` extension.
 
+To use storage instead, select the keys and choose **通过 WebDAV / S3 同步偏好**.
+Enter a separate object and its credentials, then **推送偏好** or **拉取偏好**.
+Check the service, object identifier and each change. The approval expires
+after two minutes or on leaving the foreground. A push only changes the remote
+object. An import preserves a temporary routing mode for the next connection.
+Return to the selection to undo locally, without a storage password.
+
 Use a **separate** `.cns` file or WebDAV/S3 object for preferences. A normal
 profile backup never includes them. Choose one or more explicitly saved keys:
 `mode`, `ipv6` (node addresses), `dns.ipv6` (AAAA), `dns.enhanced-mode` or

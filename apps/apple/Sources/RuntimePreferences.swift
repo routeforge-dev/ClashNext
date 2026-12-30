@@ -202,6 +202,7 @@ struct RuntimePreferences: Sendable {
     struct Snapshot: Sendable {
         fileprivate let original: Contents
         fileprivate let data: Data
+        var wasPresent: Bool { original != .missing }
         /// Names the saved bytes, so a running session can report which version it loaded.
         let revision: String
         var fields: RuntimeSettings

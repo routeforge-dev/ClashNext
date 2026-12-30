@@ -309,6 +309,128 @@ final class ProfileSyncTests: XCTestCase {
         print("CN_APPLE_PREFERENCE_DOCUMENT_RECHECK_UNDO_OK")
     }
 
+    func testNetworkPreferencesRefuseInsecureAddressAtNativeBoundary() throws {
+        let request: [String: Any] = [
+            "storage": ["provider": "webdav", "action": "pull", "endpoint": "http://127.0.0.1/preferences.cns",
+                        "username": "fixture-user", "secret": "fixture-secret", "password": "fixture-vault"],
+            "selection": ["mode"], "local": "{}", "context": String(repeating: "a", count: 64)
+        ]
+        let result = try PreferenceNetwork.exchange(JSONSerialization.data(withJSONObject: request))
+        let response = try XCTUnwrap(JSONSerialization.jsonObject(with: result) as? [String: String])
+        XCTAssertEqual(response, ["error": "invalid sync endpoint or option"])
+        print("CN_APPLE_PREFERENCE_NETWORK_ABI_REFUSED")
+    }
+
+    @MainActor
+    func testNetworkPreferenceReviewCannotPublishToAnotherAccountOrSession() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let token = String(repeating: "a", count: 64)
+        for provider in ["webdav", "s3"] {
+            let folder = root.appendingPathComponent(provider)
+            let store = try await device(folder, local: Self.first)
+            let file = folder.appendingPathComponent("settings.json")
+            let source = folder.appendingPathComponent("input.yaml")
+            let saved = await store.saveSettings { fields in
+                fields.routingMode = "rule"
+                fields.mixedPort = 7123
+                fields.networkIPv6 = true
+            }
+            XCTAssertTrue(saved)
+            await store.setRoutingMode(.direct)
+            let original = try Data(contentsOf: file)
+            var request = Self.vault
+            if provider == "s3" {
+                request.provider = provider
+                request.endpoint = "https://storage.example.invalid"
+                request.bucket = "test-bucket"
+                request.key = "preferences.cns"
+                request.region = "test-1"
+            }
+            let review: PreferenceNetwork.Exchange = { bytes in
+                let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+                XCTAssertEqual(payload["selection"] as? [String], ["mode"])
+                XCTAssertEqual(payload["local"] as? String, #"{"mode":"rule"}"#)
+                XCTAssertEqual((payload["context"] as? String)?.count, 64)
+                XCTAssertNil(payload["expect_revision"])
+                return try JSONSerialization.data(withJSONObject: ["status":"preview", "revision":token,
+                    "before":["mode":"rule"], "selected":["mode":"global"], "changed":true, "applied":false])
+            }
+            let forbidden: PreferenceNetwork.Exchange = { _ in
+                XCTFail("A stale decision contacted storage")
+                throw ProfileSync.Failure.stale
+            }
+            for change in ["account", "settings", "source", "denied", "conflict", "changed-reply"] {
+                await store.reviewRemotePreferences(request, keys: [.routing], exchange: review)
+                let id = try XCTUnwrap(store.preferenceReview?.id)
+                XCTAssertFalse(store.profileReadyToStart)
+                var newRequest = request
+                var response = forbidden
+                switch change {
+                case "account": newRequest.username += "2"
+                case "settings": try Data("{}".utf8).write(to: file, options: .atomic)
+                case "source": try Self.second.write(to: source, options: .atomic)
+                case "denied": response = { _ in Data(#"{"status":"pulled","code":"access_denied"}"#.utf8) }
+                case "conflict": response = { _ in Data(#"{"status":"conflict"}"#.utf8) }
+                default: response = { _ in Data(#"{"status":"pulled","selected":{"mode":"direct"},"applied":false}"#.utf8) }
+                }
+                await store.acceptPreferenceReview(id: id, request: newRequest, exchange: response)
+                XCTAssertNil(store.preferenceReview)
+                XCTAssertFalse(store.hasPreferenceUndo)
+                XCTAssertEqual(try Data(contentsOf: file), change == "settings" ? Data("{}".utf8) : original)
+                if change == "denied" { XCTAssertTrue(store.preferenceNotice.contains("拒绝访问")) }
+                try original.write(to: file, options: .atomic)
+                try Self.first.write(to: source, options: .atomic)
+            }
+            await store.reviewRemotePreferences(request, keys: [.routing], exchange: review)
+            let discarded = try XCTUnwrap(store.preferenceReview?.id)
+            store.discardPreferenceReview()
+            await store.reviewRemotePreferences(request, keys: [.routing], exchange: review)
+            let id = try XCTUnwrap(store.preferenceReview?.id)
+            await store.acceptPreferenceReview(id: discarded, request: request, exchange: forbidden)
+            XCTAssertEqual(store.preferenceReview?.id, id)
+            await store.acceptPreferenceReview(id: id, request: request) { bytes in
+                let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+                XCTAssertEqual(payload["expect_revision"] as? String, token)
+                return Data(#"{"status":"pulled","selected":{"mode":"global"},"applied":false}"#.utf8)
+            }
+            XCTAssertEqual(store.runtimeSettings.routingMode, "global")
+            XCTAssertEqual(store.runtimeSettings.networkIPv6, true)
+            XCTAssertEqual(store.runtimeSettings.mixedPort, 7123)
+            XCTAssertEqual(store.nextConnectionMode, .direct)
+            XCTAssertTrue(store.hasPreferenceUndo)
+            let adopted = try Data(contentsOf: file)
+            request.action = .push
+            await store.reviewRemotePreferences(request, keys: [.routing]) { _ in
+                try JSONSerialization.data(withJSONObject: ["status":"preview", "revision":token,
+                    "before":["mode":"rule"], "selected":["mode":"global"], "changed":true, "applied":false])
+            }
+            let push = try XCTUnwrap(store.preferenceReview)
+            XCTAssertTrue(push.uploading)
+            await store.acceptPreferenceReview(id: push.id, request: request) { _ in
+                Data(#"{"status":"pushed","selected":{"mode":"global"},"applied":false}"#.utf8)
+            }
+            XCTAssertTrue(store.preferenceNotice.contains("已推送并回读"))
+            XCTAssertEqual(try Data(contentsOf: file), adopted)
+            await store.reviewRemotePreferences(request, keys: [.routing]) { _ in
+                Data(#"{"code":"access_denied","error":"denied"}"#.utf8)
+            }
+            XCTAssertTrue(store.preferenceNotice.contains("拒绝访问"))
+            XCTAssertTrue(store.hasPreferenceUndo)
+            await store.reviewPreferenceUndo()
+            let undo = try XCTUnwrap(store.preferenceReview)
+            await store.acceptPreferenceReview(id: undo.id, exchange: forbidden)
+            XCTAssertFalse(store.hasPreferenceUndo)
+            XCTAssertEqual(store.runtimeSettings.routingMode, "rule")
+            XCTAssertEqual(store.nextConnectionMode, .direct)
+            XCTAssertEqual(try RuntimePreferences(file: file).load().fields, store.runtimeSettings)
+            XCTAssertEqual(try Data(contentsOf: source), Self.first)
+            XCTAssertFalse(store.isSystemTunnelConnected || store.isLocalRuntimeRunning)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("ClashNext.ProfileSync").path))
+            print("CN_APPLE_PREFERENCE_NETWORK_REVIEW_UNDO_OK \(provider)")
+        }
+    }
+
     func testFirstPreferenceSaveCannotReplaceAnInterveningEmptyObject() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
