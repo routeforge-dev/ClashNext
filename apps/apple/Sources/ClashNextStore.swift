@@ -617,6 +617,12 @@ final class ClashNextStore {
 
     var syncUndoSession: UUID? { syncUndo == nil ? nil : sessionRevision }
 
+    func syncFormEdited() {
+        syncConflictSlot = nil
+        syncRetry = nil
+        syncMessage = nil
+    }
+
     func canCompareSync(_ request: ProfileSyncRequest) -> Bool {
         guard let syncConflictSlot, canSyncProfile, request.ready else { return false }
         return (try? request.slot(profile: syncSource.identity)) == syncConflictSlot
@@ -652,6 +658,8 @@ final class ClashNextStore {
                 syncReview = review
                 syncMessage = compare ? "已验证远端副本，仅供对照。" : ProfileSync.Status.pulled.label
             }
+        } catch where Task.isCancelled {
+            return
         } catch ProfileSync.Failure.stale {
             syncMessage = "配置、连接或同步版本已变化。请重新打开原文件并检查状态。"
         } catch {
@@ -677,20 +685,29 @@ final class ClashNextStore {
             syncReview = review
             syncMessage = nil
         } catch {
+            if Task.isCancelled { return }
             syncMessage = "无法核对上一版或同步基线，已保留当前会话。"
         }
     }
 
-    func acceptSyncReview(id: UUID) async {
+    func acceptSyncReview(id: UUID, request: ProfileSyncRequest?,
+                          exchange: @escaping ProfileSync.Exchange = ProfileSync.exchange) async {
         guard !isCheckingProfile, let review = syncReview, review.id == id, !review.comparisonOnly else { return }
         guard canAcceptSyncReview, let context = syncContext, let check = review.preflight else {
             syncMessage = "无法确认离线配置，未应用或保存同步版本。"
             return
         }
         isCheckingProfile = true
+        syncRetry = nil
+        if !review.reverting { syncMessage = "正在重新核对远端版本…" }
         defer { isCheckingProfile = false }
         do {
+            try validateSync(review.ticket)
             try await Task.detached(priority: .userInitiated) {
+                if !review.reverting {
+                    guard let request else { throw ProfileSync.Failure.stale }
+                    _ = try ProfileSync.run(request, in: context, compare: false, exchange: exchange, confirming: review)
+                }
                 try check.validate(context.preferences)
                 try context.checkSource()
             }.value
@@ -720,11 +737,22 @@ final class ClashNextStore {
             syncUndo = undo
             errorBanner = nil
             statusBanner = nil
-            syncMessage = review.reverting ? "已离线撤销，保留远端版本和同步基线。" : "已离线应用到当前会话。"
+            syncMessage = review.reverting ? "已离线撤销，保留远端版本和同步基线。" : "已核对远端并应用到当前会话，未启动连接。"
             lastTrace = nil
         } catch {
+            guard syncReview?.id == id else { return }
             syncReview = nil
-            syncMessage = "配置、连接或同步版本已变化，未应用。请重新审阅。"
+            if Task.isCancelled { return }
+            switch error {
+            case ProfileSync.Failure.unavailable:
+                syncMessage = "无法重新读取远端，未采用。请检查网络和凭据后重新拉取。"
+                syncRetry = .pull
+            case ProfileSync.Failure.remoteChanged:
+                syncMessage = "远端版本或内容已变化，未采用。请重新拉取并审阅。"
+                syncRetry = .pull
+            default:
+                syncMessage = "配置、连接或同步版本已变化，未应用。请重新审阅。"
+            }
         }
     }
 

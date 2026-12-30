@@ -1010,6 +1010,64 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testSyncFormClearsOldPasswordsBeforeAccountChangeCanPull() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launch()
+        if app.frame.width >= 900 { try selectTab("设置", in: app) }
+        else { try tapEnabled("home-settings", in: app) }
+        let disclosure = app.buttons["manual-profile-sync"].firstMatch
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(disclosure.frame.height, minimumTouchExtent)
+        disclosure.tap()
+        let endpoint = app.textFields["sync-endpoint"].firstMatch
+        guard endpoint.waitForExistence(timeout: 10) else {
+            capture("Sync-empty-not-presented", app: app)
+            return XCTFail("Missing WebDAV endpoint after expanding the form")
+        }
+        XCTAssertEqual(app.buttons.matching(identifier: "manual-profile-sync").count, 1)
+        XCTAssertEqual(disclosure.value as? String, "已展开")
+        if !endpoint.isHittable { app.swipeUp() }
+        XCTAssertTrue(endpoint.isHittable)
+        XCTAssertEqual(endpoint.label, "HTTPS 文件地址")
+        let labels = [("sync-account", "用户名"), ("sync-secret", "服务密码"), ("sync-password", "同步加密口令")]
+        for (id, name) in labels {
+            let matches = app.secureTextFields.matching(identifier: id)
+            XCTAssertEqual(matches.count, 1, id)
+            XCTAssertEqual(matches.firstMatch.label, name)
+        }
+        capture("Sync-empty-expanded", app: app)
+        endpoint.tap()
+        endpoint.typeText("https://storage.example.invalid:8443/backup.cns")
+        let pull = app.buttons["sync-pull"].firstMatch
+        let destination = app.staticTexts["sync-destination"].firstMatch
+        XCTAssertTrue(pull.waitForExistence(timeout: 10))
+        XCTAssertFalse(pull.isEnabled)
+        // Synthetic input only. Do not trigger a request or capture populated fields.
+        for (id, name) in labels {
+            let field = app.secureTextFields[id].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 10), id)
+            field.tap()
+            field.typeText("demo")
+            XCTAssertEqual(field.label, name)
+        }
+        XCTAssertTrue(pull.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        XCTAssertTrue(destination.waitForExistence(timeout: 10))
+        XCTAssertTrue(destination.label.contains("storage.example.invalid:8443"))
+        XCTAssertFalse(destination.label.contains("backup.cns"))
+        let user = app.secureTextFields["sync-account"].firstMatch
+        user.tap()
+        user.typeText("2")
+        XCTAssertTrue(destination.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(pull.isEnabled)
+        disclosure.tap()
+        XCTAssertTrue(endpoint.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(disclosure.value as? String, "已收起")
+        print("CN_APPLE_SYNC_ACCOUNT_CHANGE_REVOKED")
+    }
+
+    @MainActor
     func testLocalOverridePreviewRestartAndInheritance() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()

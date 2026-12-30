@@ -18,6 +18,10 @@ existing file, save a checkpoint or activate the profile. The result includes
 The generic binary vault commands `cn sync push` and `cn sync pull` do not
 validate profile content.
 
+On iOS and macOS, review a downloaded profile in **配置同步 → WebDAV / S3**. **核对并采用** reads the same destination again and compares its strong version and authenticated profile to what you reviewed. If the read fails or the object changes, pull again to review a fresh copy. The current session and saved baseline stay unchanged. **确认离线撤销** restores the previous session without contacting storage or rolling back the baseline. Closing the panel or sending the app to the background clears the credentials.
+
+On Apple devices enter the destination before the account. Changing the endpoint, S3 region, bucket, key or addressing style clears the account and both passwords. Editing just the account keeps its new value but requires both passwords again. The displayed destination includes any non-default port and a short identifier, not the full object path. Rule comparisons distinguish edits and reordering from unchanged rules, even when the counts match.
+
 ## Set up
 
 Inject `CN_SYNC_PASSWORD` from a password manager into the process environment

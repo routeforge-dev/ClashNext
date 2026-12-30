@@ -2,7 +2,7 @@ import CNProfile
 import Foundation
 import SwiftUI
 
-struct ProfileSyncRequest: Encodable, Sendable {
+struct ProfileSyncRequest: Encodable, Equatable, Sendable {
     enum Action: String, Encodable, Sendable { case status, push, pull }
     var action = Action.status
     var provider = "webdav"
@@ -30,13 +30,37 @@ struct ProfileSyncRequest: Encodable, Sendable {
     }
 
     var destination: String {
-        let host = URLComponents(string: endpoint)?.host ?? ""
-        return (provider == "s3" ? "S3" : "WebDAV") + " · " + host
+        guard let url = URLComponents(string: endpoint), let host = url.host else { return "未指定目标" }
+        let port = url.port.flatMap { $0 == 443 ? nil : ":\($0)" } ?? ""
+        return (provider == "s3" ? "S3" : "WebDAV") + " / " + host + port
+    }
+
+    mutating func clearCredentials() {
+        username = ""
+        secret = ""
+        password = ""
+    }
+
+    // The form commits the edit and invalidation in one setter, before any
+    // button can take a snapshot. A transfer request itself stays immutable.
+    mutating func edit(_ next: Self) -> Bool {
+        guard self != next else { return false }
+        if provider != next.provider {
+            self = Self(provider: next.provider)
+            return true
+        }
+        let targetChanged = endpoint != next.endpoint || region != next.region || bucket != next.bucket
+            || key != next.key || path_style != next.path_style
+        let userChanged = username != next.username
+        self = next
+        if targetChanged { clearCredentials() }
+        else if userChanged { secret = ""; password = "" }
+        return true
     }
 }
 
 enum ProfileSync {
-    enum Failure: Error { case invalid, stale }
+    enum Failure: Error { case invalid, stale, remoteChanged, unavailable }
     enum Status: String, Decodable, Sendable {
         case unchanged, localChanged = "local_changed", remoteChanged = "remote_changed", conflict, pushed, pulled
         var label: String {
@@ -192,7 +216,8 @@ enum ProfileSync {
         return try JSONDecoder().decode(Response.self, from: Data(bytes: ptr, count: count)).status
     }
 
-    static func run(_ request: ProfileSyncRequest, in context: Context, compare: Bool, exchange: Exchange) throws -> Outcome {
+    static func run(_ request: ProfileSyncRequest, in context: Context, compare: Bool, exchange: Exchange,
+                    confirming review: Review? = nil) throws -> Outcome {
         guard request.ready, request.action != .push || context.base != nil, !compare || request.action == .pull,
               context.base == nil || context.base?.format == .clash else { throw Failure.invalid }
         try context.checkSource()
@@ -208,8 +233,14 @@ enum ProfileSync {
         try root.setResourceValues(values)
         let slot = try request.slot(profile: context.source.identity)
         let directory = root.appendingPathComponent(slot, isDirectory: true)
-        try privateDirectory(directory)
         let baseline = directory.appendingPathComponent("profile.yaml.sync.json")
+        if let review {
+            // Check the complete local slot, not just the hostname shown in the UI.
+            guard !compare, request.action == .pull, review.ticket == context.ticket,
+                  case .adopt(let reviewed) = review.purpose, reviewed.file == baseline else { throw Failure.stale }
+            try reviewed.check(reviewed.previous)
+        }
+        try privateDirectory(directory)
         let previous = try RuntimePreferences(file: baseline).syncBaseline()
         let stage = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try privateDirectory(stage)
@@ -222,9 +253,19 @@ enum ProfileSync {
             try previous?.write(to: state, options: .withoutOverwriting)
             try context.base?.bytes.write(to: file, options: .withoutOverwriting)
         }
-        let status = try exchange(stage, payload)
+        let status: Status
+        do { status = try exchange(stage, payload) }
+        catch where review != nil { throw Failure.unavailable }
         try context.checkSource()
         guard try RuntimePreferences(file: baseline).syncBaseline() == previous else { throw Failure.stale }
+        if let review, case .adopt(let reviewed) = review.purpose {
+            // The native checkpoint binds the strong ETag and the authenticated
+            // profile hash. Never install the second response in place of the review.
+            guard previous == reviewed.previous, status == .pulled,
+                  try RuntimePreferences(file: state).syncBaseline() == reviewed.next,
+                  try ProfileInspector.readFile(at: file).0 == review.profile.bytes else { throw Failure.remoteChanged }
+            return .review(review)
+        }
         if status == .conflict || request.action == .status { return .result(status) }
         guard let next = try RuntimePreferences(file: state).syncBaseline(), !next.isEmpty else { throw Failure.invalid }
         let change = Baseline(file: baseline, previous: previous, next: next)
@@ -242,44 +283,104 @@ enum ProfileSync {
     }
 }
 
+// The label remains visible after a masked value replaces the prompt. The
+// native field owns its spoken name and identifier, never the container.
+@MainActor
+private struct SyncField: View {
+    let title: String
+    @Binding var value: String
+    let id: String
+    var masked = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: title)
+                .font(InstrumentType.text(.subheadline))
+                .foregroundStyle(InstrumentSecondaryInk())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(true)
+            Group {
+                if masked {
+                    SecureField("", text: $value)
+                } else {
+                    TextField("", text: $value).font(.body.monospaced())
+                }
+            }
+            .instrumentField()
+            .accessibilityLabel(Text(verbatim: title))
+            .accessibilityIdentifier(id)
+        }
+    }
+}
+
 @MainActor
 struct ProfileSyncPlane: View {
     let store: ClashNextStore
+    @Environment(\.scenePhase) private var phase
     @State private var request = ProfileSyncRequest()
     @State private var expanded = false
     @State private var confirmPush = false
     @State private var pushSession: UUID?
     @State private var operation: Task<Void, Never>?
 
+    private var fields: Binding<ProfileSyncRequest> {
+        Binding(get: { request }, set: { next in
+            guard !store.isCheckingProfile, store.syncReview == nil, request.edit(next) else { return }
+            confirmPush = false
+            pushSession = nil
+            store.syncFormEdited()
+        })
+    }
+
     var body: some View {
         InstrumentPlane {
             InstrumentHeading(eyebrow: "MANUAL SYNC", section: .profiles, title: "配置同步")
-            DisclosureGroup("WebDAV / S3", isExpanded: $expanded) {
+            // A container identifier overrides the text fields' own AX identifiers on iOS.
+            Button {
+                expanded.toggle()
+                if !expanded { closeReview() }
+            } label: {
+                HStack {
+                    Text("WebDAV / S3")
+                    Spacer(minLength: 8)
+                    Text(expanded ? "收起" : "展开")
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(InstrumentButtonStyle(selected: expanded))
+            .accessibilityLabel("WebDAV / S3").accessibilityValue(expanded ? "已展开" : "已收起")
+            .accessibilityIdentifier("manual-profile-sync")
+            if expanded {
                 VStack(alignment: .leading, spacing: 10) {
-                    Picker("存储服务", selection: $request.provider) {
+                    Picker("存储服务", selection: fields.provider) {
                         Text("WebDAV").tag("webdav")
                         Text("S3").tag("s3")
                     }.pickerStyle(.segmented)
-                    TextField(request.provider == "s3" ? "HTTPS 服务地址" : "HTTPS 文件地址", text: $request.endpoint)
-                        .font(.body.monospaced())
+                    SyncField(title: request.provider == "s3" ? "HTTPS 服务地址" : "HTTPS 文件地址",
+                              value: fields.endpoint, id: "sync-endpoint")
                     if request.provider == "s3" {
-                        TextField("区域", text: $request.region).font(.body.monospaced())
-                        TextField("存储桶", text: $request.bucket).font(.body.monospaced())
-                        TextField("对象键", text: $request.key).font(.body.monospaced())
-                        Toggle("路径式寻址", isOn: $request.path_style).toggleStyle(InstrumentToggleStyle())
+                        SyncField(title: "区域", value: fields.region, id: "sync-region")
+                        SyncField(title: "存储桶", value: fields.bucket, id: "sync-bucket")
+                        SyncField(title: "对象键", value: fields.key, id: "sync-key")
+                        Toggle("路径式寻址", isOn: fields.path_style).toggleStyle(InstrumentToggleStyle())
                     }
-                    SecureField(request.provider == "s3" ? "Access Key ID" : "用户名", text: $request.username)
-                    SecureField(request.provider == "s3" ? "Secret Access Key" : "服务密码", text: $request.secret)
-                    SecureField("同步加密口令", text: $request.password)
+                    SyncField(title: request.provider == "s3" ? "Access Key ID" : "用户名",
+                              value: fields.username, id: "sync-account", masked: true)
+                    SyncField(title: request.provider == "s3" ? "Secret Access Key" : "服务密码",
+                              value: fields.secret, id: "sync-secret", masked: true)
+                    SyncField(title: "同步加密口令", value: fields.password, id: "sync-password", masked: true)
+                    if request.ready, let object = try? request.slot(profile: "remote") {
+                        Text(verbatim: "存储目标：\(request.destination) / \(object.prefix(12))")
+                            .instrumentReading().accessibilityIdentifier("sync-destination")
+                    }
                     if let profile = store.currentProfile {
                         Text(verbatim: "当前会话：\(profile.sourceName) · \((profile.report.profile_id ?? "").prefix(12))")
                     }
-                    Text("只同步当前 Clash YAML 原文（包括注释）。不要在配置或地址中填写密钥。凭据仅本次使用。")
+                    Text("只同步 Clash YAML 原文（包括注释）。不要在配置或地址中填写密钥。换目标或账号需重新输入口令。")
                         .font(InstrumentType.text(.caption))
                     InstrumentActionRow {
                         Button("状态") { perform(.status) }
                         Button("推送") { pushSession = store.sessionRevision; confirmPush = true }.disabled(store.currentProfile == nil)
-                        Button("拉取") { perform(.pull) }
+                        Button("拉取") { perform(.pull) }.accessibilityIdentifier("sync-pull")
                     }
                     .buttonStyle(InstrumentButtonStyle())
                     .disabled(!request.ready || !store.canSyncProfile)
@@ -299,10 +400,19 @@ struct ProfileSyncPlane: View {
                 #endif
                 .disabled(store.isCheckingProfile || store.syncReview != nil)
             }
-            .accessibilityIdentifier("manual-profile-sync")
-            if let message = store.syncMessage { Text(message).font(InstrumentType.text(.caption)) }
+            if let message = store.syncMessage {
+                Text(message).font(InstrumentType.text(.caption)).accessibilityIdentifier("sync-feedback")
+            }
             if let review = store.syncReview {
-                SyncComparison(store: store, review: review, operation: $operation).id(review.id)
+                SyncComparison(store: store, review: review, discard: {
+                    request.clearCredentials()
+                    store.discardSyncReview(id: review.id)
+                }) {
+                    var pull = request
+                    pull.action = .pull
+                    let check = review.reverting ? nil : pull
+                    operation = Task { await store.acceptSyncReview(id: review.id, request: check) }
+                }.id(review.id)
             } else if !store.canSyncProfile && !store.isCheckingProfile {
                 Text("仅限离线、无待处理编辑的 Clash 原文。示例和模块合成配置不可同步。").font(InstrumentType.text(.caption))
             }
@@ -317,20 +427,20 @@ struct ProfileSyncPlane: View {
             Button("推送") { if pushSession == store.sessionRevision { perform(.push) } }
             Button("取消", role: .cancel) {}
         }
-        .onChange(of: request.provider) { _, _ in clearCredentials() }
-        .onChange(of: request.endpoint) { _, _ in clearCredentials() }
-        .onDisappear {
-            operation?.cancel()
-            operation = nil
-            clearCredentials()
-            if let id = store.syncReview?.id { store.discardSyncReview(id: id) }
+        .onChange(of: phase) { _, phase in
+            if phase == .background { closeReview() }
         }
+        .onDisappear { closeReview() }
     }
 
-    private func clearCredentials() {
-        request.username = ""
-        request.password = ""
-        request.secret = ""
+    private func closeReview() {
+        operation?.cancel()
+        operation = nil
+        confirmPush = false
+        pushSession = nil
+        request.clearCredentials()
+        if let id = store.syncReview?.id { store.discardSyncReview(id: id) }
+        store.syncFormEdited()
     }
 
     private func perform(_ action: ProfileSyncRequest.Action, compare: Bool = false) {
@@ -347,17 +457,17 @@ struct ProfileSyncPlane: View {
 private struct SyncComparison: View {
     let store: ClashNextStore
     let review: ProfileSync.Review
-    @Binding var operation: Task<Void, Never>?
+    let discard: () -> Void
+    let confirm: () -> Void
     @State private var showLocal = false
 
     var body: some View {
         InstrumentRule()
-        Text(review.reverting ? "撤销同步 · 离线审阅" : "远端配置 · 离线审阅").font(InstrumentType.text(.headline))
+        Text(review.reverting ? "撤销同步 · 离线审阅" : "远端配置 · 审阅已下载的版本").font(InstrumentType.text(.headline))
+            .accessibilityAddTraits(.isHeader)
         Text(verbatim: review.origin).privacySensitive()
         if let diff = review.diff {
-            Text("节点 +\(diff.nodes?.added.count ?? 0) / −\(diff.nodes?.removed.count ?? 0) / 修改 \(diff.nodes?.changed.count ?? 0) · 规则 \(diff.rules?.old_count ?? 0) → \(diff.rules?.new_count ?? 0)")
-            Text("样本路由变化 \(diff.target_changes.count)/\(diff.evaluated_targets)")
-            ForEach(diff.settingChangeRows, id: \.self) { Text(verbatim: $0).font(InstrumentType.text(.caption)) }
+            ProfileChangeSummary(diff: diff)
             Picker("对照原文", selection: $showLocal) {
                 Text("当前版本").tag(true)
                 Text(review.reverting ? "上一版" : "远端版本").tag(false)
@@ -375,17 +485,20 @@ private struct SyncComparison: View {
         } else if let mode = review.preflight?.mode {
             Text("下次手动连接的路由模式：\((review.ticket.temporaryMode ?? mode).title)。仅更换本次会话，不修改原文件或系统隧道。")
             if mode == .direct || review.ticket.temporaryMode == .direct { Text("直连模式会绕过代理，请核对本机设置和配置。") }
-            if review.reverting { Text("不回退远端或同步基线。撤销后再同步将视为本地修改。") }
+            if review.reverting {
+                Text("不回退远端或同步基线。撤销后再同步将视为本地修改。")
+            } else {
+                Text("确认时将重新读取远端。版本或内容有变化时，保留当前配置并重新审阅。")
+            }
         } else {
             Text("无法通过离线检查，请核对本机设置和已保存的策略选择。未应用或更改同步基线。")
         }
         InstrumentActionRow {
             if !review.comparisonOnly {
-                Button(review.reverting ? "确认离线撤销" : "确认离线应用") {
-                    operation = Task { await store.acceptSyncReview(id: review.id) }
-                }.disabled(!store.canAcceptSyncReview).accessibilityIdentifier("sync-confirm")
+                Button(review.reverting ? "确认离线撤销" : "核对并采用", action: confirm)
+                    .disabled(!store.canAcceptSyncReview).accessibilityIdentifier("sync-confirm")
             }
-            Button(review.comparisonOnly ? "关闭对照" : "放弃") { store.discardSyncReview(id: review.id) }
+            Button(review.comparisonOnly ? "关闭对照" : "放弃", action: discard)
                 .accessibilityIdentifier("sync-discard")
         }.buttonStyle(InstrumentButtonStyle()).disabled(store.isCheckingProfile)
     }
