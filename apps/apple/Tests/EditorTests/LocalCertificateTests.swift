@@ -34,9 +34,9 @@ final class LocalCertificateTests: XCTestCase {
         model.beginReview()
         let stale = try XCTUnwrap(model.review)
         XCTAssertEqual(stale.change, .revoke(old))
-        let revoked = await vault.perform(.revoke(old))
+        let revoked = await vault.perform(.init(change: .revoke(old)))
         XCTAssertEqual(revoked, .revoked(old))
-        let replacement = await vault.perform(.create(after: old))
+        let replacement = await vault.perform(.init(change: .create(after: old)))
         guard case .ready(let current, true, true, false) = replacement else { return XCTFail("Expected a new identity") }
         XCTAssertNotEqual(old, current)
         model.confirm(stale)
@@ -51,6 +51,35 @@ final class LocalCertificateTests: XCTestCase {
         await model.task?.value
         XCTAssertEqual(model.state, .revoked(current))
         XCTAssertEqual(model.state?.change, .create(after: current))
+    }
+
+    @MainActor
+    func testVaultRejectsExpiredCreationRevocationAndRotationBeforeMutation() async throws {
+        let vault = LocalCertificateVault.temporary()
+        let root = try XCTUnwrap(vault.temporaryRoot)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let started = ContinuousClock.now.advanced(by: .seconds(-60))
+        let expired = LocalCertificateReview(change: .create(after: nil), opened: started)
+        XCTAssertFalse(expired.valid(at: started.advanced(by: .milliseconds(-1))))
+        XCTAssertTrue(expired.valid(at: started.advanced(by: .milliseconds(59_999))))
+        XCTAssertFalse(expired.valid(at: started.advanced(by: .seconds(60))))
+        let refused = await vault.perform(expired)
+        XCTAssertEqual(refused, .expired)
+        XCTAssertNil(refused.change)
+        let empty = await vault.perform()
+        XCTAssertEqual(empty, .uninitialized)
+        let created = await vault.perform(.init(change: .create(after: nil)))
+        guard case .ready(let hash, true, true, false) = created else { return XCTFail("Expected protected identity") }
+        let deniedRevoke = await vault.perform(.init(change: .revoke(hash), opened: started))
+        XCTAssertEqual(deniedRevoke, .expired)
+        let unchanged = await vault.perform()
+        XCTAssertEqual(unchanged, created)
+        let revoked = await vault.perform(.init(change: .revoke(hash)))
+        XCTAssertEqual(revoked, .revoked(hash))
+        let deniedRotation = await vault.perform(.init(change: .create(after: hash), opened: started))
+        XCTAssertEqual(deniedRotation, .expired)
+        let stillRevoked = await vault.perform()
+        XCTAssertEqual(stillRevoked, revoked)
     }
 
     @MainActor
