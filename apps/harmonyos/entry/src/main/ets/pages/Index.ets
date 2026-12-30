@@ -27,7 +27,9 @@ import { DnsRequest } from '../DnsQuery';
 import { READ_CAPTURE, REQUEST_REPLY, RequestInspector, RequestReply, RequestSample, START_CAPTURE, STOP_CAPTURE,
   requestDetail, requestStatus } from '../RequestCapture';
 import taskpool from '@ohos.taskpool';
-import { certificateWorker, PrivateSyncFiles, remoteModuleWorker, rewriteWorker, SyncRequest, syncWorker } from '../ProfileSync';
+import { backupWorker, certificateWorker, PrivateSyncFiles, readBackupWorker, remoteModuleWorker, rewriteWorker,
+  SyncRequest, syncWorker, writeBackupWorker } from '../ProfileSync';
+import { BackupDocuments, BackupReview, BackupSource } from '../BackupDocuments';
 import { SyncCredentials, SyncOutcome, SyncSlot } from '../SyncSlot';
 import { CertificateView, LocalCertificate } from '../LocalCertificate';
 import { PROBE_NOTICE, ProbeConsent, START_PROBES, STOP_PROBES } from '../HealthProbes';
@@ -520,6 +522,17 @@ struct Index {
   @State objectKey: string = '';
   @State pathStyle: boolean = false;
   @State syncAuth: SyncCredentials = new SyncCredentials();
+  private documents: BackupDocuments = new BackupDocuments();
+  private documentEpoch: number = 0;
+  private documentUri: string = '';
+  private documentPicker?: picker.DocumentViewPicker;
+  @State temporaryDocument: boolean = false;
+  @State canUndoDocument: boolean = false;
+  @State showDocuments: boolean = false;
+  @State fileAction: string = '';
+  @State fileKey: string = '';
+  @State fileRepeat: string = '';
+  @State fileMessage: string = '';
   private session?: ProfileSession;
   @State sourceScope: string = '';
   @State showModules: boolean = false;
@@ -663,6 +676,8 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.documentPicker = undefined;
+    this.documents.reset();
     this.hideSubscriptions();
     this.clearRequests();
     this.resetCertificate();
@@ -840,7 +855,13 @@ struct Index {
     this.publish(new ProfileSession(data, sample), counts, scope);
   }
 
-  private publish(session: ProfileSession, counts: Counts, scope: string = this.sourceScope): void {
+  private publish(session: ProfileSession, counts: Counts, scope: string = this.sourceScope,
+    document: BackupSource | undefined = undefined): void {
+    if (!document) {
+      this.documents.reset();
+      this.canUndoDocument = false;
+    }
+    this.temporaryDocument = document?.temporary ?? false;
     this.clearRewrite();
     this.sourceScope = session.sample ? '' : scope;
     this.sourceRevision = session.sample ? '' : revisionOf(session.data);
@@ -947,6 +968,7 @@ struct Index {
   private clearCredentials(): void {
     this.invalidateSync();
     this.syncAuth.clear();
+    this.clearDocument();
   }
 
   private selectProvider(s3: boolean): void {
@@ -1117,6 +1139,10 @@ struct Index {
   }
 
   private currentSource(): ArrayBuffer {
+    if (this.temporaryDocument && this.session) {
+      if (revisionOf(this.session.data) !== this.sourceRevision) throw new Error('stale source');
+      return this.session.data;
+    }
     if (this.managed) return this.readCopy();
     const imported = readImport(this.context.cacheDir + PROFILE);
     if (imported.scope !== this.sourceScope) throw new Error('stale source');
@@ -1431,7 +1457,8 @@ struct Index {
       this.edit = edit;
       this.draft = text;
       this.editing = true;
-      this.feedback = reread + (this.sampleOnly ? '示例仅在内存中修改。' : this.managed ? PLAINTEXT : '确认后更新应用缓存，不修改原文件。');
+      this.feedback = reread + (this.sampleOnly ? '示例仅在内存中修改。' : this.temporaryDocument ?
+        '只修改本次恢复的会话，确认编辑后不能再撤销文件恢复。' : this.managed ? PLAINTEXT : '确认后更新应用缓存，不修改原文件。');
     } catch (_) {
       this.feedback = '仅支持 256 KiB 以内的 UTF-8 配置。';
     }
@@ -1582,7 +1609,14 @@ struct Index {
         (data: ArrayBuffer, save: boolean): void => {
           const session = this.session;
           if (!session || session.data !== this.profile || !this.offline()) throw new Error('stale');
-          if (session.managed()) {
+          if (this.temporaryDocument) {
+            const changed: BackupSource = { session: new ProfileSession(data, false), scope: this.sourceScope,
+              slot: '', temporary: true };
+            const counts = this.inspect(data);
+            this.documents.reset();
+            this.canUndoDocument = false;
+            this.publish(changed.session, counts, changed.scope, changed);
+          } else if (session.managed()) {
             const counts = this.inspect(data);
             this.publish(this.saveCopy(session, data), counts);
           } else this.accept(data, save, !save);
@@ -1594,7 +1628,8 @@ struct Index {
       this.undo = null;
       this.comparison = '';
       this.draft = '';
-      this.feedback = apply ? (this.sampleOnly ? '已更新内存示例。' : '已更新应用内配置。') : '已保留原配置。';
+      this.feedback = apply ? (this.sampleOnly ? '已更新内存示例。' : this.temporaryDocument ?
+        '已更新本次会话，未写入原件。' : '已更新应用内配置。') : '已保留原配置。';
     } catch (error) {
       this.feedback = editFailure(error as Error, this.managed);
     }
@@ -1620,6 +1655,11 @@ struct Index {
     this.rewriteUrl = '';
   }
 
+  private moduleInput(): string | ArrayBuffer {
+    if (this.temporaryDocument) return this.currentSource().slice(0);
+    return (this.managed ? this.copyDir(this.openedSlot) : this.context.cacheDir) + PROFILE;
+  }
+
   private checkRewrite(test: boolean): void {
     const session = this.session;
     const list = this.moduleList;
@@ -1628,8 +1668,7 @@ struct Index {
       if (!this.offline()) throw new Error('offline');
       const scope = checkedScope(this.sourceScope);
       const dir = this.context.filesDir + '/modules-' + scope;
-      const path = (this.managed ? this.copyDir(this.openedSlot) : this.context.cacheDir) + PROFILE;
-      const task = new taskpool.Task(rewriteWorker, dir, path, this.managed ? '' : scope, this.sourceRevision,
+      const task = new taskpool.Task(rewriteWorker, dir, this.moduleInput(), this.managed ? '' : scope, this.sourceRevision,
         list.revision, test, test ? this.rewriteUrl : '');
       const result = await taskpool.execute(task) as string;
       if (session !== this.session || scope !== this.sourceScope || list.revision !== this.moduleList?.revision ||
@@ -1717,10 +1756,10 @@ struct Index {
     if (!this.moduleRemote || !this.showModules || this.editing || !this.offline()) throw new Error('offline');
     const scope = checkedScope(this.sourceScope);
     const dir = this.context.filesDir + '/modules-' + scope;
-    const path = (this.managed ? this.copyDir(this.openedSlot) : this.context.cacheDir) + PROFILE;
+    const input = this.moduleInput();
     this.busy = true;
     try {
-      const task = new taskpool.Task(remoteModuleWorker, dir, path, this.managed ? '' : scope,
+      const task = new taskpool.Task(remoteModuleWorker, dir, input, this.managed ? '' : scope,
         this.sourceRevision, request, expected);
       return await taskpool.execute(task) as string;
     } finally {
@@ -1832,6 +1871,203 @@ struct Index {
       this.clearModuleInput();
       this.moduleMessage = '操作未确认。请重新读取模块库，检查配置版本及 VPN 状态。';
     }
+  }
+
+  private clearDocument(): void {
+    this.documentEpoch++;
+    this.fileAction = '';
+    this.fileKey = '';
+    this.fileRepeat = '';
+    this.documentUri = '';
+    this.documents.cancel();
+  }
+
+  private documentSource(): BackupSource | undefined {
+    if (!this.session) return undefined;
+    return { session: this.session, scope: this.sourceScope, slot: this.openedSlot, temporary: this.temporaryDocument };
+  }
+
+  private documentCurrent(source: BackupSource | undefined, vpn: string): boolean {
+    if (!this.showDocuments || this.active !== this.profileTab || this.editing || !this.vpnIdle() ||
+      this.observedSession !== vpn || this.session !== source?.session) return false;
+    if (!source || source.session.sample) return true;
+    return this.sourceScope === source.scope && this.openedSlot === source.slot &&
+      this.sourceRevision === revisionOf(source.session.data) &&
+      (source.temporary || sameBytes(source.session.data, this.currentSource()));
+  }
+
+  // The system picker may hide this page. It must never inherit a key or a
+  // review. Only a finished ciphertext can wait for a save destination.
+  private async pickDocument(create: boolean): Promise<string> {
+    const chooser = new picker.DocumentViewPicker(this.context);
+    this.documentPicker = chooser;
+    this.clearDocument();
+    try {
+      const uris = create ? await chooser.save({ newFileNames: ['ClashNext-' + util.generateRandomUUID() + '.cns'] }) :
+        await chooser.select({ maxSelectNumber: 1, fileSuffixFilters: ['.cns'] });
+      if (this.documentPicker !== chooser || uris.length !== 1) return '';
+      if (!uris[0].startsWith('file://')) throw new Error('invalid selection');
+      return uris[0];
+    } finally {
+      if (this.documentPicker === chooser) this.documentPicker = undefined;
+    }
+  }
+
+  private async openDocument(): Promise<void> {
+    if (!this.showDocuments || !this.offline() || this.editing) return;
+    const before = this.documentSource();
+    const vpn = this.observedSession;
+    this.busy = true;
+    this.fileMessage = '';
+    try {
+      const uri = await this.pickDocument(false);
+      if (!uri) { this.fileMessage = '已取消选择，当前配置未改变。'; return; }
+      if (!this.documentCurrent(before, vpn)) throw new Error('stale');
+      this.documentUri = uri;
+      this.fileAction = 'restore';
+    } catch {
+      this.fileMessage = '未能选取加密文件，请检查文件权限和连接状态。';
+    } finally { this.busy = false; }
+  }
+
+  private async readDocument(uri: string): Promise<ArrayBuffer> {
+    return await taskpool.execute(new taskpool.Task(readBackupWorker, uri)) as ArrayBuffer;
+  }
+
+  private async transferDocument(): Promise<void> {
+    if (!this.showDocuments || !this.offline() || this.editing || !this.fileAction) return;
+    const create = this.fileAction === 'create';
+    const before = this.documentSource();
+    const vpn = this.observedSession;
+    const uri = this.documentUri;
+    if (create && this.fileKey !== this.fileRepeat) { this.fileMessage = '两次口令不一致。'; return; }
+    if (this.fileKey.length > 1024 || this.fileKey.includes('\0')) {
+      this.fileMessage = '口令不能包含空字符或超过 1024 个 UTF-8 字节。';
+      return;
+    }
+    const key = encodeText(this.fileKey);
+    if (!key.byteLength || key.byteLength > 1024 ||
+        util.TextDecoder.create('utf-8', { ignoreBOM: true }).decodeToString(new Uint8Array(key)) !== this.fileKey) {
+      new Uint8Array(key).fill(0);
+      this.fileMessage = '请输入 1 至 1024 个 UTF-8 字节的口令。';
+      return;
+    }
+    this.clearDocument();
+    const epoch = this.documentEpoch;
+    this.busy = true;
+    this.fileMessage = create ? '正在加密配置…' : '正在解密并检查配置…';
+    try {
+      if (!this.documentCurrent(before, vpn)) throw new Error('stale');
+      if (create) {
+        if (!before || before.session.sample || before.slot.startsWith('@')) throw new Error('not portable');
+        // A taskpool transfer detaches the input. Never hand it the live buffer.
+        const task = new taskpool.Task(backupWorker, false, before.session.data.slice(0), key);
+        const vault = await taskpool.execute(task) as ArrayBuffer;
+        if (epoch !== this.documentEpoch || !this.documentCurrent(before, vpn)) throw new Error('stale');
+        const expected = revisionOf(vault);
+        const selected = await this.pickDocument(true);
+        if (!selected) { this.fileMessage = '已取消保存，当前配置未改变。'; return; }
+        if (!this.documentCurrent(before, vpn)) throw new Error('stale');
+        const written = await taskpool.execute(new taskpool.Task(writeBackupWorker, selected, vault)) as string;
+        if (expected !== written) throw new Error('changed');
+        this.fileMessage = '已核对新建的加密文件。云端上传状态请在存储服务中查看。';
+      } else {
+        const vault = await this.readDocument(uri);
+        if (epoch !== this.documentEpoch) return;
+        const encrypted = revisionOf(vault);
+        const task = new taskpool.Task(backupWorker, true, vault, key);
+        const data = await taskpool.execute(task) as ArrayBuffer;
+        if (epoch !== this.documentEpoch || !this.documentCurrent(before, vpn)) throw new Error('stale');
+        if (before && !before.session.sample && sameBytes(before.session.data, data)) {
+          this.fileMessage = '备份和当前配置内容相同，未切换。';
+          return;
+        }
+        const candidate: BackupSource = { session: new ProfileSession(data, false), scope: hashText('backup:' + uri),
+          slot: '', temporary: true };
+        this.reviewDocument(this.documents.review(candidate, encrypted, revisionOf), before, vpn, uri);
+      }
+    } catch {
+      this.clearDocument();
+      this.fileMessage = create ? '未能确认备份。请检查密钥字段、设备绑定、空文件和写入权限。' :
+        '未能打开备份。请核对文件、口令和当前配置。';
+    } finally {
+      if (key.byteLength) new Uint8Array(key).fill(0);
+      this.busy = false;
+    }
+  }
+
+  private undoDocument(): void {
+    if (!this.session || !this.offline() || !this.showDocuments) return;
+    this.clearDocument();
+    try {
+      this.reviewDocument(this.documents.undo(this.session, revisionOf), this.documentSource(), this.observedSession, '');
+    } catch {
+      this.documents.cancel();
+      this.fileMessage = '没有可用的上一版，或原配置和手选策略已变化。';
+    }
+  }
+
+  private reviewDocument(review: BackupReview, before: BackupSource | undefined, vpn: string, uri: string): void {
+    const candidate = review.candidate;
+    const data = candidate.session.data;
+    const counts = this.inspect(data);
+    const saved = readSelections(this.context.filesDir, candidate.scope);
+    const settings = this.readDns();
+    const overrides = settings.json();
+    const runtime = this.runtime(data, settings);
+    const preview = JSON.parse(core.selectionPreview(runtime.bytes, saved.launch())) as Snapshot;
+    if (preview.origin !== 'live_runtime' || preview.status !== 'ok' || !preview.groups ||
+        preview.takeover.tun_active !== false || preview.mode !== runtime.routing) throw new Error('invalid preview');
+    saved.verify(preview.groups);
+    const epoch = this.documentEpoch;
+    const current = (): boolean => {
+      if (epoch !== this.documentEpoch || !this.documentCurrent(before, vpn) ||
+          !saved.matches(readSelections(this.context.filesDir, candidate.scope)) || this.readDns().json() !== overrides) return false;
+      if (candidate.temporary) return true;
+      if (candidate.session.managed()) return sameBytes(data, this.readCopy(candidate.slot));
+      const original = readImport(this.context.cacheDir + PROFILE);
+      return original.scope === candidate.scope && sameBytes(original.data, data);
+    };
+    if (!current()) throw new Error('stale');
+    const diff = before ? SourceEdit.describe(core.diff(before.session.data, data)) + '\n' : '';
+    const cancel = (): void => {
+      if (epoch !== this.documentEpoch) return;
+      this.clearDocument();
+      this.fileMessage = '已取消，当前配置未改变。';
+    };
+    this.fileMessage = '';
+    AlertDialog.show({
+      title: review.undo ? '撤销本次文件恢复？' : '从加密文件恢复？',
+      message: diff + `${counts.rules} 条规则 / ${counts.groups} 个策略组 / ${counts.nodes} 个节点\n` +
+        `配置 SHA-256：${revisionOf(data).slice(0, 16)}…\n下次连接：${routingLabel(runtime.routing)}，` +
+        `恢复 ${saved.names.length} 个手选策略。默认成员可能直连。\n` +
+        (runtime.vpnBlock ? vpnBlockMessage(runtime.vpnBlock) + '\n' : '') +
+        (review.undo ? '仅恢复上一会话，不读取备份文件。' : '确认时重新核对密文。仅替换本次会话，如需留存请另存托管副本。') +
+        '不修改原文件和远端记录，不连接 VPN。',
+      cancel: cancel, primaryButton: { value: '取消', action: cancel },
+      secondaryButton: { value: review.undo ? '确认撤销' : '确认恢复', action: () => {
+        if (epoch === this.documentEpoch) this.confirmDocument(review, before, uri, current);
+      } }
+    });
+  }
+
+  private async confirmDocument(review: BackupReview, before: BackupSource | undefined, uri: string,
+    current: () => boolean): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    const epoch = this.documentEpoch;
+    try {
+      await this.documents.confirm(review, before, current, async (): Promise<string> => revisionOf(await this.readDocument(uri)),
+        revisionOf, (source: BackupSource): void => {
+          const counts = this.inspect(source.session.data);
+          this.openedSlot = source.slot;
+          this.publish(source.session, counts, source.scope, source);
+        });
+      this.canUndoDocument = this.documents.canUndo(this.session);
+      this.fileMessage = review.undo ? '已离线撤销，原文件和同步记录未改变。' : '已恢复到本次会话，尚未连接。';
+    } catch {
+      if (epoch === this.documentEpoch) this.fileMessage = '未采用。文件、配置、手选策略或连接状态有变化，请重新审阅。';
+    } finally { this.busy = false; }
   }
 
   private async choose(): Promise<void> {
@@ -2371,7 +2607,7 @@ struct Index {
       } else if (this.active === 2) {
         Text(this.view?.active === undefined ? '活动连接 / 未采样' : `${quantity(this.view?.active)} 个活动连接`)
           .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.secondary')).textAlign(TextAlign.End)
-      } else if (this.active === this.profileTab && !this.editing && !this.showSync && !this.showModules) {
+      } else if (this.active === this.profileTab && !this.editing && !this.showSync && !this.showModules && !this.showDocuments) {
         this.smallAction('工具与设置', () => this.openTools())
       }
     }.width('100%').constraintSize({ maxWidth: 720, minHeight: 64 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -2386,6 +2622,7 @@ struct Index {
     if (this.editing) return '配置编辑中';
     if (!this.imported) return '无配置';
     if (this.sampleOnly) return '示例配置';
+    if (this.temporaryDocument) return '加密文件 / 本次会话';
     if (this.openedSlot.startsWith('@')) return '模块候选副本';
     if (this.managed) return this.openedSlot || '托管副本';
     return this.feeds.some((row: SubscriptionRow): boolean => row.scope === this.sourceScope) ? '订阅配置' : '本地配置';
@@ -3995,6 +4232,60 @@ struct Index {
   }
 
   @Builder
+  documentPassword(label: string, value: string, repeat: boolean) {
+    Column({ space: 4 }) {
+      Detail({ value: label })
+      TextInput({ text: value }).fieldStyle().type(InputType.Password).showPasswordIcon(false)
+        .enableAutoFill(false).copyOption(CopyOptions.None).privacySensitive(true).accessibilityText(label)
+        .enabled(!this.busy).onChange((text: string) => {
+          if (repeat) this.fileRepeat = text;
+          else this.fileKey = text;
+          this.fileMessage = '';
+        })
+    }.alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  documentPage() {
+    Column({ space: 12 }) {
+      EfAction({ label: '返回配置', onPress: () => {
+        this.documentPicker = undefined;
+        this.clearDocument();
+        this.showDocuments = false;
+      } })
+      Column({ space: 12 }) {
+        SectionTitle({ title: '加密文件备份与恢复', label: 'ENCRYPTED BACKUP', category: 'PROFILE' })
+        Detail({ value: this.sourceRevision ? `当前配置 / ${this.sourceRevision.slice(0, 12)}` : '可从加密文件恢复配置。' })
+        if (this.fileAction) {
+          this.documentPassword('文件加密口令', this.fileKey, false)
+          if (this.fileAction === 'create') {
+            this.documentPassword('再次输入口令', this.fileRepeat, true)
+            Detail({ value: '请单独保管口令，忘记口令将无法恢复。加密后再选择新文件。' })
+          }
+          EfAction({ label: this.fileAction === 'create' ? '加密并选择保存位置' : '解密并审阅', primary: true,
+            actionEnabled: !this.busy && !!this.fileKey && (this.fileAction !== 'create' || !!this.fileRepeat),
+            onPress: () => { this.transferDocument(); } })
+          EfAction({ label: '取消文件操作', onPress: () => { this.clearDocument(); this.fileMessage = '已取消。'; } })
+        } else {
+          Detail({ value: '只备份当前 Clash YAML，含注释。请勿写入密钥。本机覆写、手选策略与 VPN 授权不随文件迁移。' })
+          EfAction({ label: '新建加密备份', actionEnabled: this.imported && !this.sampleOnly && !this.busy &&
+            !this.openedSlot.startsWith('@') && !this.view && !this.vpnAction, onPress: () => {
+              this.clearDocument(); this.fileMessage = ''; this.fileAction = 'create';
+            } })
+          EfAction({ label: '从加密文件恢复', primary: true, actionEnabled: !this.busy && !this.view && !this.vpnAction,
+            onPress: () => { this.openDocument(); } })
+          if (this.canUndoDocument) {
+            EfAction({ label: '撤销本次文件恢复', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+              onPress: () => this.undoDocument() })
+          }
+        }
+        if (this.fileMessage) { Detail({ value: this.fileMessage }) }
+        Detail({ value: '只切换本次会话。若要在下次启动后使用，请在配置页另存托管副本。' })
+      }.alignItems(HorizontalAlign.Start).panel()
+    }.width('100%').constraintSize({ maxWidth: 720 }).padding(16)
+  }
+
+  @Builder
   syncInput(label: string, value: string, masked: boolean, update: (text: string) => void) {
     TextInput({ placeholder: label, text: value }).fieldStyle().fontFamily(CODE).accessibilityText(label)
       .type(masked ? InputType.Password : InputType.Normal).showPasswordIcon(false).enableAutoFill(false)
@@ -4438,6 +4729,11 @@ struct Index {
         }
         EfAction({ label: '重新打开托管副本', actionEnabled: !this.busy && !this.view && !this.vpnAction,
           onPress: () => { this.reviewCopy(true); } })
+        EfAction({ label: '加密文件备份与恢复', actionEnabled: !this.busy && !this.view && !this.vpnAction, onPress: () => {
+          this.clearCredentials();
+          this.fileMessage = '';
+          this.showDocuments = true;
+        } })
         EfAction({ label: '手动同步 / WebDAV · S3', actionEnabled: !this.busy, onPress: () => {
           this.feedback = '';
           this.showSync = true;
@@ -5062,6 +5358,8 @@ struct Index {
             this.sourceEditor()
           } else if (this.showModules && this.active === this.profileTab) {
             Scroll() { this.modulePage() }.align(Alignment.Top)
+          } else if (this.showDocuments) {
+            Scroll() { this.documentPage() }.align(Alignment.Top)
           } else if (this.showSync) {
             Scroll() { this.syncPage() }.align(Alignment.Top)
           } else {
@@ -5083,6 +5381,8 @@ struct Index {
           this.showTools = false;
           this.resetCertificate();
           this.showSync = false;
+          this.documentPicker = undefined;
+          this.showDocuments = false;
           this.showModules = false;
           this.clearModuleInput();
           this.clearCredentials();
