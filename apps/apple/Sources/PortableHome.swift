@@ -260,7 +260,10 @@ struct PortableHome: View {
         let chain = group.flatMap { snapshot?.portableChain(from: $0.name) } ?? []
         return Button { showPolicy(.groups) } label: {
             VStack(alignment: .leading, spacing: 5) {
-                PortableEyebrow(text: "CURRENT POLICY", section: .policies, caption: "当前策略")
+                ViewThatFits(in: .horizontal) {
+                    PortableEyebrow(text: "CURRENT POLICY", section: .policies, caption: "当前策略").fixedSize()
+                    PortableSectionTitle(en: "CURRENT POLICY", title: "当前策略", section: .policies)
+                }
                 if store.activeMode == .direct {
                     policyHeadline(["直连", "DIRECT"], name: "DIRECT")
                 } else if let group {
