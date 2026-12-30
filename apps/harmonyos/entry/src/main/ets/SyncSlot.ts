@@ -42,11 +42,13 @@ export class SyncCredentials {
 interface NativeReply {
   status?: string;
   error?: string;
+  code?: string;
 }
 
 // Never propagate an exception, provider response or unrecognised text to the UI.
 export function syncStatus(json: string): string {
   const reply = JSON.parse(json) as NativeReply;
+  if (reply.code === 'access_denied') return 'access_denied';
   if (reply.error !== undefined) return reply.error === 'busy' ? 'busy' : 'failed';
   const status = reply.status ?? '';
   return ['unchanged', 'local_changed', 'remote_changed', 'conflict', 'pushed', 'pulled'].includes(status) ? status : 'failed';
@@ -80,6 +82,9 @@ export class SyncSlot {
   private remote?: Version;
   private pending?: SyncOutcome;
   private cancelled: boolean = false;
+  private denied: boolean = false;
+
+  accessDenied(): boolean { return this.denied; }
 
   constructor(io: SyncFiles, files: string, cache: string, slot: string) {
     if (!/^[a-z0-9_-]{1,48}$/.test(slot)) throw new Error('invalid slot');
@@ -142,6 +147,16 @@ export class SyncSlot {
     return { dir: old.dir, data: data, revision: revision, state: old.state, baseline: old.baseline };
   }
 
+  private async request(transfer: Transfer, dir: string, action: string): Promise<string> {
+    const result = await transfer(dir, action);
+    if (result === 'access_denied') {
+      this.denied = true;
+      this.cancel();
+      throw new Error('storage access denied');
+    }
+    return result;
+  }
+
   // Pulls only run against an unedited local base. A conflict comparison is a
   // separate authenticated pull into an empty directory and can never be adopted.
   private async stage(action: string, old: Version, transfer: Transfer, current: () => boolean): Promise<string> {
@@ -154,14 +169,14 @@ export class SyncSlot {
         if (old.state) this.io.replace(dir + STATE, old.state);
       }
       if (action === 'pull' || action === 'status') {
-        const status = await transfer(dir, 'status');
+        const status = await this.request(transfer, dir, 'status');
         if (!['remote_changed', 'local_changed', 'unchanged', 'conflict', 'busy', 'failed'].includes(status)) {
           throw new Error('unexpected status');
         }
         if (action === 'status' || (status !== 'remote_changed' && status !== 'unchanged')) return status;
         this.check(current);
       }
-      const result = await transfer(dir, action === 'compare' ? 'pull' : action);
+      const result = await this.request(transfer, dir, action === 'compare' ? 'pull' : action);
       if (result === 'conflict' || result === 'busy' || result === 'failed') return result;
       if (action === 'push' ? result !== 'pushed' && result !== 'unchanged' : result !== 'pulled') {
         throw new Error('unexpected result');
