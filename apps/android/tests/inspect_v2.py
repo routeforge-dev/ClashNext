@@ -1396,6 +1396,7 @@ def main():
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'profile documents:', 'session probes:',
                    'desktop backup Windows:', 'desktop backup Linux:',
+                   'storage denial S3:', 'storage denial WebDAV:',
                    'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'VPN route requirements:', 'VPN preflight:', 'local certificate:',
                    'cron grants:', 'rule plans:', 'module library:', 'module remote:', 'module rewrite:', 'session rewrite:'):

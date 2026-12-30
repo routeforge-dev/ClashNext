@@ -95,7 +95,11 @@ private class SyncPeer(val owner: Instrumentation, val root: File, val s3: Boole
             if (next != null) state.writeBytes(next)
             during()
             responded = true
-            val output = if (status == "offline") JSONObject().put("error", MARKER) else JSONObject().put("status", status)
+            val output = when (status) {
+                "offline" -> JSONObject().put("error", MARKER)
+                "denied" -> JSONObject().put("error", MARKER).put("code", "access_denied")
+                else -> JSONObject().put("status", status)
+            }
             output.toString().encodeToByteArray()
         }
         act { model.syncProfile(session, op, syncRequest(s3)) }
@@ -110,13 +114,14 @@ private class SyncPeer(val owner: Instrumentation, val root: File, val s3: Boole
         model.confirmSync(session, review, request)
     }
 
-    fun answerConfirmation(bytes: ByteArray?, next: ByteArray?, during: () -> Unit = {}) {
+    fun answerConfirmation(bytes: ByteArray?, next: ByteArray?, denied: Boolean = false, during: () -> Unit = {}) {
         reply = { stage, request ->
             check(request.getString("action") == "pull")
             if (bytes != null) File(stage, "profile.yaml").writeBytes(bytes)
             if (next != null) File(stage, CHECKPOINT).writeBytes(next)
             during()
             val result = if (bytes != null) JSONObject().put("status", "pulled") else JSONObject().put("error", MARKER)
+            if (denied) result.put("code", "access_denied")
             result.toString().encodeToByteArray()
         }
     }
@@ -155,6 +160,17 @@ private fun exerciseSyncForm(s3: Boolean, root: File) {
         form.edit(key, initial.getString(key))
         revoked()
     }
+    authorize()
+    val limit = "界".repeat(341) + "a"
+    form.edit("password", limit)
+    check(form.ready)
+    form.edit("password", limit + "b")
+    check(form.passwordTooLong && !form.ready)
+    form.edit("password", limit)
+    check(form.ready)
+    form.edit("endpoint", "a".repeat(4097))
+    check(!form.ready && !form.request().has("endpoint") && !form.request().has("secret"))
+    form.edit("endpoint", initial.getString("endpoint"))
     authorize()
     form.edit("username", "other")
     revoked()
@@ -475,6 +491,21 @@ internal fun Instrumentation.exerciseProfileSync() {
             check(applied.bytes.contentEquals(second) && model.canRecoverSync && b.managed.readBytes().contentEquals(first))
             b.retained(applied, v2)
 
+            val refused = b.exchange(SyncOperation.Push, second, v2, "denied")
+            check(model.syncSession == null && refused.retry == null && refused.review == null && model.canRecoverSync)
+            check("拒绝访问" in model.feedback && MARKER !in model.feedback)
+            b.retained(applied, v2)
+            val expired = b.exchange(SyncOperation.Pull, second, v2, "pulled", third, v3)
+            val expiredReview = checkNotNull(expired.review)
+            b.answerConfirmation(null, null, denied = true)
+            b.adopt(expired)
+            check(model.syncSession == null && expired.review == null && expired.retry == null && model.canRecoverSync)
+            check("拒绝访问" in model.feedback && MARKER !in model.feedback)
+            val deniedCalls = b.calls
+            b.adopt(expired, expiredReview)
+            check(b.calls == deniedCalls && b.managed.readBytes().contentEquals(first))
+            b.retained(applied, v2)
+            Log.i("ClashNextVPN", "storage denial ${if (s3) "S3" else "WebDAV"}: push and confirmation revoked, previous copy preserved")
             val unsafeRuntime = "allow-lan: true\n$yaml".encodeToByteArray()
             val blocked = b.exchange(SyncOperation.Pull, second, v2, "pulled", unsafeRuntime, checkpoint(s3, 3, unsafeRuntime))
             check(blocked.review == null && blocked.message == LAN_WARNING && model.canRecoverSync)

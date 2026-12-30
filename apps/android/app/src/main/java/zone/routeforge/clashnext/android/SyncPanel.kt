@@ -222,8 +222,9 @@ internal class SyncFields(private val session: SyncSession) {
     private val values = mutableStateMapOf<String, String>()
 
     operator fun get(name: String) = values[name].orEmpty()
+    val passwordTooLong: Boolean get() = this["password"].utf8Size() > 1024
     val ready: Boolean get() = this["endpoint"].isNotBlank() && this["username"].isNotBlank() &&
-        this["secret"].isNotBlank() && this["password"].isNotBlank() &&
+        this["secret"].isNotBlank() && this["password"].isNotEmpty() && !passwordTooLong &&
         (!s3 || (this["region"].isNotBlank() && this["bucket"].isNotBlank() && this["key"].isNotBlank()))
 
     private fun edited() {
@@ -256,10 +257,13 @@ internal class SyncFields(private val session: SyncSession) {
     }
 
     fun edit(name: String, value: String) {
-        if (value.length > 4096 || this[name] == value) return
+        if (this[name] == value) return
         edited()
         if (name != "secret" && name != "password") clearAuth()
-        values[name] = value
+        if (value.length > 4096) {
+            values.remove(name)
+            session.message = "输入过长，已清除此栏。请核对后重新填写。"
+        } else values[name] = value
     }
 
     fun request() = JSONObject(values).put("provider", if (s3) "s3" else "webdav")
@@ -307,6 +311,7 @@ internal class SyncFields(private val session: SyncSession) {
         field("username", if (s3) "Access Key ID" else "用户名", sensitive = true)
         field("secret", if (s3) "Secret Access Key" else "服务密码", sensitive = true)
         field("password", "同步加密口令", sensitive = true)
+        if (form.passwordTooLong) Reading("口令不能超过 1024 个 UTF-8 字节。")
     }
     val retry = session.retry
     if (session.conflict != null) {

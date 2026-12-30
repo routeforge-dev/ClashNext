@@ -1081,6 +1081,15 @@ internal class ProfileInspector internal constructor(application: Application, p
             checkSyncSession(session)
             block()
         } catch (e: CancellationException) { throw e }
+        catch (_: SyncAccessDenied) {
+            if (syncSession === session) {
+                // Closing this dialog disposes its credential form. An older
+                // response cannot dismiss a newer authorization.
+                session.conflict = null
+                cancelSync(session)
+                feedback = "存储服务拒绝访问。请核对账号和权限，重新填写凭据。若刚才推送，请先检查状态。"
+            }
+        }
         catch (_: SettingsConflict) {
             if (syncSession === session) {
                 cancelSync(session)

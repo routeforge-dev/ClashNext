@@ -8,6 +8,8 @@
 
 Choose the destination and S3 addressing style before entering credentials. Editing a destination or changing accounts clears the service and vault passwords and cancels the previous retry. The comparison distinguishes a rule replacement from a reorder even when the counts match. Sample routes are offline predictions, not observed traffic.
 
+If storage denies access, the authorization dialog closes and the unconfirmed version is discarded. Check the account and its permissions before reopening the dialog. After an interrupted upload check the remote status first. The independent encryption password is limited to 1024 UTF-8 bytes.
+
 **Connect VPN** opens Android’s consent flow. Once authorized, the foreground service establishes a dual-stack interface and passes outbound sockets to `VpnService.protect(fd)` through `cn_tun_open_with_protect`. Disconnect from the app or its service notification. The service stops on revocation and uses `START_NOT_STICKY`. VPN startup requires a live TUN snapshot with DNS enabled before installing either system resolver. The engine intercepts TCP and UDP port 53. Disabled or invalid DNS prevents VPN startup without disabling offline use. The default Cargo build uses `cn-ffi`’s `store_edition`.
 
 **增强模式** is the system VPN takeover, not a routing choice. The tile, widget and private notification show **增强模式 · 规则** when a live VPN reports rule-based routing. **全局** and **直连** are the other routing modes. Interface details use **TUN**; actual profile keys such as `tun.mtu` and `mode: rule` stay unchanged.

@@ -27,6 +27,7 @@ internal class SyncSession(val original: Profile?, val local: Boolean, val gener
     var review by mutableStateOf<SyncReview?>(null)
 }
 
+internal class SyncAccessDenied : Exception()
 internal class SyncRecovery(val previous: Profile, val baseline: SyncBaseline?)
 internal class SyncReview(val candidate: Profile, val revision: String, val originalRevision: String?,
                           val source: String, val diff: JSONObject?, val baseline: SyncBaseline?,
@@ -137,6 +138,8 @@ internal class ProfileSync(private val root: File,
             val input = request.put("action", op.wire).toString().encodeToByteArray(throwOnInvalidSequence = true)
             val output = try { exchange(stage.path.encodeToByteArray(), input) } finally { input.fill(0) }
             val reply = JSONObject(checkNotNull(output).decodeToString(throwOnInvalidSequence = true))
+            if (reply.optString("code") == "access_denied") throw SyncAccessDenied()
+            require(!reply.has("error"))
             val status = reply.getString("status")
             baseline.checkCurrent()
             if (status == "conflict" || op == SyncOperation.Status) {
