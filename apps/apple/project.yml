@@ -200,7 +200,10 @@ targets:
   EditorTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests/EditorTests]
+    sources:
+      - Tests/EditorTests
+      - path: ../../fixtures/client-contract/backup/desktop.json
+        buildPhase: resources
     dependencies:
       - target: ClashNext-iOS
     settings:

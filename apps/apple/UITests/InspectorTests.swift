@@ -1010,6 +1010,45 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testBackupDocumentPickersCancelWithoutReplacingTheSession() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-client.takeover", "localPort"]
+        app.launch()
+        try selectTab("配置", in: app)
+        try tapEnabled("profile-import-starter", in: app)
+        try tapEnabled("profile-import-confirm", in: app)
+        let counts = app.staticTexts["profile-counts-summary"].firstMatch
+        XCTAssertTrue(counts.waitForExistence(timeout: 10))
+        let before = counts.label
+        try tapEnabled("更多", in: app)
+        for id in ["backup-create", "backup-restore"] {
+            let button = app.buttons[id].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 10))
+            for _ in 0..<4 where !button.isHittable { app.swipeUp() }
+            XCTAssertTrue(button.isHittable && button.isEnabled)
+            XCTAssertGreaterThanOrEqual(button.frame.height, minimumTouchExtent)
+            capture(id + "-entry", app: app)
+            button.tap()
+            let cancel = app.buttons["Cancel"].firstMatch
+            XCTAssertTrue(cancel.waitForExistence(timeout: 40))
+            XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            capture(id + "-picker", app: app)
+            cancel.tap()
+            XCTAssertTrue(cancel.waitForNonExistence(timeout: 10))
+            XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            XCTAssertFalse(app.secureTextFields["backup-password"].firstMatch.exists)
+            XCTAssertFalse(app.buttons["sync-confirm"].firstMatch.exists)
+        }
+        try tapEnabled("返回配置", in: app)
+        XCTAssertTrue(counts.waitForExistence(timeout: 10))
+        XCTAssertEqual(counts.label, before)
+        XCTAssertFalse(app.staticTexts["local-runtime-active-badge"].firstMatch.exists)
+        print("CN_APPLE_BACKUP_PICKERS_CANCEL_OK")
+    }
+
+    @MainActor
     func testSyncFormClearsOldPasswordsBeforeAccountChangeCanPull() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
