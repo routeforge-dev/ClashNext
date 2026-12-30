@@ -1375,6 +1375,8 @@ def main():
     adb('shell', 'wm', 'size', '1080x2400')
     adb('shell', 'wm', 'density', '360')
     with ZipFile(fixture.APK) as apk:
+        if 'assets/desktop.json' in apk.namelist():
+            raise RuntimeError('Test-only backup fixture shipped in the application')
         for path, source in [('font/hytangmeiren55w.ttf', 'HYTangMeiRen55W.ttf'),
                              ('font/clashnext_display.ttf', 'ClashNextDisplay.ttf'),
                              ('raw/clashnext_display_ofl.txt', 'ClashNextDisplay-OFL.txt')]:
@@ -1393,6 +1395,7 @@ def main():
     fixture.publish('mode: global\nallow-lan: true\n' + profile.replace('DOMAIN,example.org,B', 'DOMAIN,updated.test,B'), 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'profile documents:', 'session probes:',
+                   'desktop backup Windows:', 'desktop backup Linux:',
                    'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'VPN route requirements:', 'VPN preflight:', 'local certificate:',
                    'cron grants:', 'rule plans:', 'module library:', 'module remote:', 'module rewrite:', 'session rewrite:'):
