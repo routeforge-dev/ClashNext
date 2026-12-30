@@ -483,7 +483,7 @@ Returned by `cn_client::diff_profiles(old_format, old_bytes, new_format, new_byt
 - `old_profile_id`, `new_profile_id`, `old_mode`, `new_mode`, `mode_changed`.
 - `nodes`: `{ "added", "removed", "changed", "unchanged_count" }` (secret-redacted).
 - `groups`: `{ "added", "removed", "changed", "unchanged_count" }` (membership, default selection, and order diffs).
-- `rules`: `{ "old_count", "new_count", "equal", "order_changed", "added_lines", "removed_lines" }`.
+- `rules`: `{ "old_count", "new_count", "equal", "order_changed", "added_lines", "removed_lines" }`. Repeated lines count separately. Match occurrences in file order; `order_changed` compares only matched occurrences. Content and order can both change. Each list contains at most 64 unmatched lines in document order, not a total. The CLI text summary reports `content_changed` without printing these lines.
 - `evaluated_targets` & `target_changes`: sample targets whose matched rule, outbound hop chain, or `final_action` changed between the two profiles.
 
 ### 5.4 Controller & C ABI Surface (v3 payloads)
