@@ -18,7 +18,11 @@ profile or script. The call is blocking: call it from a worker, not the UI threa
 - `not_due` or `already_attempted`: no script ran.
 - `completed`: contains `attempted_minute` and staged `effects` with `result`,
   `writes`, and `notifications`.
-- `script_error`: contains `attempted_minute` but no effects.
+- `script_error`: contains `attempted_minute` but no effects. `reason` is a
+  fixed category: `timeout`, `size`, `execution`, `invalid_input`,
+  `invalid_output` or `storage`. Unknown or missing categories are generic
+  failures. Never display exception text, script input or an endpoint as a
+  reason. The failed minute remains claimed, including after a timeout.
 - `invalid_request`: the job inputs did not validate. A null C return indicates an
   invalid buffer or internal failure. Release every non-null result with `cn_json_free`.
 

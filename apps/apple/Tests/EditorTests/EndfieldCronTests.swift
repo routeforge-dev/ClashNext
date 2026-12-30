@@ -28,13 +28,35 @@ final class EndfieldCronTests: XCTestCase {
                 XCTAssertNil(host.job?.lastAttempt)
                 XCTAssertTrue(notices.isEmpty)
             } else {
-                XCTAssertEqual(host.job?.status, .completed)
+                XCTAssertEqual(host.job?.status, .completed, grant == nil ? "Offline invocation" : "Nonmatching GET grant")
                 XCTAssertEqual(host.job?.store["outcome"], "denied")
                 XCTAssertEqual(notices, ["Ready"])
             }
             host.stop(owner: owner)
             XCTAssertNil(host.job)
         }
+    }
+
+    @MainActor
+    func testNativeTimeoutAndExceptionDiscardEffectsAndClaimTheMinute() async throws {
+        let host = EndfieldCronHost.shared
+        let owner = UUID()
+        defer { host.stop(owner: owner) }
+        let cases: [(String, EndfieldCronHost.Status)] = [
+            ("for (;;) {}", .timedOut), ("throw Error('private-guest-error')", .scriptError),
+            ("$done(['界'.repeat(50000), '界'.repeat(50000)])", .sizeLimit),
+        ]
+        for (body, expected) in cases {
+            let source = "$persistentStore.write('sensitive','key'); $notification.post('private'); " + body
+            let id = try XCTUnwrap(host.start(owner: owner, source: source, schedule: "* * * * *"))
+            await host.tick(id: id, now: Date(timeIntervalSince1970: 120), foreground: { true },
+                            notificationsEnabled: { true }, deliver: { _ in XCTFail("Failed scripts cannot notify") })
+            XCTAssertEqual(host.job?.status, expected)
+            XCTAssertEqual(host.job?.lastAttempt, 2)
+            XCTAssertEqual(host.job?.store, [:])
+            host.stop(owner: owner)
+        }
+        print("CN_APPLE_CRON_FAILURE_CLASSES_OK")
     }
 
     @MainActor

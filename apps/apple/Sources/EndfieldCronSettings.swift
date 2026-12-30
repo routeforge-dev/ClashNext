@@ -59,9 +59,10 @@ struct EndfieldCronReply: Decodable, Sendable {
     let status: Status
     let attemptedMinute: Int64?
     let effects: Effects?
+    var reason: String? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case status, effects
+        case status, effects, reason
         case attemptedMinute = "attempted_minute"
     }
 }
@@ -125,6 +126,10 @@ final class EndfieldCronHost {
         case waiting = "正在等待匹配的分钟"
         case completed = "上一次执行已完成"
         case scriptError = "上一次脚本执行失败"
+        case timedOut = "脚本执行超时，本次写入和通知已丢弃"
+        case sizeLimit = "脚本数据超出大小限制，本次写入和通知已丢弃"
+        case invalidData = "脚本输入或结果格式无效，本次未提交"
+        case storageError = "脚本存储不可用，本次未提交"
         case invalidRequest = "无法运行：请检查五字段 cron"
         case bridgeError = "无法运行：脚本宿主返回异常"
         case invalidPolicy = "地址无效，请填写完整的公网 IPv4 HTTPS 地址。"
@@ -215,7 +220,13 @@ final class EndfieldCronHost {
             }
             current.lastAttempt = minute
             if reply.status == .scriptError {
-                current.status = .scriptError
+                current.status = switch reply.reason {
+                case "timeout": .timedOut
+                case "size": .sizeLimit
+                case "invalid_input", "invalid_output": .invalidData
+                case "storage": .storageError
+                default: .scriptError
+                }
                 job = current
                 return
             }
