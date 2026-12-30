@@ -1485,6 +1485,35 @@ test('CN36-HARMONYOS conflict: empty-slot comparison is read-only, no force push
   assert.deepEqual(readdirSync(d.cache), []);
 });
 
+test('CN36-HARMONYOS storage denial invalidates review without advancing the baseline or losing undo', async t => {
+  const denied = async () => syncStatus('{"code":"access_denied","error":"private-provider-response"}');
+  for (const provider of ['webdav', 's3']) {
+    const d = syncDevice(t);
+    await adoptSync(d, syncReply(base, 'v1', provider));
+    await adoptSync(d, syncReply(next, 'v2', provider));
+    const state = d.state();
+    for (const action of ['status', 'push', 'pull', 'compare']) {
+      const op = d.slot();
+      await assert.rejects(op.begin(action, denied, offline), /storage access denied/);
+      assert.ok(op.accessDenied());
+      assert.deepEqual([d.yaml(), d.state()], [decodePins(next), state]);
+      assert.deepEqual(readdirSync(d.cache), []);
+    }
+    const op = d.slot();
+    const review = await op.begin('pull', syncReply(feedOne, 'v3', provider), offline);
+    await assert.rejects(op.confirm(review, (dir, action) => action === 'status' ?
+      syncReply(feedOne, 'v3', provider)(dir, action) : denied(), offline), /storage access denied/);
+    assert.ok(op.accessDenied());
+    await assert.rejects(op.confirm(review, unexpected, offline), /expired/);
+    assert.deepEqual([d.yaml(), d.state()], [decodePins(next), state]);
+    const undo = d.slot();
+    const previous = await undo.begin('undo', unexpected, offline);
+    await undo.confirm(previous, unexpected, offline);
+    assert.deepEqual([d.yaml(), d.state()], [decodePins(base), state]);
+    assert.deepEqual(readdirSync(d.cache), []);
+  }
+});
+
 test('CN36-HARMONYOS stale confirmations: session, local YAML, sidecar, ETag and remote content are all bound', async t => {
   for (const changed of ['session', 'yaml', 'sidecar', 'etag', 'content', 'candidate', 'cancel', 'network']) {
     const d = syncDevice(t);
