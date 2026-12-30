@@ -101,6 +101,19 @@ def decision(frame, expanded):
     return x+44, y
 
 
+def verify_rule_change(frame, bottom):
+    # Isolate the actual orange rule row. Its count and arrow use variable
+    # advances; the Chinese status at the right edge uses full-width cells.
+    region = frame.crop((left, 165, left+365, bottom))
+    ink = tuple(bytes.fromhex('ffaa65'))
+    points = [(x, y) for y in range(region.height) for x in range(region.width)
+              if max(abs(c-ref) for c, ref in zip(region.getpixel((x, y)), ink)) <= 32]
+    right = max(x for x, _ in points) + 1
+    mid = (min(y for _, y in points) + max(y for _, y in points)) // 2
+    status = '内容与顺序有变'
+    verify_caption(region.crop((right-len(status)*15, mid-9, right+2, mid+10)), '1d1f27', status, 15)
+
+
 def fields(frame):
     y = row(frame)
     if not y:
@@ -153,6 +166,7 @@ else:
         assert pixels(preview, (preview.width-185, 185, preview.width-52, y-100), 'ecedef', 42) == 0, 'setting wraps at the edge'
         assert not list(slots.glob('*/active'))
         preview.save(out / 'backup-reviewed.png')
+        verify_rule_change(preview, y-22)
         click(x, y)
         detail, (x, y) = wait_for('detail', lambda frame: decision(frame, True))
         detail.save(out / 'backup-details.png')
@@ -169,5 +183,6 @@ else:
     assert (saved / 'profile.yaml').read_bytes() == (work / 'from.yaml').read_bytes()
     assert (saved / 'profile.yaml.bak').read_bytes() == (work / 'to.yaml').read_bytes()
     assert (saved / 'profile.yaml.sync.json').is_file() and vault.read_bytes() == encoded
+    print('Linux rule review: repeated AAB to BAB shows content and order changes on both opens')
     print('Linux file review: summary, expanded details, cancelled, reopened collapsed and explicit hide passed')
     print('Linux file backup: second client cancelled, re-read, adopted and retained its prior version')

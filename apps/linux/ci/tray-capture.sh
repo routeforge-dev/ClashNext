@@ -902,8 +902,19 @@ echo 'LXQt LAN recovery: no listener until confirmation, SOCKS on restart, unsaf
 # Both X11 sessions use local profiles and separate config roots. Neither
 # profile nor the backup password is shared through provider metadata.
 mkdir -m 700 "$work/portable"
-cp default.yaml "$work/portable/from.yaml"
-sed -e 's/^mode: rule$/mode: global/' -e 's/MATCH,Local policy$/MATCH,REJECT/' default.yaml > "$work/portable/to.yaml"
+# Restore AAB -> BAB. The two matched occurrences move past one another,
+# and the unmatched occurrence changes without changing the total count.
+with_rules() {
+  awk -v order="$1" '{ print } /^rules:$/ {
+    for (i=1; i<=length(order); i++) {
+      if (substr(order,i,1) == "A") print "  - DOMAIN,first.test,DIRECT"
+      else print "  - DOMAIN,second.test,REJECT"
+    }
+  }' default.yaml
+}
+with_rules BAB > "$work/portable/from.yaml"
+with_rules AAB | sed -e 's/^mode: rule$/mode: global/' -e 's/MATCH,Local policy$/MATCH,REJECT/' > "$work/portable/to.yaml"
+( cd "$work/portable" && sha256sum from.yaml to.yaml ) > "$work/sources.sha256"
 phrase=$(openssl rand -hex 12)
 for mode in save restore; do
   kill "$app"
@@ -920,6 +931,6 @@ for mode in save restore; do
   printf '%s' "$phrase" | /usr/bin/python3 ci/backup.py "$window" "$mode" "$work/portable" "$out"
 done
 unset phrase
-cmp default.yaml "$work/portable/from.yaml"
+( cd "$work/portable" && sha256sum -c "$work/sources.sha256" )
 grep -qx 'mode: global' "$work/portable/to.yaml"
 grep -qx '  - MATCH,REJECT' "$work/portable/to.yaml"
