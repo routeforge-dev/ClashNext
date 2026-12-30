@@ -1,4 +1,4 @@
-//! Offline compile-time catalog for `RULE-SET`, `GEOIP`, and `GEOSITE` expansion into `CNRB` v1.
+//! Offline compile-time catalog for `RULE-SET`, `GEOIP`, and `GEOSITE` expansion into `CNRB`.
 
 use crate::cnrb::port_range;
 use cn_ir::model::{IrProfile, RuleSetBehavior};

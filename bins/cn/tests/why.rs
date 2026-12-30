@@ -108,6 +108,7 @@ fn compiles_cnrb_and_evaluates_via_mmap_matching_profile_why() {
 
     // Tamper with payload byte -> must fail SHA-256 verification before evaluating.
     let mut raw = std::fs::read(&cnrb_path).unwrap();
+    assert_eq!(&raw[..6], b"CNRB\x02\x00");
     let end = raw.len() - 1;
     raw[end] ^= 0xff;
     std::fs::write(&cnrb_path, &raw).unwrap();
@@ -119,6 +120,39 @@ fn compiles_cnrb_and_evaluates_via_mmap_matching_profile_why() {
     let _ = std::fs::remove_file(&cnrb_path);
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("SHA-256"));
+}
+
+#[test]
+fn nested_subnet_alone_requires_v3_and_survives_standalone_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("rules.yaml");
+    let table = dir.path().join("rules.cnrb");
+    std::fs::write(
+        &profile,
+        "rules: ['AND,((DOMAIN,office.test),(OR,((SUBNET,TYPE:WIFI),(DOMAIN,other.test)))),DIRECT','MATCH,REJECT']",
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_cn"))
+        .args(["rules", "compile", "--profile"])
+        .arg(&profile)
+        .arg("--output")
+        .arg(&table)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(&std::fs::read(&table).unwrap()[..6], b"CNRB\x03\x00");
+    std::fs::remove_file(profile).unwrap();
+    for (context, expected) in [(r#"{"kind":"wifi"}"#, "DIRECT"), ("{}", "REJECT")] {
+        let lookup = Command::new(env!("CARGO_BIN_EXE_cn"))
+            .args(["rules", "explain", "office.test", "--cnrb"])
+            .arg(&table)
+            .args(["--network-context", context])
+            .output()
+            .unwrap();
+        assert!(lookup.status.success(), "{lookup:?}");
+        let decision: Value = serde_json::from_slice(&lookup.stdout).unwrap();
+        assert_eq!(decision["target"], expected, "{decision}");
+    }
 }
 
 #[test]

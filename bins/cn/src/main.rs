@@ -186,7 +186,10 @@ enum MitmAction {
 enum RulesAction {
     /// Explain a destination without issuing DNS queries.
     Explain(Explain),
-    /// Compile a profile into a SHA-256-verified `CNRB` v2 rule table.
+    /// Compile a profile into a CNRB v2 or v3 rule table with a SHA-256 payload digest.
+    ///
+    /// PROTOCOL, URL-REGEX, USER-AGENT and SUBNET require v3, including inside
+    /// logical rules. All other profiles produce v2.
     Compile(CompileRules),
     /// Verify and install a signed rule update.
     Update(update_rules::Args),
@@ -368,7 +371,7 @@ struct Explain {
     destination: String,
     #[arg(long, required_unless_present = "cnrb", conflicts_with = "cnrb")]
     profile: Option<PathBuf>,
-    /// Evaluate directly against a memory-mapped `CNRB` binary rule blob.
+    /// Verify and evaluate a memory-mapped CNRB rule table (v1 through v3).
     #[arg(long, conflicts_with = "profile")]
     cnrb: Option<PathBuf>,
     #[arg(long, default_value = "clash")]

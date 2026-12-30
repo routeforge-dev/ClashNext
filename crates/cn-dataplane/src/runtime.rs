@@ -537,7 +537,7 @@ impl ProxyRuntime {
     }
 
     /// Builds a runtime whose rule table is backed directly by a memory-mapped
-    /// `CNRB` v1 file (`memmap2::Mmap`), keeping 100k+ rule sets off dirty heap pages.
+    /// `CNRB` file (`memmap2::Mmap`), keeping 100k+ rule sets off dirty heap pages.
     pub fn from_profile_and_cnrb_mmap(
         profile: &IrProfile,
         cnrb_path: &Path,
@@ -779,7 +779,7 @@ impl ProxyRuntime {
         self.swap_compiled_policy(profile, rules, outbounds, None)
     }
 
-    /// Atomically swaps in a memory-mapped `CNRB` v1 rule table and updated outbounds.
+    /// Atomically swaps in a memory-mapped `CNRB` rule table and updated outbounds.
     pub fn reload_profile_and_cnrb_mmap(
         &self,
         profile: &IrProfile,

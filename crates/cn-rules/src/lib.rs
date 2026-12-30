@@ -1,5 +1,6 @@
-//! Ordered evaluation and zero-copy `CNRB` v1 binary indexing of routing predicates,
-//! without network I/O.
+//! Ordered evaluation of indexed `CNRB` routing predicates without network I/O.
+//! Reads v1 through v3. Compiles to v2 unless a rule (including a logical leaf)
+//! uses `PROTOCOL`, `URL-REGEX`, `USER-AGENT` or `SUBNET`, which require v3.
 
 pub mod asn;
 pub mod catalog;
@@ -70,12 +71,12 @@ impl std::error::Error for CompileError {}
 pub struct RuleTable(CnrbView);
 
 impl RuleTable {
-    /// Compiles `rules` into a deterministic in-memory `CNRB` v1 indexed table.
+    /// Compiles `rules` into a deterministic in-memory `CNRB` index.
     pub fn compile(rules: &[RuleSpec]) -> Result<Self, CompileError> {
         Self::compile_with_catalog(rules, &RuleCatalog::default())
     }
 
-    /// Compiles `rules` into a deterministic in-memory `CNRB` v1 indexed table using `catalog`.
+    /// Compiles `rules` into a deterministic in-memory `CNRB` index using `catalog`.
     pub fn compile_with_catalog(
         rules: &[RuleSpec],
         catalog: &RuleCatalog,
@@ -85,7 +86,7 @@ impl RuleTable {
         Ok(Self(view))
     }
 
-    /// Compiles `profile.rules` into a deterministic `CNRB` v1 indexed table using `catalog`.
+    /// Compiles `profile.rules` into a deterministic `CNRB` index using `catalog`.
     pub fn compile_profile(
         profile: &IrProfile,
         catalog: &RuleCatalog,
@@ -93,12 +94,12 @@ impl RuleTable {
         Self::compile_with_catalog(&profile.rules, catalog)
     }
 
-    /// Loads an existing `CNRB` v1 binary image from memory.
+    /// Loads a `CNRB` binary image from memory.
     pub fn from_cnrb_bytes(bytes: Vec<u8>, verify_sha256: bool) -> Result<Self, LoadError> {
         Ok(Self(CnrbView::from_owned(bytes, verify_sha256)?))
     }
 
-    /// Memory-maps a `CNRB` v1 file via `memmap2` without copying rule tables onto the heap.
+    /// Memory-maps a `CNRB` file via `memmap2` without copying the entire table onto the heap.
     pub fn mmap_cnrb(path: &Path, verify_sha256: bool) -> Result<Self, LoadError> {
         Ok(Self(CnrbView::from_file_mmap(path, verify_sha256)?))
     }
@@ -210,7 +211,7 @@ fn request_layer_predicates_match_and_keep_cnrb_backward_compatible() {
     q.protocol = None;
     assert_eq!(hit(&q), 5, "missing request context never matches");
 
-    // Profiles without request-layer rules keep emitting CNRB v2.
+    // A network transport predicate alone still emits CNRB v2.
     let legacy = cn_ir::clash::import_clash_yaml("rules: ['NETWORK,tcp,DIRECT']").unwrap();
     assert_eq!(
         RuleTable::compile(&legacy.rules).unwrap().header().version,

@@ -177,11 +177,13 @@ char *cn_profile_save_json(const uint8_t *dir, size_t dir_len,
 /* Free an unmodified JSON result exactly once. NULL is accepted. */
 void cn_json_free(char *json);
 
-/* Compiles ordered profile rules into a deterministic SHA-256 `CNRB` v1 binary file. */
+/* Writes a deterministic CNRB file with a SHA-256 payload digest. The compiler
+ * emits v2 unless PROTOCOL, URL-REGEX, USER-AGENT or SUBNET occurs in a rule
+ * (including a logical leaf), in which case it emits v3. */
 uint32_t cn_compile_cnrb_file(uint32_t format, const uint8_t *profile, size_t profile_len,
                               const uint8_t *out_path, size_t out_path_len, uint32_t *rule_count);
 
-/* Returns an owned decision JSON object from a SHA-256-verified CNRB file, or
+/* Returns an owned decision JSON object from a SHA-256-verified CNRB v1-v3 file, or
  * NULL on failure. Keep the file stable during the call. Path is nonempty UTF-8 up to
  * CN_MAX_PROFILE_BYTES, destination 1–255 UTF-8 bytes, port 0 if
  * unspecified, is_udp 0 (TCP) or 1 (UDP). Release with cn_json_free. */

@@ -1,4 +1,4 @@
-//! `CNRB` v1/v2 (ClashNext Rule Blob) deterministic binary compiler, validator,
+//! `CNRB` (ClashNext Rule Blob) deterministic binary compiler, v1–v3 validator,
 //! `memmap2` loader, and indexed ordered evaluator.
 //!
 //! Header layout (`48` bytes, little-endian):
@@ -36,7 +36,7 @@ use thiserror::Error;
 
 pub const CNRB_MAGIC: &[u8; 4] = b"CNRB";
 pub const CNRB_VERSION: u16 = 3;
-/// Version written when no request-layer predicate is present.
+/// Version written when no rule or logical leaf needs a v3 predicate code.
 const CNRB_VERSION_BASE: u16 = 2;
 pub const CNRB_HEADER_LEN: usize = 48;
 const SUBHEADER_LEN: usize = 32;
@@ -257,13 +257,13 @@ enum AtomicPredicate {
     Match,
 }
 
-/// Compiles `rules` into a deterministic `CNRB` v2 binary image with the default catalog
+/// Compiles `rules` into a deterministic `CNRB` binary image with the default catalog
 /// (supporting built-in `GEOIP,LAN` and `GEOIP,PRIVATE`).
 pub fn compile_cnrb_bytes(rules: &[RuleSpec]) -> Result<Vec<u8>, CompileError> {
     compile_cnrb_bytes_with_catalog(rules, &RuleCatalog::default())
 }
 
-/// Compiles `rules` into a deterministic `CNRB` v2 binary image expanding `RULE-SET`,
+/// Compiles `rules` into a deterministic `CNRB` binary image expanding `RULE-SET`,
 /// `GEOIP`, and `GEOSITE` predicates against `catalog`.
 pub fn compile_cnrb_bytes_with_catalog(
     rules: &[RuleSpec],
@@ -1313,7 +1313,7 @@ fn ipv6_mask(prefix_len: u8) -> u128 {
     }
 }
 
-// A v2 logical row references one JSON expression in the string arena. Each leaf
+// A logical row references one JSON expression in the string arena. Each leaf
 // is a hex-encoded single-rule image with the expanded provider data. Nested
 // logical images are forbidden: only the bounded expression tree may recurse.
 #[derive(serde::Serialize, serde::Deserialize)]
