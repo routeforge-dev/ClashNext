@@ -617,6 +617,12 @@ final class ClashNextStore {
 
     var syncUndoSession: UUID? { syncUndo == nil ? nil : sessionRevision }
 
+    func syncFormEdited() {
+        syncConflictSlot = nil
+        syncRetry = nil
+        syncMessage = nil
+    }
+
     func canCompareSync(_ request: ProfileSyncRequest) -> Bool {
         guard let syncConflictSlot, canSyncProfile, request.ready else { return false }
         return (try? request.slot(profile: syncSource.identity)) == syncConflictSlot
@@ -652,6 +658,8 @@ final class ClashNextStore {
                 syncReview = review
                 syncMessage = compare ? "已验证远端副本，仅供对照。" : ProfileSync.Status.pulled.label
             }
+        } catch where Task.isCancelled {
+            return
         } catch ProfileSync.Failure.stale {
             syncMessage = "配置、连接或同步版本已变化。请重新打开原文件并检查状态。"
         } catch {
@@ -677,6 +685,7 @@ final class ClashNextStore {
             syncReview = review
             syncMessage = nil
         } catch {
+            if Task.isCancelled { return }
             syncMessage = "无法核对上一版或同步基线，已保留当前会话。"
         }
     }
@@ -733,6 +742,7 @@ final class ClashNextStore {
         } catch {
             guard syncReview?.id == id else { return }
             syncReview = nil
+            if Task.isCancelled { return }
             switch error {
             case ProfileSync.Failure.unavailable:
                 syncMessage = "无法重新读取远端，未采用。请检查网络和凭据后重新拉取。"

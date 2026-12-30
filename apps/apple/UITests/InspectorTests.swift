@@ -1010,6 +1010,46 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testSyncFormClearsOldPasswordsBeforeAccountChangeCanPull() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launch()
+        if app.frame.width >= 900 { try selectTab("设置", in: app) }
+        else {
+            try selectTab("配置", in: app)
+            try tapEnabled("更多", in: app)
+        }
+        let disclosure = app.buttons["manual-profile-sync"].firstMatch
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 10))
+        disclosure.tap()
+        let endpoint = app.textFields["sync-endpoint"].firstMatch
+        XCTAssertTrue(endpoint.waitForExistence(timeout: 10))
+        endpoint.tap()
+        endpoint.typeText("https://storage.example.invalid:8443/backup.cns")
+        let pull = app.buttons["sync-pull"].firstMatch
+        let destination = app.staticTexts["sync-destination"].firstMatch
+        XCTAssertTrue(pull.waitForExistence(timeout: 10))
+        XCTAssertFalse(pull.isEnabled)
+        // Synthetic input only. Do not trigger a request or capture populated fields.
+        for id in ["sync-account", "sync-secret", "sync-password"] {
+            let field = app.secureTextFields[id].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 10), id)
+            field.tap()
+            field.typeText("demo")
+        }
+        XCTAssertTrue(pull.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        XCTAssertTrue(destination.waitForExistence(timeout: 10))
+        XCTAssertTrue(destination.label.contains("storage.example.invalid:8443"))
+        XCTAssertFalse(destination.label.contains("backup.cns"))
+        let user = app.secureTextFields["sync-account"].firstMatch
+        user.tap()
+        user.typeText("2")
+        XCTAssertTrue(destination.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(pull.isEnabled)
+        print("CN_APPLE_SYNC_ACCOUNT_CHANGE_REVOKED")
+    }
+
+    @MainActor
     func testLocalOverridePreviewRestartAndInheritance() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()

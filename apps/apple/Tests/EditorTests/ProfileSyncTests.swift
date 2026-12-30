@@ -67,6 +67,56 @@ final class ProfileSyncTests: XCTestCase {
             .appendingPathComponent("profile.yaml.sync.json")
     }
 
+    func testFormInvalidatesCredentialsBeforeChangingDestinationOrAccount() throws {
+        var s3 = Self.vault
+        s3.provider = "s3"
+        s3.endpoint = "https://storage.example.invalid:8443"
+        s3.bucket = "private-bucket"
+        s3.key = "private-object"
+        s3.region = "test-1"
+        XCTAssertEqual(s3.destination, "S3 / storage.example.invalid:8443")
+        let edits: [(inout ProfileSyncRequest) -> Void] = [
+            { $0.endpoint += "/" }, { $0.region = "test-2" }, { $0.bucket += "2" },
+            { $0.key += "2" }, { $0.path_style.toggle() }, { $0.provider = "webdav" },
+        ]
+        for edit in edits {
+            var form = s3
+            XCTAssertFalse(form.edit(s3))
+            XCTAssertTrue(form.ready)
+            var changed = form
+            edit(&changed)
+            XCTAssertTrue(form.edit(changed))
+            XCTAssertTrue(form.username.isEmpty && form.secret.isEmpty && form.password.isEmpty && !form.ready)
+            if changed.provider != s3.provider {
+                XCTAssertTrue(form.endpoint.isEmpty && form.region.isEmpty && form.key.isEmpty && form.bucket.isEmpty && !form.path_style)
+            }
+        }
+        for request in [s3, Self.vault] {
+            var form = request
+            var changed = form
+            changed.username += "2"
+            XCTAssertTrue(form.edit(changed))
+            XCTAssertTrue(form.username == changed.username && form.secret.isEmpty && form.password.isEmpty)
+            changed = form
+            changed.username = request.username
+            XCTAssertTrue(form.edit(changed))
+            XCTAssertFalse(form.ready)
+        }
+    }
+
+    func testRuleComparisonDistinguishesReplacementReorderAndNoSamples() throws {
+        let source = "rules: ['DOMAIN,a.test,DIRECT','DOMAIN,b.test,REJECT','MATCH,REJECT']\n"
+        let swapped = "rules: ['DOMAIN,b.test,REJECT','DOMAIN,a.test,DIRECT','MATCH,REJECT']\n"
+        for (text, expected) in [(source, "未变"), (source.replacingOccurrences(of: "a.test", with: "c.test"), "内容改变"),
+                                 (swapped, "顺序改变"), (swapped.replacingOccurrences(of: "MATCH,REJECT", with: "MATCH,DIRECT"), "内容和顺序改变")] {
+            let diff = try ProfileInspector.diffProfiles(oldData: Data(source.utf8), oldFormat: .clash,
+                                                         newData: Data(text.utf8), newFormat: .clash)
+            XCTAssertEqual(diff.rules?.changeReading, "规则 3 → 3 · \(expected)")
+        }
+        let empty = Data(#"{"schema_version":2,"origin":"offline_profile","status":"ok","mode_changed":false,"evaluated_targets":0,"target_changes":[]}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(ProfileDiffV2.self, from: empty).sampleReading, "未比较样本路由")
+    }
+
     @MainActor
     func testTwoDevicesReviewCancelReplayAndUndoRemainsALocalEdit() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -199,6 +249,9 @@ final class ProfileSyncTests: XCTestCase {
         XCTAssertEqual(store.syncRetry, .pull)
         XCTAssertFalse((store.syncMessage ?? "").contains(request.secret))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: state.deletingLastPathComponent().path).isEmpty)
+        store.syncFormEdited()
+        XCTAssertNil(store.syncRetry)
+        XCTAssertNil(store.syncMessage)
         await store.syncProfile(request, session: session) { stage, _ in
             XCTAssertEqual(try Data(contentsOf: stage.appendingPathComponent("profile.yaml")), Self.first)
             try Self.second.write(to: stage.appendingPathComponent("profile.remote-v2.yaml"))
@@ -221,6 +274,8 @@ final class ProfileSyncTests: XCTestCase {
         XCTAssertEqual(store.sessionRevision, session)
         XCTAssertEqual(try Data(contentsOf: file), Self.first)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: state.deletingLastPathComponent().path).isEmpty)
+        store.syncFormEdited()
+        XCTAssertFalse(store.canCompareSync(request))
         let output = review.origin + (store.syncMessage ?? "") + store.redactedDiagnosticsString() + state.path
         for credential in [request.username, request.secret, request.password] { XCTAssertFalse(output.contains(credential)) }
         print("CN_APPLE_SYNC_S3_CONFLICT_RETRY_PRIVACY_OK")

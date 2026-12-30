@@ -2,7 +2,7 @@ import CNProfile
 import Foundation
 import SwiftUI
 
-struct ProfileSyncRequest: Encodable, Sendable {
+struct ProfileSyncRequest: Encodable, Equatable, Sendable {
     enum Action: String, Encodable, Sendable { case status, push, pull }
     var action = Action.status
     var provider = "webdav"
@@ -30,8 +30,32 @@ struct ProfileSyncRequest: Encodable, Sendable {
     }
 
     var destination: String {
-        let host = URLComponents(string: endpoint)?.host ?? ""
-        return (provider == "s3" ? "S3" : "WebDAV") + " · " + host
+        guard let url = URLComponents(string: endpoint), let host = url.host else { return "未指定目标" }
+        let port = url.port.flatMap { $0 == 443 ? nil : ":\($0)" } ?? ""
+        return (provider == "s3" ? "S3" : "WebDAV") + " / " + host + port
+    }
+
+    mutating func clearCredentials() {
+        username = ""
+        secret = ""
+        password = ""
+    }
+
+    // The form commits the edit and invalidation in one setter, before any
+    // button can take a snapshot. A transfer request itself stays immutable.
+    mutating func edit(_ next: Self) -> Bool {
+        guard self != next else { return false }
+        if provider != next.provider {
+            self = Self(provider: next.provider)
+            return true
+        }
+        let targetChanged = endpoint != next.endpoint || region != next.region || bucket != next.bucket
+            || key != next.key || path_style != next.path_style
+        let userChanged = username != next.username
+        self = next
+        if targetChanged { clearCredentials() }
+        else if userChanged { secret = ""; password = "" }
+        return true
     }
 }
 
@@ -269,35 +293,51 @@ struct ProfileSyncPlane: View {
     @State private var pushSession: UUID?
     @State private var operation: Task<Void, Never>?
 
+    private var fields: Binding<ProfileSyncRequest> {
+        Binding(get: { request }, set: { next in
+            guard !store.isCheckingProfile, store.syncReview == nil, request.edit(next) else { return }
+            confirmPush = false
+            pushSession = nil
+            store.syncFormEdited()
+        })
+    }
+
     var body: some View {
         InstrumentPlane {
             InstrumentHeading(eyebrow: "MANUAL SYNC", section: .profiles, title: "配置同步")
             DisclosureGroup("WebDAV / S3", isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Picker("存储服务", selection: $request.provider) {
+                    Picker("存储服务", selection: fields.provider) {
                         Text("WebDAV").tag("webdav")
                         Text("S3").tag("s3")
                     }.pickerStyle(.segmented)
-                    TextField(request.provider == "s3" ? "HTTPS 服务地址" : "HTTPS 文件地址", text: $request.endpoint)
-                        .font(.body.monospaced())
+                    TextField(request.provider == "s3" ? "HTTPS 服务地址" : "HTTPS 文件地址", text: fields.endpoint)
+                        .font(.body.monospaced()).instrumentField().accessibilityIdentifier("sync-endpoint")
                     if request.provider == "s3" {
-                        TextField("区域", text: $request.region).font(.body.monospaced())
-                        TextField("存储桶", text: $request.bucket).font(.body.monospaced())
-                        TextField("对象键", text: $request.key).font(.body.monospaced())
-                        Toggle("路径式寻址", isOn: $request.path_style).toggleStyle(InstrumentToggleStyle())
+                        TextField("区域", text: fields.region).font(.body.monospaced()).instrumentField()
+                        TextField("存储桶", text: fields.bucket).font(.body.monospaced()).instrumentField()
+                        TextField("对象键", text: fields.key).font(.body.monospaced()).instrumentField()
+                        Toggle("路径式寻址", isOn: fields.path_style).toggleStyle(InstrumentToggleStyle())
                     }
-                    SecureField(request.provider == "s3" ? "Access Key ID" : "用户名", text: $request.username)
-                    SecureField(request.provider == "s3" ? "Secret Access Key" : "服务密码", text: $request.secret)
-                    SecureField("同步加密口令", text: $request.password)
+                    SecureField(request.provider == "s3" ? "Access Key ID" : "用户名", text: fields.username)
+                        .instrumentField().accessibilityIdentifier("sync-account")
+                    SecureField(request.provider == "s3" ? "Secret Access Key" : "服务密码", text: fields.secret)
+                        .instrumentField().accessibilityIdentifier("sync-secret")
+                    SecureField("同步加密口令", text: fields.password)
+                        .instrumentField().accessibilityIdentifier("sync-password")
+                    if request.ready, let object = try? request.slot(profile: "remote") {
+                        Text(verbatim: "存储目标：\(request.destination) / \(object.prefix(12))")
+                            .instrumentReading().accessibilityIdentifier("sync-destination")
+                    }
                     if let profile = store.currentProfile {
                         Text(verbatim: "当前会话：\(profile.sourceName) · \((profile.report.profile_id ?? "").prefix(12))")
                     }
-                    Text("只同步当前 Clash YAML 原文（包括注释）。不要在配置或地址中填写密钥。凭据仅本次使用。")
+                    Text("只同步 Clash YAML 原文（包括注释）。不要在配置或地址中填写密钥。换目标或账号需重新输入口令。")
                         .font(InstrumentType.text(.caption))
                     InstrumentActionRow {
                         Button("状态") { perform(.status) }
                         Button("推送") { pushSession = store.sessionRevision; confirmPush = true }.disabled(store.currentProfile == nil)
-                        Button("拉取") { perform(.pull) }
+                        Button("拉取") { perform(.pull) }.accessibilityIdentifier("sync-pull")
                     }
                     .buttonStyle(InstrumentButtonStyle())
                     .disabled(!request.ready || !store.canSyncProfile)
@@ -322,7 +362,10 @@ struct ProfileSyncPlane: View {
                 Text(message).font(InstrumentType.text(.caption)).accessibilityIdentifier("sync-feedback")
             }
             if let review = store.syncReview {
-                SyncComparison(store: store, review: review) {
+                SyncComparison(store: store, review: review, discard: {
+                    request.clearCredentials()
+                    store.discardSyncReview(id: review.id)
+                }) {
                     var pull = request
                     pull.action = .pull
                     let check = review.reverting ? nil : pull
@@ -342,8 +385,9 @@ struct ProfileSyncPlane: View {
             Button("推送") { if pushSession == store.sessionRevision { perform(.push) } }
             Button("取消", role: .cancel) {}
         }
-        .onChange(of: request.provider) { _, _ in clearCredentials() }
-        .onChange(of: request.endpoint) { _, _ in clearCredentials() }
+        .onChange(of: expanded) { _, open in
+            if !open { closeReview() }
+        }
         .onChange(of: phase) { _, phase in
             if phase == .background { closeReview() }
         }
@@ -355,14 +399,9 @@ struct ProfileSyncPlane: View {
         operation = nil
         confirmPush = false
         pushSession = nil
-        clearCredentials()
+        request.clearCredentials()
         if let id = store.syncReview?.id { store.discardSyncReview(id: id) }
-    }
-
-    private func clearCredentials() {
-        request.username = ""
-        request.password = ""
-        request.secret = ""
+        store.syncFormEdited()
     }
 
     private func perform(_ action: ProfileSyncRequest.Action, compare: Bool = false) {
@@ -379,6 +418,7 @@ struct ProfileSyncPlane: View {
 private struct SyncComparison: View {
     let store: ClashNextStore
     let review: ProfileSync.Review
+    let discard: () -> Void
     let confirm: () -> Void
     @State private var showLocal = false
 
@@ -388,9 +428,7 @@ private struct SyncComparison: View {
             .accessibilityAddTraits(.isHeader)
         Text(verbatim: review.origin).privacySensitive()
         if let diff = review.diff {
-            Text("节点 +\(diff.nodes?.added.count ?? 0) / −\(diff.nodes?.removed.count ?? 0) / 修改 \(diff.nodes?.changed.count ?? 0) · 规则 \(diff.rules?.old_count ?? 0) → \(diff.rules?.new_count ?? 0)")
-            Text("样本路由变化 \(diff.target_changes.count)/\(diff.evaluated_targets)")
-            ForEach(diff.settingChangeRows, id: \.self) { Text(verbatim: $0).font(InstrumentType.text(.caption)) }
+            ProfileChangeSummary(diff: diff)
             Picker("对照原文", selection: $showLocal) {
                 Text("当前版本").tag(true)
                 Text(review.reverting ? "上一版" : "远端版本").tag(false)
@@ -421,7 +459,7 @@ private struct SyncComparison: View {
                 Button(review.reverting ? "确认离线撤销" : "核对并采用", action: confirm)
                     .disabled(!store.canAcceptSyncReview).accessibilityIdentifier("sync-confirm")
             }
-            Button(review.comparisonOnly ? "关闭对照" : "放弃") { store.discardSyncReview(id: review.id) }
+            Button(review.comparisonOnly ? "关闭对照" : "放弃", action: discard)
                 .accessibilityIdentifier("sync-discard")
         }.buttonStyle(InstrumentButtonStyle()).disabled(store.isCheckingProfile)
     }
