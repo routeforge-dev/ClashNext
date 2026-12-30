@@ -9,6 +9,8 @@ use serde::Deserializer;
 use serde_json::{json, Value};
 use std::{fs, io::Read, path::Path};
 
+pub mod portable;
+
 pub const SETTINGS_LIMIT: usize = 64 * 1024;
 const INVALID: &str = "invalid application settings";
 const SOURCE: &str = "invalid subscription profile";
