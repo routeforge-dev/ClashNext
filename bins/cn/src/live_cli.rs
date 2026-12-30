@@ -826,6 +826,20 @@ pub(crate) fn format_age_ms(age_ms: u64) -> String {
 
 pub(crate) const UNSAMPLED: &str = "未采样";
 
+// A timeout leaves the last successful timing in the wire snapshot. It is not
+// the result of the failed probe. Exit verification has its own failure clock.
+pub(crate) fn probe_reading(ms: Option<u64>, error: Option<&str>, missing: &str) -> String {
+    if error == Some("timed_out") {
+        return "超时".into();
+    }
+    ms.map_or_else(|| missing.into(), |n| format!("{n}ms"))
+}
+
+pub(crate) fn sample_age(now: u64, at: Option<u64>, missing: &str) -> String {
+    at.and_then(|ts| now.checked_sub(ts))
+        .map_or_else(|| missing.into(), format_age_ms)
+}
+
 pub(crate) fn success_rate(ppm: Option<u32>) -> String {
     ppm.filter(|&v| v <= 1_000_000)
         .map(|v| format!("{:.1}%", f64::from(v) / 10_000.0))
@@ -2286,7 +2300,7 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
                 None => UNSAMPLED,
             };
             let hs = opt_ms(&n["handshake_rtt_ms"]);
-            let probe = opt_ms(&n["probe_rtt_ms"]);
+            let probe = probe_reading(n["probe_rtt_ms"].as_u64(), n["last_error"].as_str(), "-");
             let ewma = opt_ms(&n["ewma_rtt_ms"]);
             let ok_fail = match (ok, fail) {
                 (Some(ok), Some(fail)) if ok > 0 || fail > 0 => format!("{ok}/{fail}"),
@@ -2297,15 +2311,12 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
             let exit = node_exit(n, sampled_ms);
             let verification = exit.status;
             let last_err = n["last_error"].as_str().unwrap_or("-");
-            let age = match n["last_sample_unix_ms"].as_u64() {
-                Some(ts) => format_age_ms(sampled_ms.saturating_sub(ts)),
-                None => "-".to_string(),
-            };
+            let age = sample_age(sampled_ms, n["last_sample_unix_ms"].as_u64(), "-");
             let exit_desc = theme.node_exit_detail(name, &exit);
 
             buf.push_str(&format!(
-                "{name:<nw$} {proto:<10} {health:<hw$} {hs:<9} {probe:<10} {ewma:<9} {ok_fail:<ow$} {last_err:<18} {age:<9} {success:<sw$} {drops:<dw$} {verification}  {exit_desc}\n",
-                nw = pad(name, name_cols), hw = pad(health, 8), ow = pad(&ok_fail, 9),
+                "{name:<nw$} {proto:<10} {health:<hw$} {hs:<9} {probe:<pw$} {ewma:<9} {ok_fail:<ow$} {last_err:<18} {age:<9} {success:<sw$} {drops:<dw$} {verification}  {exit_desc}\n",
+                nw = pad(name, name_cols), hw = pad(health, 8), pw = pad(&probe, 10), ow = pad(&ok_fail, 9),
                 sw = pad(&success, 13), dw = pad(&drops, 12),
             ));
         }
