@@ -93,17 +93,13 @@ export function writeBackupWorker(uri: string, vault: ArrayBuffer): string {
   return revisionOf(readProfile(uri, 8 * 1024 * 1024 + 61));
 }
 
-export interface SyncRequest {
-  action: string;
-  provider: string;
-  endpoint: string;
-  username: string;
-  secret: string;
-  password: string;
-  region: string;
-  bucket: string;
-  key: string;
-  path_style: boolean;
+@Concurrent
+export function preferenceSyncWorker(request: ArrayBuffer): string {
+  try {
+    return core.syncPreferences(request);
+  } finally {
+    new Uint8Array(request).fill(0);
+  }
 }
 
 export class PrivateSyncFiles implements SyncFiles {
