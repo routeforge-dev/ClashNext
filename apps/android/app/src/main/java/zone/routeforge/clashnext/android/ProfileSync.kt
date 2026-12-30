@@ -44,6 +44,7 @@ private const val STATE_LIMIT = 65536
  * or replace it with an older checkpoint on undo. A null prior version means create-only. */
 internal class SyncBaseline(private val file: File, private val before: ByteArray?, private val after: ByteArray? = null) {
     fun sameTarget(other: SyncBaseline) = file == other.file && before.contentEquals(other.before)
+    fun matchesReview(other: SyncBaseline) = sameTarget(other) && after != null && after.contentEquals(other.after)
 
     fun checkCurrent() {
         val dir = checkNotNull(file.parentFile)
@@ -83,7 +84,18 @@ internal class SyncResult(val status: String, val baseline: SyncBaseline, val or
 /** JNI sees a new private directory for each request, never the managed profile or runtime store. */
 internal class ProfileSync(private val root: File,
                            private val exchange: (ByteArray, ByteArray) -> ByteArray? = { dir, data -> NativeProfile.syncProfile(dir, data) }) {
-    fun run(session: SyncSession, op: SyncOperation, request: JSONObject): SyncResult {
+    fun run(session: SyncSession, op: SyncOperation, request: JSONObject): SyncResult =
+        transfer(session, op, request, null)
+
+    fun recheck(session: SyncSession, review: SyncReview, request: JSONObject) {
+        review.baseline.checkCurrent()
+        val fresh = transfer(session, SyncOperation.Pull, request, review)
+        // The opaque Rust checkpoint binds the strong ETag, destination and
+        // authenticated YAML digest. Also compare the exact bytes the user saw.
+        if (fresh.status != "pulled" || !review.baseline.matchesReview(fresh.baseline)) throw SettingsConflict()
+    }
+
+    private fun transfer(session: SyncSession, op: SyncOperation, request: JSONObject, review: SyncReview?): SyncResult {
         val old = session.original
         require(session.recovery == null && (old != null || op == SyncOperation.Pull))
         require(old == null || (old.format == 0 && !old.sampleOnly && old.moduleBase == null))
@@ -91,6 +103,7 @@ internal class ProfileSync(private val root: File,
         val identity = JSONArray(listOf("provider", "endpoint", "username", "region", "bucket", "key", "path_style")
             .map { request.optString(it) }).toString()
         val id = sourceDigest("", identity)
+        if (review != null && id != review.candidate.sourceId) throw SettingsConflict()
         val dir = File(root.canonicalFile, "sync-$id")
         if (!dir.exists()) check(dir.mkdir())
         require(dir.isDirectory && dir.canonicalFile == dir)
@@ -100,6 +113,8 @@ internal class ProfileSync(private val root: File,
         val compare = op == SyncOperation.Compare
         if (compare && session.conflict?.sameTarget(baseline) != true) throw SettingsConflict()
         val originalRevision = old?.let { syncRevision(it.bytes) }
+        if (review != null && (!review.baseline.sameTarget(baseline) || originalRevision != review.originalRevision))
+            throw SettingsConflict()
         val stage = File(dir, UUID.randomUUID().toString())
         check(stage.mkdir())
         try {
@@ -124,6 +139,10 @@ internal class ProfileSync(private val root: File,
             require(if (push) status == "pushed" || status == "unchanged" else status == "pulled")
             val next = checkNotNull(state.bounded(STATE_LIMIT))
             val bytes = if (push) checkNotNull(old).bytes else checkNotNull(yaml.bounded(LIMIT))
+            if (review != null) {
+                if (!bytes.contentEquals(review.candidate.bytes)) throw SettingsConflict()
+                return SyncResult(status, baseline.advancing(next), originalRevision)
+            }
             val info = if (push) null else NativeProfile.inspect(0, bytes).contract(1, "offline_profile")
             val revision = info?.getString("profile_id") ?: checkNotNull(originalRevision)
             val record = JSONObject(next.decodeToString(throwOnInvalidSequence = true))
