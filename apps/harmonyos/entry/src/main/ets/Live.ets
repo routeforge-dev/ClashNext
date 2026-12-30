@@ -28,6 +28,7 @@ export interface Member {
   name: string; protocol: string; probe: number | null; handshake: number | null; ewma: number | null;
   exit?: string; verified?: string; claimed?: string; measured?: string; mismatch?: boolean; timeout?: boolean;
   success?: number; disconnects?: number; samples?: number; active?: number;
+  healthy?: boolean; latest?: number;
 }
 export interface Group { name: string; kind: string; now: string; members: Member[] }
 export interface Connection {
@@ -50,12 +51,13 @@ export interface View extends LiveReadback, VpnPublication {
   historyNote?: string;
   rule_hits?: Record<string, number>; enhancements?: Enhancements; paths?: Record<string, PathSummary>;
   dns_cache_entries?: number; rule_kinds?: Record<string, string>; rule_targets?: Record<string, string>;
-  verifiedCount?: number; comparedCount?: number; mismatchCount?: number;
+  availableCount?: number; verifiedCount?: number; comparedCount?: number; mismatchCount?: number;
   replyId: string; reply: string;
 }
 interface RawNode {
   exit_observation: ExitObservation | null; protocol: string; probe_rtt_ms: number | null;
   handshake_rtt_ms: number | null; ewma_rtt_ms: number | null; path?: PathSummary;
+  healthy?: boolean; last_rtt_ms?: number | null;
   success_ewma_ppm?: number | null; disconnect_count?: number | null; exit_failed_unix_ms?: number | null;
   success_count: number; failure_count: number; active_connections: number; last_error: string | null;
 }
@@ -99,6 +101,25 @@ export interface Snapshot extends CaptureSnapshot {
 
 function exitLabel(obs: ExitObservation, location: string = region(country(obs.country_code))): string {
   return `${location} │ ${obs.exit_ip} │ ${obs.asn ?? 'ASN 未知'} │ ${new Date(obs.observed_unix_ms).toISOString()}`;
+}
+
+export function memberGrid(scale: number, preferred: boolean | null, map: boolean): boolean {
+  return map || (preferred ?? scale <= 1.2);
+}
+
+// Width is the actual member pane, not the whole tablet or the screen.
+export function memberWidth(width: number, scale: number, count: number, grid: boolean, fault: boolean): string {
+  if (!grid || (scale > 1.2 && count === 1)) return '100%';
+  const columns = scale > 1.2 ? Math.floor(width / 268) : Math.min(3, Math.floor(width / (98 * scale)));
+  if (columns < 2) return '100%';
+  if (columns === 2) return fault ? '100%' : '50%';
+  return fault ? '66.666%' : '33.333%';
+}
+
+export function availability(member: Member): string {
+  if (member.healthy === undefined) return '未采样';
+  if (member.healthy) return '可用';
+  return member.timeout ? '不可用（超时）' : '不可用';
 }
 
 export function matchingMembers(group: Group, query: string, sort: boolean, filter: string = ''): Member[] {
@@ -145,6 +166,11 @@ function memberReading(name: string, sampled: number, node?: RawNode): Member {
   reading.disconnects = node.disconnect_count ?? undefined;
   reading.active = node.active_connections;
   reading.samples = node.success_count + node.failure_count || undefined;
+  reading.latest = node.last_rtt_ms ?? undefined;
+  // Startup eligibility, handshake and exit checks alone are not route observations.
+  if (reading.probe !== null || reading.latest !== undefined || reading.samples !== undefined) {
+    reading.healthy = node.healthy;
+  }
   reading.timeout = node.last_error === 'timed_out';
   if (reading.timeout) reading.probe = null;
   reading.claimed = claimedRegion(name);
@@ -171,6 +197,7 @@ export function project(s: Snapshot, session: string, replyId: string, reply: st
   const nodeCount = nodes.size;
   const readings = new Map<string, Member>();
   const paths: Record<string, PathSummary> = {};
+  let available: number | undefined = undefined;
   let verified = 0;
   let compared = 0;
   let mismatched = 0;
@@ -178,6 +205,7 @@ export function project(s: Snapshot, session: string, replyId: string, reply: st
     const node = s.nodes[name];
     const member = memberReading(name, s.sampled_unix_ms, node);
     readings.set(name, member);
+    if (member.healthy !== undefined) available = (available ?? 0) + (member.healthy ? 1 : 0);
     if (member.verified === '已核验') verified++;
     if (member.mismatch !== undefined) compared++;
     if (member.mismatch) mismatched++;
@@ -205,6 +233,7 @@ export function project(s: Snapshot, session: string, replyId: string, reply: st
     s.counts.rejected_connections ?? -1];
   if (classifiedTotal(values) > 0) view.classified = values;
   view.nodeCount = nodeCount;
+  view.availableCount = available;
   view.verifiedCount = verified;
   view.comparedCount = compared;
   if (compared > 0) view.mismatchCount = mismatched;
