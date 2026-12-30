@@ -10,8 +10,11 @@ struct PortableHome: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var expanded = false
-    @State private var highlighted: String?
+    @Binding var expanded: Bool
+    @Binding var highlighted: String?
+    @Binding var dimension: PortableTrafficDimension
+    @Binding var restoreFocus: Bool
+    @AccessibilityFocusState private var connectionFocused: Bool
     @ScaledMetric(relativeTo: .footnote) private var numberSize: CGFloat = 18
 
     private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
@@ -73,7 +76,7 @@ struct PortableHome: View {
                 if snapshot.capabilities?.traffic_history == true {
                     DailyBars(daily: daily, window: DailyWindow(daily, through: snapshot.sampled_unix_ms))
                 }
-                PortableTrafficDetail(readings: readings)
+                PortableTrafficDetail(readings: readings, dimension: $dimension)
             }
             ThroughputCard(store: store)
             if let counts = store.snapshot?.counts {
@@ -100,8 +103,15 @@ struct PortableHome: View {
             VStack(spacing: -4) {
                 PortableDial(readings: readings, sampled: store.snapshot?.traffic.daily != nil,
                              diameter: large ? 172 : min(172, column), highlighted: $highlighted)
-                    .onChange(of: store.snapshot?.traffic.daily?.date) { _, _ in highlighted = nil }
                 PortableConnection(store: store, requestDisconnect: requestDisconnect)
+                    .id("home-connection")
+                    .accessibilityFocused($connectionFocused)
+                    .onAppear {
+                        if restoreFocus {
+                            connectionFocused = true
+                            restoreFocus = false
+                        }
+                    }
             }
             .frame(maxWidth: large ? .infinity : 172)
             .frame(maxWidth: .infinity, alignment: large ? .center : .trailing)
@@ -376,11 +386,12 @@ private struct PortableModePreferences: View {
     }
 }
 
+enum PortableTrafficDimension: String, CaseIterable { case policy = "按策略", node = "按节点", exit = "实测出口" }
+
 private struct PortableTrafficDetail: View {
     let readings: DailyBreakdown
     @Environment(\.colorScheme) private var scheme
-    private enum Dimension: String, CaseIterable { case policy = "按策略", node = "按节点", exit = "实测出口" }
-    @State private var dimension = Dimension.policy
+    @Binding var dimension: PortableTrafficDimension
 
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
@@ -389,7 +400,7 @@ private struct PortableTrafficDetail: View {
         case .node: readings.nodes
         case .exit: readings.exits
         }
-        PortableSegment(options: Dimension.allCases, current: dimension, label: { $0.rawValue }) { dimension = $0 }
+        PortableSegment(options: PortableTrafficDimension.allCases, current: dimension, label: { $0.rawValue }) { dimension = $0 }
         if readings.total > 0 {
             Text("今日 │ 分母 \(DailyBreakdown.amount(readings.total)) │ 上传加下载，含已结束连接")
                 .font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
