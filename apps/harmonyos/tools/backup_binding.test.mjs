@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -99,8 +99,13 @@ test('CN39 N-API: five explicit overrides, mode-only import, ciphertext recheck 
   writeFileSync(media, new Uint8Array(vault), { flag: 'wx', mode: 0o600 });
   const read = () => Uint8Array.from(readFileSync(media)).buffer;
   const identity = async () => {
-    const stat = statSync(media);
-    return `${stat.dev}:${stat.ino}:${digest(read())}`;
+    const fd = openSync(media, 'r');
+    try {
+      const stat = fstatSync(fd, { bigint: true });
+      const id = core.documentIdentity(fd);
+      assert.equal(id, `${stat.dev}:${stat.ino}`);
+      return `${id}:${digest(readFileSync(fd))}`;
+    } finally { closeSync(fd); }
   };
   assert.deepEqual(decode(core.preferencesBackup(true, read(), selected, password)), portable);
   assert.throws(() => core.preferencesBackup(true, read(), selected, bytes('wrong')), /Preferences unavailable/);
@@ -139,8 +144,14 @@ test('CN39 N-API: five explicit overrides, mode-only import, ciphertext recheck 
   await assert.rejects(docs.confirm(first, keys, current, identity, save), /changed preference review/);
   assert.deepEqual(JSON.parse(readFileSync(local, 'utf8')), prior);
   const second = await review();
-  writeFileSync(media + '.other', new Uint8Array(replacement));
-  renameSync(media + '.other', media);
+  const pinned = openSync(media, 'r');
+  try {
+    const original = core.documentIdentity(pinned);
+    writeFileSync(media + '.other', new Uint8Array(replacement));
+    renameSync(media + '.other', media);
+    assert.equal(core.documentIdentity(pinned), original);
+    assert.equal(digest(readFileSync(pinned)), digest(read()));
+  } finally { closeSync(pinned); }
   await assert.rejects(docs.confirm(second, keys, current, identity, save), /changed preference review/);
   await docs.confirm(await review(), keys, current, identity, save);
   assert.deepEqual(JSON.parse(readFileSync(local, 'utf8')), { ...prior, mode: 'global' });
@@ -152,6 +163,16 @@ test('CN39 N-API: five explicit overrides, mode-only import, ciphertext recheck 
   await docs.confirm(undo, keys, current, identity, save);
   assert.deepEqual(JSON.parse(readFileSync(local, 'utf8')), prior);
   assert.equal(docs.canUndo(), false);
+});
+
+test('CN39 N-API: reject closed, non-file and non-integral document handles', () => {
+  const fd = openSync(tmpdir(), 'r');
+  try {
+    for (const value of [fd, fd + 0.5, fd + 2 ** 32, -1, NaN, String(fd)]) {
+      assert.throws(() => core.documentIdentity(value), /Invalid document handle/);
+    }
+  } finally { closeSync(fd); }
+  assert.throws(() => core.documentIdentity(fd), /Invalid document handle/);
 });
 
 test('CN39 N-API: invalid selection, absent values, byte limits and invalid UTF-8 fail closed', () => {
