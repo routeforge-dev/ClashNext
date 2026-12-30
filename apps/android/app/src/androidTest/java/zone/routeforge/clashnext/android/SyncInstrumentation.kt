@@ -2,6 +2,8 @@ package zone.routeforge.clashnext.android
 
 import android.app.Application
 import android.app.Instrumentation
+import android.content.ContentValues
+import android.provider.MediaStore
 import android.util.Log
 import java.io.File
 import java.util.UUID
@@ -184,6 +186,105 @@ private fun exerciseRuleReadings() {
     checkChange(reordered.replace("MATCH,REJECT", "MATCH,DIRECT").encodeToByteArray(), "内容和顺序改变")
 }
 
+private fun Instrumentation.exerciseDocuments(root: File, first: ByteArray, second: ByteArray) {
+    val client = SyncPeer(this, File(root, "document"), false, first)
+    val writer = SyncPeer(this, File(root, "export"), false, second)
+    val model = client.model
+    val original = checkNotNull(model.profile)
+    val state = checkpoint(false, 1, first)
+    client.cancel(client.exchange(SyncOperation.Push, first, null, "pushed", next = state))
+    val calls = client.calls
+    val password = "test-$MARKER"
+    val resolver = targetContext.contentResolver
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, "${UUID.randomUUID()}.cns")
+        put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/")
+        put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+    fun open(): SyncSession {
+        client.act { model.openBackup(checkNotNull(model.backupTicket()), BackupTarget.Restore(uri)) }
+        return checkNotNull(model.syncSession)
+    }
+    fun write(data: ByteArray) = checkNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(data) }
+    fun review(): SyncSession {
+        val session = open()
+        client.act { model.readBackup(session, password) }
+        val review = checkNotNull(session.review)
+        check(review.candidate.bytes.contentEquals(second) && !review.readOnly && review.baseline == null)
+        check(review.documentRevision != null && MARKER !in review.source && uri.toString() !in review.source)
+        check(review.diff?.getString("new_mode") == "global" && model.connectableProfile == null)
+        check(model.syncSession === session && review.candidate.managedRevision == original.managedRevision)
+        return session
+    }
+    var removedFromProvider = false
+    try {
+        var pending: BackupExport? = null
+        val from = writer.model
+        writer.act { from.openBackup(checkNotNull(from.backupTicket()), BackupTarget.Export) }
+        writer.act { from.prepareBackup(checkNotNull(from.syncSession), password) { pending = it } }
+        val export = checkNotNull(pending)
+        check(from.syncSession == null && from.canOpenSync)
+        writer.act { from.saveBackup(export, uri) }
+        check("已新建并回读" in from.feedback)
+        val vault = BackupDocuments.read(resolver, uri)
+        check(vault.contentEquals(export.vault) && vault.copyOfRange(0, 4).decodeToString() == "CNS1")
+        check(!vault.contentEquals(second) && !writer.model.canRecoverSync)
+        val different = checkNotNull(BackupDocuments.transform(second, password, restore = false))
+        check(!different.contentEquals(vault))
+        write(different)
+        writer.act { from.saveBackup(export, uri) }
+        check("无法确认保存" in from.feedback && BackupDocuments.read(resolver, uri).contentEquals(different))
+        write(vault)
+        val bad = open()
+        client.act { model.readBackup(bad, "wrong") }
+        check(bad.review == null && "无法验证备份" in bad.message)
+        val corrupt = vault.copyOf().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+        write(corrupt)
+        client.act { model.readBackup(bad, password) }
+        check(bad.review == null && MARKER !in bad.message)
+        client.cancel(bad)
+        write(vault)
+        val cancelled = review()
+        client.cancel(cancelled)
+        client.retained(original, state)
+        val changed = review()
+        write(different)
+        client.adopt(changed, request = null)
+        client.retained(original, state)
+        check(model.syncSession == null && !model.canRecoverSync)
+        val edited = review()
+        client.managed.writeBytes(second)
+        client.adopt(edited, request = null)
+        client.retained(original, state)
+        client.managed.writeBytes(first)
+        val accepted = review()
+        client.adopt(accepted, request = null)
+        val current = checkNotNull(model.profile)
+        check(current.bytes.contentEquals(second) && model.canRecoverSync && model.syncSession == null)
+        client.retained(current, state)
+        val removed = review()
+        check(resolver.delete(uri, null, null) == 1)
+        removedFromProvider = true
+        client.adopt(removed, request = null)
+        check(removed.review == null && model.canRecoverSync)
+        client.retained(current, state)
+        client.cancel(removed)
+        client.act { model.openSync(undo = true) }
+        client.adopt(checkNotNull(model.syncSession), request = null)
+        val restored = checkNotNull(model.profile)
+        check(restored.bytes.contentEquals(first) && restored.sourceId == original.sourceId)
+        check(!model.canRecoverSync && client.calls == calls && writer.calls == 0)
+        check(client.managed.readBytes().contentEquals(first) && Tunnel.session == null)
+        client.retained(restored, state)
+        check(BackupDocuments.transform("secret: test-only".encodeToByteArray(), password, false) == null)
+        check(BackupDocuments.transform(first, "a".repeat(1025), false) == null)
+        check(BackupDocuments.transform(ByteArray(LIMIT + 62), password, true) == null)
+        Log.i("ClashNextVPN", "profile documents: JNI, MediaStore create, readback, no overwrite, authentication, re-encryption refusal, removed file, managed source and offline undo verified")
+    } finally { if (!removedFromProvider) resolver.delete(uri, null, null) }
+}
+
 internal fun Instrumentation.exerciseProfileSync() {
     val root = File(targetContext.cacheDir, UUID.randomUUID().toString())
     check(root.mkdir())
@@ -217,6 +318,7 @@ internal fun Instrumentation.exerciseProfileSync() {
         check(unsafe.deleteRecursively())
 
         exerciseRuleReadings()
+        exerciseDocuments(root, first, second)
         for (s3 in listOf(false, true)) {
             exerciseSyncForm(s3, root)
             val v1 = checkpoint(s3, 1, first)

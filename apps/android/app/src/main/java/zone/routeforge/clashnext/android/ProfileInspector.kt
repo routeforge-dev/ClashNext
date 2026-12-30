@@ -25,6 +25,7 @@ internal object NativeProfile {
     external fun validateSubscription(format: Int, profile: ByteArray, dns: Boolean, selections: ByteArray?): Boolean
     external fun runtimeProfile(format: Int, profile: ByteArray, settings: ByteArray, includeProfile: Boolean): ByteArray?
     external fun syncProfile(directory: ByteArray, request: ByteArray): ByteArray?
+    external fun backup(restore: Boolean, input: ByteArray, password: ByteArray): ByteArray?
     external fun manageCa(directory: ByteArray, request: ByteArray): ByteArray?
     external fun moduleLibrary(directory: ByteArray, profile: ByteArray, request: ByteArray, expected: ByteArray?): ByteArray?
     external fun moduleRemote(directory: ByteArray, profile: ByteArray, request: ByteArray, expected: ByteArray?): ByteArray?
@@ -977,10 +978,79 @@ internal class ProfileInspector internal constructor(application: Application, p
                 val candidate = Profile(0, previous.bytes, previous.counts, managedRevision = current.managedRevision,
                     sourceId = previous.sourceId, managedSourceId = current.managedSourceId)
                 syncReview(session, candidate, syncRevision(previous.bytes), syncRevision(current.bytes),
-                    "本机 / 上次拉取前的配置", recovery.baseline, compare = false)
+                    "本机 / 上次替换前的配置", recovery.baseline, compare = false)
             }
             checkSyncSession(session)
             session.review = review
+        }
+    }
+
+    fun backupTicket(): BackupTicket? = if (canOpenSync) BackupTicket(profile, localOnly, Tunnel.generation) else null
+
+    fun openBackup(ticket: BackupTicket, target: BackupTarget) {
+        if (!ticket.matches(this) || (target == BackupTarget.Export && ticket.original == null)) return
+        syncSession = SyncSession(ticket.original, ticket.local, ticket.generation, document = target)
+    }
+
+    fun prepareBackup(session: SyncSession, password: String, choose: (BackupExport) -> Unit) {
+        if (session.document != BackupTarget.Export) return
+        syncWork(session) {
+            val source = checkNotNull(session.original)
+            val vault = withContext(Dispatchers.IO) {
+                val revision = syncRevision(source.bytes)
+                checkSyncSource(session, revision)
+                val ciphertext = BackupDocuments.transform(source.bytes, password, restore = false)
+                    ?: throw InputFailure("无法备份，请检查口令及原文中的凭据、节点网卡绑定或路由标记。")
+                checkSyncSource(session, revision)
+                BackupExport(BackupTicket(source, session.local, session.generation), revision, ciphertext)
+            }
+            checkSyncSession(session)
+            syncSession = null
+            feedback = "请选择新文档的保存位置。"
+            choose(vault)
+        }
+    }
+
+    fun saveBackup(export: BackupExport, uri: Uri) {
+        val ticket = export.ticket
+        if (!ticket.matches(this) || ticket.original == null) {
+            feedback = "配置或连接已变化，未写入备份。"
+            return
+        }
+        work {
+            try {
+                withContext(Dispatchers.IO) {
+                    checkManagedVersion(ticket.original)
+                    if (ticket.generation != Tunnel.generation || syncRevision(ticket.original.bytes) != export.revision ||
+                        preferences.localOnly() != ticket.local) throw SettingsConflict()
+                    BackupDocuments.write(getApplication<Application>().contentResolver, uri, export.vault)
+                }
+                feedback = "已新建并回读加密文件，未修改同步基线。"
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { feedback = "无法确认保存，未覆盖非空文件。请核对权限和新文件后重试。" }
+        }
+    }
+
+    fun readBackup(session: SyncSession, password: String) {
+        val from = session.document as? BackupTarget.Restore ?: return
+        if (session.review != null) return
+        syncWork(session) {
+            val review = withContext(Dispatchers.IO) {
+                val vault = BackupDocuments.read(getApplication<Application>().contentResolver, from.uri)
+                val digest = syncRevision(vault)
+                val bytes = BackupDocuments.transform(vault, password, restore = true)
+                    ?: throw InputFailure("无法验证备份，请核对文件、独立加密口令和配置内容。")
+                val info = NativeProfile.inspect(0, bytes).contract(1, "offline_profile")
+                val revision = info.getString("profile_id")
+                val old = session.original
+                val candidate = Profile(0, bytes, info.getJSONObject("counts"), managedRevision = old?.managedRevision,
+                    sourceId = sourceDigest("backup", revision), managedSourceId = old?.managedSourceId)
+                syncReview(session, candidate, revision, old?.let { syncRevision(it.bytes) },
+                    "加密文件 / ${digest.take(12)}", null, compare = false, documentRevision = digest)
+            }
+            checkSyncSession(session)
+            session.review = review
+            session.message = ""
         }
     }
 
@@ -988,7 +1058,7 @@ internal class ProfileInspector internal constructor(application: Application, p
         if (syncSession !== session) return
         session.review = null
         syncSession = null
-        feedback = "已关闭同步，当前配置未改变。"
+        feedback = if (session.document == null) "已关闭同步，当前配置未改变。" else "已取消文件操作，当前配置未改变。"
     }
 
     private fun checkSyncSession(session: SyncSession) {
@@ -1025,6 +1095,7 @@ internal class ProfileInspector internal constructor(application: Application, p
                 e is VpnRouteRequired -> e.warning
                 e is SelectionFailure -> SELECTION_WARNING
                 e is InputFailure -> e.feedback
+                session.document != null -> "无法核对文件或本机设置，未采用。请检查权限和文件后重新审阅。"
                 op == null -> "无法确认配置与本机设置，未采用。请关闭后重新审阅。"
                 op == SyncOperation.Push -> "推送未确认。请先检查状态，再核对网络、地址、凭据和配置后重试。"
                 else -> "同步失败，本机未更改。请检查网络、地址、凭据和配置后重试。"
@@ -1036,9 +1107,9 @@ internal class ProfileInspector internal constructor(application: Application, p
     }
 
     private fun syncReview(session: SyncSession, next: Profile, revision: String, originalRevision: String?,
-                           source: String, baseline: SyncBaseline, compare: Boolean): SyncReview {
+                           source: String, baseline: SyncBaseline?, compare: Boolean, documentRevision: String? = null): SyncReview {
         checkSyncSource(session, originalRevision)
-        baseline.checkCurrent()
+        baseline?.checkCurrent()
         val diff = session.original?.let {
             NativeProfile.diff(0, it.bytes, 0, next.bytes).contract(2, "offline_profile").also { report ->
                 if (report.getString("old_profile_id") != originalRevision || report.getString("new_profile_id") != revision)
@@ -1053,11 +1124,11 @@ internal class ProfileInspector internal constructor(application: Application, p
             if (!NativeProfile.validateSubscription(it.format, it.bytes, it.dnsEnabled, it.selections.data))
                 throw InputFailure("无法应用此版本。请检查配置、本机设置和已保存的策略组选择。")
         }
-        return SyncReview(next, revision, originalRevision, source, diff, baseline, settings, runtime?.selections, runtime?.mode)
+        return SyncReview(next, revision, originalRevision, source, diff, baseline, settings, runtime?.selections, runtime?.mode, documentRevision)
     }
 
     fun syncProfile(session: SyncSession, op: SyncOperation, request: JSONObject) {
-        if (session.review != null || session.recovery != null) return
+        if (session.review != null || session.recovery != null || session.document != null) return
         syncWork(session, op) {
             val result = withContext(Dispatchers.IO) {
                 session.original?.let { checkManagedVersion(it) }
@@ -1094,33 +1165,52 @@ internal class ProfileInspector internal constructor(application: Application, p
     fun confirmSync(session: SyncSession, review: SyncReview, request: JSONObject?) {
         if (session.review !== review || review.readOnly) return
         val undo = session.recovery != null
-        syncWork(session, if (undo) null else SyncOperation.Pull) {
-            if (!undo) {
-                session.message = "正在重新核对远端版本…"
+        val document = session.document as? BackupTarget.Restore
+        syncWork(session, if (undo || document != null) null else SyncOperation.Pull) {
+            if (document != null) {
+                session.message = "正在重新核对加密文件…"
                 withContext(Dispatchers.IO) {
-                    syncStore.recheck(session, review, checkNotNull(request))
+                    val vault = BackupDocuments.read(getApplication<Application>().contentResolver, document.uri)
+                    if (syncRevision(vault) != review.documentRevision) throw SettingsConflict()
                 }
-                checkSyncSession(session)
+            } else if (!undo) {
+                session.message = "正在重新核对远端版本…"
+                withContext(Dispatchers.IO) { syncStore.recheck(session, review, checkNotNull(request)) }
             }
-            val recovery = if (undo) null else {
-                val prior = if (review.originalRevision == review.revision) syncRecovery?.previous else session.original
-                prior?.let { SyncRecovery(it, review.baseline.accepted()) }
+            checkSyncSession(session)
+            val recovery = when {
+                undo -> null
+                document != null && review.originalRevision == review.revision -> syncRecovery
+                else -> {
+                    val prior = if (review.originalRevision == review.revision) syncRecovery?.previous else session.original
+                    prior?.let { SyncRecovery(it, review.baseline?.accepted()) }
+                }
             }
             withContext(Dispatchers.IO) {
-                review.baseline.publish(checkFiles = {
+                val checkFiles = {
                     if (syncRevision(review.candidate.bytes) != review.revision ||
                         preferences.snapshot(review.settings) !== review.settings ||
                         review.choices?.matches(preferences.selections(review.candidate)) != true) throw SettingsConflict()
                     checkSyncSource(session, review.originalRevision)
-                }, checkSession = {
+                }
+                val checkSession = {
                     checkSyncSession(session)
                     if (session.review !== review) throw SettingsConflict()
-                }) {
+                }
+                val accept = {
                     profile = review.candidate
                     estimate = null
                     syncRecovery = recovery
-                    feedback = if (undo) "已离线撤销拉取。同步基线和远端未改变，下次同步视为本地修改。"
-                        else "已采用远端配置，未启动连接或覆盖原文件。"
+                    feedback = when {
+                        undo -> "已离线撤销替换。同步基线和远端未改变，下次同步视为本地修改。"
+                        document != null -> "已恢复到当前会话，未改动原文件或同步基线。需要长期保留请保存托管副本。"
+                        else -> "已采用远端配置，未启动连接或覆盖原文件。"
+                    }
+                }
+                if (review.baseline != null) review.baseline.publish(checkFiles, checkSession, accept)
+                else {
+                    checkFiles()
+                    commitSync(checkSession, accept)
                 }
             }
         }
