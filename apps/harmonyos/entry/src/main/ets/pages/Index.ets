@@ -28,7 +28,7 @@ import { READ_CAPTURE, REQUEST_REPLY, RequestInspector, RequestReply, RequestSam
   requestDetail, requestStatus } from '../RequestCapture';
 import taskpool from '@ohos.taskpool';
 import { certificateWorker, PrivateSyncFiles, remoteModuleWorker, rewriteWorker, SyncRequest, syncWorker } from '../ProfileSync';
-import { SyncOutcome, SyncSlot } from '../SyncSlot';
+import { SyncCredentials, SyncOutcome, SyncSlot } from '../SyncSlot';
 import { CertificateView, LocalCertificate } from '../LocalCertificate';
 import { PROBE_NOTICE, ProbeConsent, START_PROBES, STOP_PROBES } from '../HealthProbes';
 import { SubscriptionRow, Subscriptions } from '../Subscriptions';
@@ -519,9 +519,7 @@ struct Index {
   @State bucket: string = '';
   @State objectKey: string = '';
   @State pathStyle: boolean = false;
-  @State syncUser: string = '';
-  @State syncSecret: string = '';
-  @State vaultPassword: string = '';
+  @State syncAuth: SyncCredentials = new SyncCredentials();
   private session?: ProfileSession;
   @State sourceScope: string = '';
   @State showModules: boolean = false;
@@ -948,21 +946,24 @@ struct Index {
 
   private clearCredentials(): void {
     this.invalidateSync();
-    this.syncUser = '';
-    this.syncSecret = '';
-    this.vaultPassword = '';
+    this.syncAuth.clear();
   }
 
   private selectProvider(s3: boolean): void {
+    if (this.s3 === s3) return;
     this.clearCredentials();
     this.s3 = s3;
     this.endpoint = '';
+    this.region = '';
+    this.bucket = '';
+    this.objectKey = '';
+    this.pathStyle = false;
   }
 
   private async transferSync(dir: string, action: string): Promise<string> {
     const req: SyncRequest = {
       action: action, provider: this.s3 ? 's3' : 'webdav', endpoint: this.endpoint.trim(),
-      username: this.syncUser, secret: this.syncSecret, password: this.vaultPassword,
+      username: this.syncAuth.user, secret: this.syncAuth.secret, password: this.syncAuth.password,
       region: this.s3 ? this.region.trim() : '', bucket: this.s3 ? this.bucket.trim() : '',
       key: this.s3 ? this.objectKey.trim() : '', path_style: this.s3 && this.pathStyle
     };
@@ -996,7 +997,7 @@ struct Index {
     }
     const endpoint = this.endpoint.trim();
     if (action !== 'undo' && (!endpoint.startsWith('https://') || /[@?#\\\s]/.test(endpoint) ||
-        !this.syncUser || !this.syncSecret || !this.vaultPassword ||
+        !this.syncAuth.user || !this.syncAuth.secret || !this.syncAuth.password ||
         (this.s3 && (!this.region.trim() || !this.bucket.trim() || !this.objectKey.trim())))) {
       this.syncMessage = '请填写无凭据的 HTTPS 地址、完整参数和口令。';
       return;
@@ -1055,7 +1056,7 @@ struct Index {
       `${counts.nodes} 个节点\n候选 SHA-256：${revisionOf(data)}`;
     const cancel = (): void => {
       if (this.syncOperation !== op) return;
-      this.invalidateSync();
+      this.clearCredentials();
       this.syncMessage = '已保留本地副本与原同步记录。';
     };
     this.syncMessage = '';
@@ -1078,7 +1079,7 @@ struct Index {
       title: undo ? '离线撤销上次采用？' : '采用远端版本？',
       message: summary + `\n下次连接模式：${routingLabel(runtime.routing)}，保留 ${saved.names.length} 个手选策略。` +
         '默认成员可能直连。\n' + (runtime.vpnBlock ? vpnBlockMessage(runtime.vpnBlock) + '\n' : '') +
-        (undo ? '只恢复本地文件，下一次同步视为本地修改，不回退远端。' : '以明文保存到私有副本。') +
+        (undo ? '离线恢复一次，不回退远端或同步记录。下次同步视为本地修改。' : '确认时重新读取远端，版本不变才以明文保存到私有副本。') +
         '不会切换当前会话或连接 VPN。',
       cancel: cancel,
       primaryButton: { value: '取消', action: cancel },
@@ -4045,13 +4046,20 @@ struct Index {
             Detail({ value: '路径式寻址 / Path style' }).layoutWeight(1)
             Toggle({ type: ToggleType.Switch, isOn: this.pathStyle }).enabled(!this.busy)
               .selectedColor($r('app.color.accent')).accessibilityText('路径式寻址')
-              .onChange((on: boolean) => { this.pathStyle = on; this.clearCredentials(); })
+              .onChange((on: boolean) => {
+                if (this.pathStyle !== on) {
+                  this.clearCredentials();
+                  this.pathStyle = on;
+                }
+              })
           }.width('100%')
         }
-        Detail({ value: '凭据仅限本次会话。远端路径会保存在本地，请勿包含密钥。' })
-        this.syncInput(this.s3 ? 'Access Key ID' : '用户名', this.syncUser, true, (v: string) => { this.syncUser = v; })
-        this.syncInput(this.s3 ? 'Secret Access Key' : '服务密码', this.syncSecret, true, (v: string) => { this.syncSecret = v; })
-        this.syncInput('独立加密口令', this.vaultPassword, true, (v: string) => { this.vaultPassword = v; })
+        Detail({ value: '更换目标或账号、取消审阅或离开页面会清除口令。远端路径会保存在本地，请勿包含密钥。' })
+        this.syncInput(this.s3 ? 'Access Key ID' : '用户名', this.syncAuth.user, true,
+          (v: string) => { this.syncAuth.setUser(v); })
+        this.syncInput(this.s3 ? 'Secret Access Key' : '服务密码', this.syncAuth.secret, true,
+          (v: string) => { this.syncAuth.secret = v; })
+        this.syncInput('独立加密口令', this.syncAuth.password, true, (v: string) => { this.syncAuth.password = v; })
         if (this.slot) { Detail({ value: `同步副本 / ${this.slot}` }) }
         EfAction({ label: '检查状态', primary: true, actionEnabled: !this.busy,
           onPress: () => { this.synchronize('status'); } })
