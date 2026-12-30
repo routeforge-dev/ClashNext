@@ -48,7 +48,7 @@ While disconnected, **撤销本次保存，恢复上次生效的版本** appears
 
 While disconnected, **配置 → 手动同步** backs up only the selected, reviewed Clash YAML (up to 8 MiB) to a [WebDAV or S3 object](../../docs/SYNC.md). Local copies are plaintext; remote storage receives encrypted bytes, including comments. Keep credentials out of the file. Check the displayed host, port and object identifier before you enter credentials. Changing the destination or account, leaving the profile page or switching away from the window clears the associated secrets. Changing the destination also discards the previous retry. After an uncertain push, check the status before retrying.
 
-Retry with the original S3 access ID. If you switch accounts, select a new operation instead of retrying the previous one.
+Retry with the original S3 access ID. If you switch accounts, select a new operation instead of retrying the previous one. Profile reviews distinguish unchanged rules, changed content, reordering and combined changes, even when the rule count stays the same.
 
 On a second device, use **拉取并审阅** before selecting a different file. Review the source, fingerprints and changes. Only confirmation switches the private copy, never the original file or a running connection. **对照远端** compares without adopting or forcing a write, even on conflict. **离线撤销上次采用** restores the previous local version when available, using the same target fields (including WebDAV username) without passwords. This leaves the remote version intact and counts as a local edit on the next sync.
 
