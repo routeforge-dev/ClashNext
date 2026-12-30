@@ -693,6 +693,53 @@ def exercise_preference_documents():
     print('preference documents UI: picker, empty selection, accessible rows, mode-only review, masked export, pause cancellation and offline undo verified', flush=True)
 
 
+def exercise_preference_cloud():
+    adb, click, app = fixture.adb, fixture.click, fixture.app
+    settings = 'no_backup/runtime-settings.json'
+    before = private_file(settings)
+    click('推送远端偏好', scroll=True)
+    app('已选 0 项')
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and n.get('checkable') == 'true'
+                 and n.get('enabled') == 'false' and n.get('checked') == 'false'
+                 and any(fixture.label(child) == '路由模式 / 跟随订阅' for child in n.iter('node')),
+                 'inherited mode cannot be pushed')
+    click('取消偏好操作', scroll=True)
+    app('已取消偏好操作，本机设置未改变。')
+    click('拉取远端偏好', scroll=True)
+    app('已选 0 项')
+    if any(n.get('password') == 'true' or fixture.label(n) == '读取并审阅偏好' for n in fixture.tree()):
+        raise RuntimeError('Empty selection exposed cloud preference authorization')
+    click('路由模式 / 跟随订阅', scroll=True)
+    app('已选 1 项')
+    click('S3', scroll=True)
+    app('对象键', scroll=True)
+    app('路径式寻址', scroll=True)
+    click('取消偏好操作', scroll=True)
+    app('已取消偏好操作，本机设置未改变。')
+
+    # Submit through the ordinary secure dialog and a real JNI call. Plain HTTP is rejected
+    # before any connection. Never capture the dialog or put synthetic passwords in adb argv.
+    click('拉取远端偏好', scroll=True)
+    click('路由模式 / 跟随订阅', scroll=True)
+    click('HTTPS 文件地址', scroll=True)
+    adb('shell', 'input', 'text', 'http://127.0.0.1:1/preferences.cns')
+    for label in ('用户名', '服务密码', '同步加密口令'):
+        click(label, scroll=True)
+        fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and n.get('class') == 'android.widget.EditText'
+                     and n.get('password') == 'true' and n.get('focused') == 'true', 'protected ' + label)
+        subprocess.run(['adb', '-e', 'shell', '-T'], input=b'input text syntheticfixture\n', check=True, timeout=30,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    click('读取并审阅偏好', scroll=True)
+    app('无法核对远端偏好')
+    app('节点 1 · 策略组 2 · 规则 3')
+    if private_file(settings) != before or any(n.get('password') == 'true' or
+            any(text in fixture.label(n) for text in ('syntheticfixture', 'preferences.cns', '确认拉取偏好', '撤销偏好导入'))
+            for n in fixture.tree()):
+        raise RuntimeError('Rejected remote preference request changed local state or leaked authorization')
+    capture('preferences-remote-rejected', True, SYSTEM_CONTROLS)
+    print('preference cloud UI: inherited push blocked, S3 object form, masked WebDAV, unsafe target rejected and settings read back', flush=True)
+
+
 def exercise_overrides():
     adb, click, app = fixture.adb, fixture.click, fixture.app
     settings = 'no_backup/runtime-settings.json'
@@ -1504,6 +1551,7 @@ def main():
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'profile documents:', 'session probes:',
                    'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
+                   'preference JNI WebDAV:', 'preference JNI S3:', 'preference cloud WebDAV:', 'preference cloud S3:',
                    'storage denial S3:', 'storage denial WebDAV:',
                    'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'VPN route requirements:', 'VPN preflight:', 'local certificate:',
@@ -1600,6 +1648,7 @@ def main():
     app('节点 1 · 策略组 2 · 规则 3')
     print('profile documents UI: system picker cancellation and protected export form preserved the session', flush=True)
     exercise_preference_documents()
+    exercise_preference_cloud()
     click('编辑源文本', scroll=True)
     click('规则列表')
     app('规则总数 / 3')

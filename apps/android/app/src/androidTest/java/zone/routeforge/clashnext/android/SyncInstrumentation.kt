@@ -37,7 +37,8 @@ private fun checkpoint(s3: Boolean, tag: Int, bytes: ByteArray): ByteArray {
 
 // Supply deterministic JNI file/results at the network boundary only. Each Android client
 // uses its own real private storage, inspector, native diff, runtime preflight and UI actions.
-private class SyncPeer(val owner: Instrumentation, val root: File, val s3: Boolean, original: ByteArray?) {
+private class SyncPeer(val owner: Instrumentation, val root: File, val s3: Boolean, original: ByteArray?,
+                       preferences: (ByteArray) -> ByteArray? = { NativeProfile.syncPreferences(it) }) {
     val managed = File(root, "managed/profile.yaml")
     lateinit var model: ProfileInspector
     private lateinit var reply: (File, JSONObject) -> ByteArray
@@ -52,7 +53,7 @@ private class SyncPeer(val owner: Instrumentation, val root: File, val s3: Boole
             managed.writeBytes(original)
             RuntimePreferences(root).saveTakeover(true)
         }
-        val store = ProfileSync(root) { path, input ->
+        val store = ProfileSync(root, preferences) { path, input ->
             calls++
             reply(File(path.decodeToString()), JSONObject(input.decodeToString()))
         }
@@ -347,6 +348,8 @@ private fun Instrumentation.exerciseDocuments(root: File, first: ByteArray, seco
 private val SyncSession.preferences get() = document as PreferenceDocument
 
 internal fun Instrumentation.exercisePreferenceDocuments() {
+    check(NativeProfile.syncPreferences(ByteArray(0)) == null && NativeProfile.syncPreferences(ByteArray(65537)) == null)
+    for (s3 in listOf(false, true)) exercisePreferenceCloud(s3)
     val root = File(targetContext.cacheDir, UUID.randomUUID().toString())
     val yaml = "mode: rule\nrules: ['MATCH,DIRECT']\n".encodeToByteArray()
     val client = SyncPeer(this, root, false, yaml)
@@ -507,6 +510,208 @@ internal fun Instrumentation.exercisePreferenceDocuments() {
         if (!removed) resolver.delete(uri, null, null)
         root.deleteRecursively()
     }
+}
+
+private fun Instrumentation.exercisePreferenceCloud(s3: Boolean) {
+    val provider = if (s3) "S3" else "WebDAV"
+    val target = syncRequest(s3).apply {
+        if (s3) put("key", "private-preferences.cns") else put("endpoint", "https://storage.example/private-preferences.cns")
+    }
+    // This call is always the real JNI entry, even when the HTTPS service below is unavailable.
+    val unsafe = JSONObject().put("storage", syncRequest(s3).put("action", "pull").put("endpoint",
+        if (s3) "http://127.0.0.1:1" else "http://127.0.0.1:1/private-preferences.cns"))
+        .put("selection", org.json.JSONArray(listOf("mode"))).put("local", "{}").put("context", "0".repeat(64))
+    val rejected = checkNotNull(NativeProfile.syncPreferences(unsafe.toString().encodeToByteArray())).decodeToString()
+    val error = JSONObject(rejected)
+    check(error.get("error") == "invalid sync endpoint or option" && !error.has("status") && MARKER !in rejected)
+    Log.i("ClashNextVPN", "preference JNI $provider: unsafe endpoint rejected before transport")
+
+    val root = File(targetContext.cacheDir, UUID.randomUUID().toString())
+    val yaml = "mode: rule\nrules: ['MATCH,DIRECT']\n".encodeToByteArray()
+    val token = "a".repeat(64)
+    var response = JSONObject()
+    var during: () -> Unit = {}
+    var requests = 0
+    var sent: ByteArray? = null
+    var reviewed = ""
+    var local = JSONObject()
+    var operation = SyncOperation.Pull
+    // Exercise the real inspector, form, runtime composition, atomic readback and undo. Only the
+    // HTTPS result is supplied at the transport boundary. Never put a credential in diagnostics.
+    val client = SyncPeer(this, root, s3, yaml) { data ->
+        sent = data
+        val request = JSONObject(data.decodeToString())
+        val storage = request.getJSONObject("storage")
+        check(storage.remove("action") == operation.wire && storage.length() == target.length())
+        check(target.keys().asSequence().all { target.get(it) == storage.get(it) })
+        check(request.getString("context").matches(Regex("[0-9a-f]{64}")))
+        val selection = request.getJSONArray("selection")
+        check(selection.length() == 2 && selection.get(0) == "mode" && selection.get(1) == "dns.ipv6")
+        val explicit = JSONObject(request.get("local") as String)
+        check(explicit.length() == local.length() && local.keys().asSequence().all { explicit.get(it) == local.get(it) })
+        val expected = request.remove("expect_revision")
+        check(request.length() == 4)
+        val digest = syncRevision(request.toString().encodeToByteArray())
+        if (expected == null) reviewed = digest else check(expected == token && reviewed == digest)
+        during()
+        requests++
+        response.toString().encodeToByteArray()
+    }
+    val model = client.model
+    val original = checkNotNull(model.profile)
+    val checkpoint = checkpoint(s3, 1, yaml)
+    val settings = File(root, "runtime-settings.json")
+    val choices = File(root, "selections-${original.sourceId}.json")
+    val fields = listOf(PortablePreference.Mode, PortablePreference.DnsIPv6)
+    val remote = JSONObject("""{"mode":"global","dns.ipv6":false}""")
+    fun open(op: SyncOperation = SyncOperation.Pull): SyncSession {
+        operation = op
+        client.act { model.openPreferences(checkNotNull(model.preferenceTicket()), remote = op) }
+        val session = checkNotNull(model.syncSession)
+        val form = checkNotNull(session.preferenceFields)
+        check(!form.ready && form["endpoint"].isEmpty() && form["key"].isEmpty())
+        client.act {
+            for (field in fields) session.preferences.toggle(field, true)
+            form.provider(s3)
+            form.addressing(s3)
+            for (name in listOf("endpoint", "region", "bucket", "key", "username", "secret", "password")) {
+                if (target.has(name)) form.edit(name, target.getString(name))
+            }
+        }
+        check(form.ready && model.connectableProfile == null)
+        return session
+    }
+    fun read(op: SyncOperation = SyncOperation.Pull, prior: JSONObject = JSONObject()): SyncSession {
+        val session = open(op)
+        val before = if (op == SyncOperation.Push) prior else local
+        val selected = if (op == SyncOperation.Push) local else remote
+        response = JSONObject().put("status", "preview").put("applied", false).put("revision", token)
+            .put("before", before).put("selected", selected).put("changed", before !== selected)
+        val count = requests
+        client.act { model.syncPreferences(session) }
+        val preview = checkNotNull(session.preferences.preview)
+        check(requests == count + 1 && checkNotNull(sent).all { it == 0.toByte() })
+        check(preview.target.startsWith(provider) && "storage.example" !in preview.target &&
+            "private-preferences" !in preview.target && MARKER !in preview.target)
+        return session
+    }
+    fun confirm(session: SyncSession, status: String = "pulled", expectedCalls: Int = 1,
+                selected: JSONObject = remote, change: JSONObject.() -> Unit = {}) {
+        val preview = checkNotNull(session.preferences.preview)
+        val count = requests
+        response = JSONObject().put("status", status).put("selected", selected).put("applied", false).apply(change)
+        client.act { model.syncPreferences(session, preview) }
+        during = {}
+        check(requests == count + expectedCalls && checkNotNull(sent).all { it == 0.toByte() })
+        check(model.syncSession == null && session.preferences.preview == null && session.preferences.review == null)
+        check(session.retry == null && session.conflict == null && checkNotNull(session.preferenceFields).request().let {
+            !it.has("username") && !it.has("password") && !it.has("secret")
+        })
+        check(MARKER !in model.feedback && MARKER !in session.message)
+        client.act { model.syncPreferences(session, preview) }
+        check(requests == count + expectedCalls)
+    }
+    fun undo() {
+        val count = requests
+        client.act { model.openPreferences(checkNotNull(model.preferenceTicket()), undo = true) }
+        val session = checkNotNull(model.syncSession)
+        client.act { model.confirmPreferences(session, checkNotNull(session.preferences.review)) }
+        check(!model.canUndoPreferences && requests == count && model.syncSession == null)
+    }
+    try {
+        client.cancel(client.exchange(SyncOperation.Push, yaml, null, "pushed", next = checkpoint))
+        choices.writeText("{}")
+        val missing = read()
+        settings.writeText("{}")
+        confirm(missing, expectedCalls = 0)
+        check(settings.readText() == "{}" && !model.canUndoPreferences && settings.delete())
+        confirm(read())
+        check(model.runtimeSettings?.ipv6 == false && model.runtimeSettings?.routingMode == "global")
+        undo()
+        check(!settings.exists())
+
+        val originalSettings = """{"mixed-port":20123,"ipv6":true,"dns.ipv6":true}"""
+        settings.writeText(originalSettings)
+        local = JSONObject().put("dns.ipv6", true)
+        for (name in listOf(if (s3) "key" else "endpoint", "username")) {
+            val session = read()
+            val approved = checkNotNull(session.preferences.preview)
+            val form = checkNotNull(session.preferenceFields)
+            val count = requests
+            client.act {
+                form.edit(name, "changed")
+                check(!form.ready && form["secret"].isEmpty() && form["password"].isEmpty())
+                for (key in listOf(name, "username", "secret", "password")) form.edit(key, target.getString(key))
+                model.syncPreferences(session, approved)
+            }
+            check(form.ready && requests == count && session.preferences.preview == null && session.preferences.review == null)
+            client.cancel(session)
+            check(!form.ready)
+        }
+        val stale = read()
+        client.managed.writeBytes(yaml + "# changed\n".encodeToByteArray())
+        confirm(stale, expectedCalls = 0)
+        client.managed.writeBytes(yaml)
+        val switched = read()
+        client.act { Tunnel.finish(checkNotNull(Tunnel.begin(original, local = true)), "") }
+        confirm(switched, expectedCalls = 0)
+        during = { runOnMainSync { model.cancelSync(checkNotNull(model.syncSession)) } }
+        val cancelled = open()
+        response = JSONObject().put("status", "preview").put("revision", token).put("applied", false)
+            .put("before", local).put("selected", remote).put("changed", true)
+        val count = requests
+        client.act { model.syncPreferences(cancelled) }
+        during = {}
+        check(requests == count + 1 && model.syncSession == null && cancelled.preferences.preview == null)
+        val concurrent = read()
+        during = { settings.writeText("{}") }
+        confirm(concurrent)
+        check(settings.readText() == "{}" && !model.canUndoPreferences)
+        settings.writeText(originalSettings)
+        confirm(read(), selected = JSONObject().put("mode", "direct").put("dns.ipv6", false))
+        confirm(read()) { put("applied", true) }
+        confirm(read()) { put("error", MARKER) }
+        confirm(read(), "conflict")
+        check(settings.readText() == originalSettings && !model.canUndoPreferences)
+        val accepted = read()
+        check(settings.readText() == originalSettings && !model.canUndoPreferences)
+        confirm(accepted)
+        val applied = settings.readText()
+        val after = RuntimePreferences(root).snapshot().value
+        check(after == model.runtimeSettings && after.routingMode == "global" && after.ipv6 == false &&
+            after.networkIPv6 == true && after.overrides[RuntimeField.Port] == "20123" && model.canUndoPreferences)
+        local = remote
+        val denied = open()
+        response = JSONObject().put("error", MARKER).put("code", "access_denied")
+        val priorReads = requests
+        client.act { model.syncPreferences(denied) }
+        check(requests == priorReads + 1 && model.syncSession == null && denied.preferences.preview == null &&
+            !checkNotNull(denied.preferenceFields).ready && denied.retry == null && "拒绝访问" in model.feedback &&
+            settings.readText() == applied && model.canUndoPreferences)
+        val same = read(SyncOperation.Push, local)
+        val noChange = checkNotNull(same.preferences.preview)
+        val reads = requests
+        client.act { model.syncPreferences(same, noChange) }
+        check(!noChange.changed && requests == reads && !checkNotNull(same.preferenceFields).ready)
+        client.cancel(same)
+        confirm(read(SyncOperation.Push), "pushed")
+        check("已推送并回读" in model.feedback)
+        confirm(read(SyncOperation.Push), "unchanged")
+        check("未写入远端" in model.feedback)
+        confirm(read(SyncOperation.Push), "pushed") { put("error", MARKER).put("code", "access_denied") }
+        check("拒绝访问" in model.feedback && "重新" in model.feedback)
+        confirm(read(SyncOperation.Push), "conflict")
+        check("可能已写入" in model.feedback && "重新审阅" in model.feedback)
+        check(settings.readText() == applied && model.canUndoPreferences)
+        undo()
+        check(JSONObject(settings.readText()).length() == 3 && model.runtimeSettings?.routingMode == null &&
+            model.runtimeSettings?.ipv6 == true && model.runtimeSettings?.networkIPv6 == true)
+        check(client.calls == 1 && client.managed.readBytes().contentEquals(yaml) && choices.readText() == "{}")
+        client.retained(original, checkpoint)
+        check(Tunnel.session == null && Tunnel.state.value.phase == Phase.Offline && !model.canRecoverSync)
+        check(root.walkTopDown().filter { it.isFile }.none { MARKER in it.readText() || MARKER in it.path })
+        Log.i("ClashNextVPN", "preference cloud $provider: selective pull, push, stale target/account/session/source/settings, denial, readback, checkpoint isolation and offline undo verified")
+    } finally { root.deleteRecursively() }
 }
 
 internal fun Instrumentation.exerciseProfileSync() {

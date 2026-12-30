@@ -35,8 +35,10 @@ internal class PreferenceReview(val edit: SettingsEdit, val selected: Set<Portab
 internal class PreferenceExport(val ticket: BackupTicket, val revision: String?, val before: SettingsSnapshot,
                                 val vault: ByteArray, val expires: Long)
 
-internal class PreferenceDocument(val uri: Uri?, val recovery: PreferenceRecovery?) : BackupTarget {
-    val export get() = uri == null && recovery == null
+internal class PreferenceDocument(val uri: Uri?, val recovery: PreferenceRecovery?, val remote: SyncOperation?) : BackupTarget {
+    val export get() = if (remote != null) remote == SyncOperation.Push else uri == null && recovery == null
+    var preview by mutableStateOf<PreferencePreview?>(null)
+    @Volatile var pushing = false
     val expires = SystemClock.elapsedRealtime() + 120_000L
     var revision: String? = null
     var before by mutableStateOf<SettingsSnapshot?>(null)
@@ -46,7 +48,7 @@ internal class PreferenceDocument(val uri: Uri?, val recovery: PreferenceRecover
 
     fun toggle(field: PortablePreference, checked: Boolean) {
         val settings = before?.value ?: return
-        if (recovery != null || review != null || (export && field.value(settings) == null)) return
+        if (recovery != null || review != null || preview != null || (export && field.value(settings) == null)) return
         selected = if (checked) selected + field else selected - field
     }
 }
@@ -69,8 +71,8 @@ internal object BackupDocuments {
     }
 
     fun encryptPreferences(before: RuntimeSettings, selected: Set<PortablePreference>, password: String): ByteArray? {
-        val sparse = JSONObject()
-        for (field in selected) sparse.put(field.key, field.value(before) ?: return null)
+        val sparse = before.portableValues(selected)
+        if (sparse.length() != selected.size) return null
         return preferences(sparse.toString().encodeToByteArray(), selected, password, restore = false)
     }
 

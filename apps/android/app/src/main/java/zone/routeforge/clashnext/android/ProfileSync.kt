@@ -25,6 +25,7 @@ internal class SyncSession(val original: Profile?, val local: Boolean, val gener
     var retry by mutableStateOf<SyncOperation?>(null)
     var conflict by mutableStateOf<SyncBaseline?>(null)
     var review by mutableStateOf<SyncReview?>(null)
+    val preferenceFields = if ((document as? PreferenceDocument)?.remote != null) SyncFields(this) else null
 }
 
 internal class SyncAccessDenied : Exception()
@@ -89,9 +90,84 @@ internal class SyncBaseline(private val file: File, private val before: ByteArra
 internal class SyncResult(val status: String, val baseline: SyncBaseline, val originalRevision: String?,
                           val candidate: Profile? = null, val revision: String? = null, val source: String = "")
 
-/** JNI sees a new private directory for each request, never the managed profile or runtime store. */
+// Immutable inputs to both reads. Only the secure dialog holds the service credentials.
+internal class PreferenceTransfer(session: SyncSession, document: PreferenceDocument,
+                                  val selection: Set<PortablePreference>, val authorization: Long) {
+    val operation = checkNotNull(document.remote)
+    val snapshot = checkNotNull(document.before)
+    val local = snapshot.value.portableValues(selection)
+    private val context = sourceDigest("preferences-v1", JSONArray(listOf(
+        UUID.randomUUID().toString(), session.generation, session.local, session.original?.sourceId,
+        session.original?.format, session.original?.sampleOnly, session.original?.managedSourceId,
+        session.original?.managedRevision, document.revision, snapshot.present, syncRevision(snapshot.data)
+    )).toString())
+
+    fun request(storage: JSONObject, revision: String?): ByteArray {
+        require(selection.isNotEmpty() && (operation != SyncOperation.Push || local.length() == selection.size))
+        return JSONObject().put("storage", storage.put("action", operation.wire))
+            .put("selection", JSONArray(selection.map { it.key })).put("local", local.toString())
+            .put("context", context).put("expect_revision", revision)
+            .toString().encodeToByteArray(throwOnInvalidSequence = true)
+    }
+}
+
+internal class PreferencePreview(val transfer: PreferenceTransfer, val revision: String, val target: String,
+                                 val before: Map<PortablePreference, Any>, val selected: Map<PortablePreference, Any>) {
+    val changed get() = before != selected
+}
+
+/** Profile requests use isolated directories. Preference requests never see a path or checkpoint. */
 internal class ProfileSync(private val root: File,
+                           private val preferenceExchange: (ByteArray) -> ByteArray? = { NativeProfile.syncPreferences(it) },
                            private val exchange: (ByteArray, ByteArray) -> ByteArray? = { dir, data -> NativeProfile.syncProfile(dir, data) }) {
+    private fun preferences(transfer: PreferenceTransfer, storage: JSONObject, revision: String?): JSONObject {
+        val input = transfer.request(storage, revision)
+        val output = try {
+            require(input.size <= 65536)
+            preferenceExchange(input)
+        } finally { input.fill(0) }
+        val reply = JSONObject(checkNotNull(output).decodeToString(throwOnInvalidSequence = true))
+        if (reply.opt("code") == "access_denied") throw SyncAccessDenied()
+        require(!reply.has("error") && !reply.has("code"))
+        if (reply.opt("status") == "conflict") throw SettingsConflict()
+        require(reply.get("applied") == false)
+        return reply
+    }
+
+    fun previewPreferences(transfer: PreferenceTransfer, storage: JSONObject): PreferencePreview {
+        val reply = preferences(transfer, storage, null)
+        require(reply.get("status") == "preview")
+        val revision = reply.get("revision") as String
+        require(revision.length == 64 && revision.all { it in '0'..'9' || it in 'a'..'f' })
+        val keys = transfer.selection
+        val selected = reply.getJSONObject("selected").portableValues(keys)
+        val prior = reply.getJSONObject("before")
+        val push = transfer.operation == SyncOperation.Push
+        val before = when {
+            !push -> prior.portableValues(keys.filterTo(mutableSetOf()) { transfer.local.has(it.key) })
+            prior.length() == 0 -> emptyMap()
+            else -> prior.portableValues(keys)
+        }
+        val local = if (push) selected else before
+        require(local.size == transfer.local.length() && local.all { (field, value) -> transfer.local.get(field.key) == value })
+        require(reply.get("changed") == (before != selected))
+        val service = if (storage.getString("provider") == "s3") "S3" else "WebDAV"
+        val host = checkNotNull(Uri.parse(storage.getString("endpoint")).host)
+        val masked = if (host.length >= 4 && host.first().isLetterOrDigit() && host.last().isLetterOrDigit())
+            "${host.first()}•••${host.last()}" else "•••"
+        return PreferencePreview(transfer, revision, "$service / $masked", before, selected)
+    }
+
+    fun confirmPreferences(review: PreferencePreview, storage: JSONObject): String {
+        require(review.changed)
+        val reply = preferences(review.transfer, storage, review.revision)
+        val status = reply.get("status") as String
+        require(if (review.transfer.operation == SyncOperation.Push) status == "pushed" || status == "unchanged"
+                else status == "pulled")
+        if (reply.getJSONObject("selected").portableValues(review.transfer.selection) != review.selected) throw SettingsConflict()
+        return status
+    }
+
     fun run(session: SyncSession, op: SyncOperation, request: JSONObject): SyncResult =
         transfer(session, op, request, null)
 

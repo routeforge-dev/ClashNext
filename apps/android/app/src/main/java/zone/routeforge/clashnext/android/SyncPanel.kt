@@ -106,6 +106,14 @@ import okio.utf8Size
     if (inspector.canUndoPreferences) Action("撤销偏好导入", enabled = available) {
         inspector.preferenceTicket()?.let { inspector.openPreferences(it, undo = true) }
     }
+    Reading("WebDAV / S3 偏好同步使用独立对象，不含配置原文。")
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (op in listOf(SyncOperation.Pull, SyncOperation.Push)) {
+            Action("${op.title}远端偏好", Modifier.weight(1f), enabled = available) {
+                inspector.preferenceTicket()?.let { inspector.openPreferences(it, remote = op) }
+            }
+        }
+    }
     val session = inspector.syncSession ?: return
     fun close() = inspector.cancelSync(session)
     DisposableEffect(session) { onDispose { close() } }
@@ -221,25 +229,45 @@ import okio.utf8Size
         delay(document.expires - SystemClock.elapsedRealtime())
         if (inspector.syncSession === session) {
             close()
-            inspector.feedback = "偏好操作已过期，请重新打开并审阅。"
+            if (!document.pushing) inspector.feedback = "偏好操作已过期，请重新打开并审阅。"
         }
     }
     val review = document.review
+    val preview = document.preview
+    val form = session.preferenceFields
     val undo = document.recovery != null
     val title = when {
+        preview != null -> if (document.export) "审阅推送偏好" else "审阅拉取偏好"
+        document.remote != null -> "${document.remote.title}远端偏好"
         undo -> "撤销偏好导入"
         review != null -> "审阅所选偏好"
         document.export -> "导出偏好文件"
         else -> "导入偏好文件"
     }
-    key(session, review) {
+    key(session, review, preview) {
         val scroll = rememberScrollState()
         LaunchedEffect(session.message) { if (session.message.isNotEmpty()) scroll.scrollTo(0) }
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(scroll)) {
             Panel(title, "", TitleInk.Subscriptions) {
                 if (session.message.isNotEmpty()) Text(session.message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 val before = document.before
-                if (review != null) {
+                if (preview != null) {
+                    Text(preview.target)
+                    val old = RuntimeSettings().mergePortable(preview.before)
+                    val next = RuntimeSettings().mergePortable(preview.selected)
+                    for (field in preview.transfer.selection) {
+                        val prior = if (document.export && field !in preview.before) "尚未写入" else field.describe(old)
+                        Text(field.title)
+                        Reading("$prior → ${field.describe(next)}")
+                    }
+                    if (preview.changed) {
+                        if (next.routingMode == "direct") Reading("此模式会直连，请确认符合预期。")
+                        Reading(if (document.export) "仅更新远端偏好。若版本已变化，请重新审阅。"
+                            else "仅保存到本机，下次连接时生效。可离线撤销。")
+                        Action(if (document.export) "确认推送偏好" else "确认拉取偏好", Modifier.fillMaxWidth(),
+                            enabled = !inspector.busy, primary = true) { inspector.syncPreferences(session, preview) }
+                    } else Reading("所选偏好一致，无需写入。")
+                } else if (review != null) {
                     for (field in review.selected) {
                         Text(field.title)
                         Reading("当前：${field.describe(review.edit.before.value)}　将写入：${field.describe(review.edit.after.value)}")
@@ -253,6 +281,7 @@ import okio.utf8Size
                     }
                 } else if (before != null && !undo) {
                     Reading(when {
+                        form != null && !document.export -> "选择要拉取的偏好。先核对本机当前值，再读取远端。"
                         !document.export -> "选择要导入的项目，右侧为本机当前值。文件中没有所选项时不会导入。"
                         PortablePreference.entries.none { it.value(before.value) != null } ->
                             "目前全部跟随订阅。请先在工具与设置中保存路由模式或网络与 DNS 偏好。"
@@ -264,6 +293,7 @@ import okio.utf8Size
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             .toggleable(checked, enabled = enabled, role = Role.Checkbox) {
                                 document.toggle(field, it)
+                                form?.clear()
                                 session.message = ""
                             }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Checkbox(checked, onCheckedChange = null, enabled = enabled)
@@ -271,7 +301,15 @@ import okio.utf8Size
                         }
                     }
                     Reading("已选 ${document.selected.size} 项 / 不含配置原文、端口、地址或授权。")
-                    if (document.selected.isNotEmpty()) {
+                    if (form != null && document.selected.isNotEmpty()) {
+                        Reading("填写独立的偏好文件地址或对象键，不要使用配置地址。审阅前不会写入。")
+                        StorageFields(form, !inspector.busy)
+                        Action("读取并审阅偏好", Modifier.fillMaxWidth(), enabled = !inspector.busy && form.ready, primary = true) {
+                            keyboard?.hide()
+                            focus.clearFocus(force = true)
+                            inspector.syncPreferences(session)
+                        }
+                    } else if (document.selected.isNotEmpty()) {
                         BackupPassword(document.export, inspector.busy, preferences = true) { password ->
                             keyboard?.hide()
                             focus.clearFocus(force = true)
@@ -279,7 +317,11 @@ import okio.utf8Size
                         }
                     }
                 }
-                Action(if (review == null) "取消偏好操作" else "保留当前偏好", Modifier.fillMaxWidth(), onClick = close)
+                Action(when {
+                    preview != null -> if (preview.changed) "取消偏好同步" else "关闭审阅"
+                    review == null -> "取消偏好操作"
+                    else -> "保留当前偏好"
+                }, Modifier.fillMaxWidth(), onClick = close)
             }
         }
     }
@@ -346,6 +388,8 @@ internal class SyncFields(private val session: SyncSession) {
     var pathStyle by mutableStateOf(false)
         private set
     private val values = mutableStateMapOf<String, String>()
+    @Volatile var version = 0L
+        private set
 
     operator fun get(name: String) = values[name].orEmpty()
     val passwordTooLong: Boolean get() = this["password"].utf8Size() > 1024
@@ -354,6 +398,13 @@ internal class SyncFields(private val session: SyncSession) {
         (!s3 || (this["region"].isNotBlank() && this["bucket"].isNotBlank() && this["key"].isNotBlank()))
 
     private fun edited() {
+        version++
+        val document = session.document as? PreferenceDocument
+        if (document?.preview != null) {
+            document.preview = null
+            document.review = null
+            clearAuth()
+        }
         session.conflict = null
         session.retry = null
         session.message = ""
@@ -365,7 +416,10 @@ internal class SyncFields(private val session: SyncSession) {
         values.remove("password")
     }
 
-    fun clear() = values.clear()
+    fun clear() {
+        version++
+        values.clear()
+    }
 
     fun provider(useS3: Boolean) {
         if (s3 == useS3) return
@@ -396,23 +450,14 @@ internal class SyncFields(private val session: SyncSession) {
         .put("path_style", s3 && pathStyle)
 }
 
-@Composable private fun SyncForm(inspector: ProfileInspector, session: SyncSession, form: SyncFields) {
+@Composable private fun StorageFields(form: SyncFields, idle: Boolean) {
     val s3 = form.s3
-    val keyboard = LocalSoftwareKeyboardController.current
-    val idle = !inspector.busy
-    val ready = idle && form.ready
     @Composable fun field(name: String, label: String, sensitive: Boolean = false) {
         OutlinedTextField(form[name], { form.edit(name, it) }, Modifier.fillMaxWidth(), enabled = idle,
             label = { Text(label) }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = if (sensitive) KeyboardType.Password else KeyboardType.Uri),
             visualTransformation = if (sensitive) PasswordVisualTransformation() else VisualTransformation.None)
     }
-    fun submit(op: SyncOperation) {
-        keyboard?.hide()
-        inspector.syncProfile(session, op, form.request())
-    }
-    Reading(if (session.original == null) "本机未选择配置。拉取后请先核对来源和内容，再决定是否采用。"
-        else "只同步所选 Clash YAML，包含注释。请勿在文件或地址中放入凭据。不会上传本机设置或授权。")
     Reading("先核对目标，再填写凭据。更换目标或账号需重新输入口令。关闭或离开应用后清除凭据。")
     Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (provider in listOf(false, true)) {
@@ -439,6 +484,19 @@ internal class SyncFields(private val session: SyncSession) {
         field("password", "同步加密口令", sensitive = true)
         if (form.passwordTooLong) Reading("口令不能超过 1024 个 UTF-8 字节。")
     }
+}
+
+@Composable private fun SyncForm(inspector: ProfileInspector, session: SyncSession, form: SyncFields) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val idle = !inspector.busy
+    val ready = idle && form.ready
+    fun submit(op: SyncOperation) {
+        keyboard?.hide()
+        inspector.syncProfile(session, op, form.request())
+    }
+    Reading(if (session.original == null) "本机未选择配置。拉取后请先核对来源和内容，再决定是否采用。"
+        else "只同步所选 Clash YAML，包含注释。请勿在文件或地址中放入凭据。不会上传本机设置或授权。")
+    StorageFields(form, idle)
     val retry = session.retry
     if (session.conflict != null) {
         Action(if (retry == SyncOperation.Compare) "重试对照远端" else "对照远端（只读）", Modifier.fillMaxWidth(),

@@ -26,6 +26,7 @@ internal object NativeProfile {
     external fun validateSubscription(format: Int, profile: ByteArray, dns: Boolean, selections: ByteArray?): Boolean
     external fun runtimeProfile(format: Int, profile: ByteArray, settings: ByteArray, includeProfile: Boolean): ByteArray?
     external fun syncProfile(directory: ByteArray, request: ByteArray): ByteArray?
+    external fun syncPreferences(request: ByteArray): ByteArray?
     external fun backup(restore: Boolean, input: ByteArray, password: ByteArray): ByteArray?
     external fun preferencesBackup(restore: Boolean, input: ByteArray, selection: ByteArray, password: ByteArray): ByteArray?
     external fun manageCa(directory: ByteArray, request: ByteArray): ByteArray?
@@ -961,8 +962,19 @@ internal class ProfileInspector internal constructor(application: Application, p
         feedback = if (diff == null) "已打开托管副本。" else "请确认托管副本的差异。"
     }
 
-    var syncSession by mutableStateOf<SyncSession?>(null)
-        private set
+    private var activeSync by mutableStateOf<SyncSession?>(null)
+    var syncSession: SyncSession?
+        get() = activeSync
+        private set(value) {
+            activeSync?.let { old ->
+                old.preferenceFields?.clear()
+                (old.document as? PreferenceDocument)?.let {
+                    it.preview = null
+                    it.review = null
+                }
+            }
+            activeSync = value
+        }
     private var syncRecovery by mutableStateOf<SyncRecovery?>(null)
     val canRecoverSync get() = syncRecovery != null
     val supportsProfileSync get() = profile?.let { it.format == 0 && !it.sampleOnly && it.moduleBase == null } != false
@@ -1062,10 +1074,11 @@ internal class ProfileInspector internal constructor(application: Application, p
     private var preferenceRecovery by mutableStateOf<PreferenceRecovery?>(null)
     val canUndoPreferences get() = preferenceRecovery != null
 
-    fun openPreferences(ticket: BackupTicket, uri: Uri? = null, undo: Boolean = false) {
+    fun openPreferences(ticket: BackupTicket, uri: Uri? = null, undo: Boolean = false, remote: SyncOperation? = null) {
         if (!ticket.matchesPreferences(this) || (undo && uri != null)) return
+        if (remote != null && (uri != null || undo || (remote != SyncOperation.Pull && remote != SyncOperation.Push))) return
         val recovery = if (undo) preferenceRecovery ?: return else null
-        val document = PreferenceDocument(uri, recovery)
+        val document = PreferenceDocument(uri, recovery, remote)
         val session = SyncSession(ticket.original, ticket.local, ticket.generation, document = document)
         syncSession = session
         syncWork(session) {
@@ -1096,7 +1109,7 @@ internal class ProfileInspector internal constructor(application: Application, p
         val document = session.document as? PreferenceDocument ?: return
         val before = document.before ?: return
         val selected = document.selected
-        if (selected.isEmpty() || document.recovery != null || document.review != null) return
+        if (selected.isEmpty() || document.remote != null || document.recovery != null || document.review != null) return
         syncWork(session) {
             val uri = document.uri
             if (uri == null) {
@@ -1118,9 +1131,7 @@ internal class ProfileInspector internal constructor(application: Application, p
                     val vault = BackupDocuments.read(getApplication<Application>().contentResolver, uri, BackupDocuments.MAX_PREFERENCES)
                     val bytes = BackupDocuments.preferences(vault, selected, password, restore = true)
                         ?: throw InputFailure("无法验证偏好，请核对口令、文件和所选项目。文件必须包含全部所选项。")
-                    val json = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
-                    check(json.length() == selected.size)
-                    val values = selected.associateWith { json.get(it.key) }
+                    val values = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true)).portableValues(selected)
                     val edit = preferences.preview(session.original, before) { it.mergePortable(values) }
                     checkSyncSource(session, document.revision)
                     preferences.checkVersion(before)
@@ -1158,45 +1169,103 @@ internal class ProfileInspector internal constructor(application: Application, p
         }
     }
 
-    fun confirmPreferences(session: SyncSession, review: PreferenceReview) {
+    fun syncPreferences(session: SyncSession, approved: PreferencePreview? = null) {
         val document = session.document as? PreferenceDocument ?: return
-        if (document.review !== review) return
-        val recovery = document.recovery
-        val before = review.edit.before
+        val form = session.preferenceFields ?: return
+        val before = document.before ?: return
+        val selected = document.selected
+        val version = form.version
+        if (document.preview !== approved || approved?.changed == false || selected.isEmpty() || !form.ready) return
         syncWork(session) {
-            withContext(Dispatchers.IO) {
-                preferences.publishPortable(session.original, review.edit, recovery?.missing == true, checkFiles = {
-                    document.uri?.let { uri ->
-                        val current = BackupDocuments.read(getApplication<Application>().contentResolver, uri, BackupDocuments.MAX_PREFERENCES)
-                        if (!current.contentEquals(review.vault)) throw SettingsConflict()
-                    }
-                    checkSyncSource(session, document.revision)
-                }, checkSession = {
-                    checkSyncSession(session)
-                    if (document.review !== review || document.selected != review.selected || document.before !== before ||
-                        saved !== before || (recovery != null && recovery !== preferenceRecovery)) throw SettingsConflict()
-                }) { after ->
-                    saved = after
-                    settingsFeedback = ""
-                    preferenceRecovery = if (recovery != null) null else PreferenceRecovery(after, document.revision,
-                        !before.present, review.selected.associateWith { it.value(before.value) })
-                    document.review = null
+            fun current() {
+                checkSyncSession(session)
+                if (document.preview !== approved || selected !== document.selected || before !== saved ||
+                    before !== document.before || form.version != version) throw SettingsConflict()
+                if (approved != null && (approved.transfer.authorization != version || approved.transfer.snapshot !== before ||
+                    approved.transfer.selection !== selected || approved.transfer.operation != document.remote)) throw SettingsConflict()
+            }
+            fun checkDisk() {
+                checkSyncSource(session, document.revision)
+                preferences.checkVersion(before)
+            }
+            current()
+            val storage = form.request()
+            if (approved == null) {
+                val (preview, review) = withContext(Dispatchers.IO) {
+                    checkDisk()
+                    val transfer = PreferenceTransfer(session, document, selected, version)
+                    current()
+                    val result = syncStore.previewPreferences(transfer, storage)
+                    val candidate = if (result.changed && !document.export) {
+                        val edit = preferences.preview(session.original, before) { it.mergePortable(result.selected) }
+                        PreferenceReview(edit, selected, null)
+                    } else null
+                    checkDisk()
+                    result to candidate
+                }
+                current()
+                if (!preview.changed) form.clear()
+                document.review = review
+                document.preview = preview
+                session.message = ""
+            } else {
+                val status = withContext(Dispatchers.IO) {
+                    checkDisk()
+                    current()
+                    document.pushing = document.export
+                    syncStore.confirmPreferences(approved, storage).also { checkDisk() }
+                }
+                current()
+                if (document.export) {
                     syncSession = null
-                    feedback = if (recovery == null) "已导入并回读所选偏好，下次连接时生效。" else "已离线撤销偏好导入。"
+                    feedback = if (status == "pushed") "已推送并回读所选偏好。本机设置未改变。" else "偏好一致，未写入远端。"
+                } else {
+                    publishPreferences(session, document, checkNotNull(document.review), ::current)
                 }
             }
+        }
+    }
+
+    fun confirmPreferences(session: SyncSession, review: PreferenceReview) {
+        val document = session.document as? PreferenceDocument ?: return
+        if (document.remote != null || document.review !== review) return
+        syncWork(session) { publishPreferences(session, document, review) { checkSyncSession(session) } }
+    }
+
+    private suspend fun publishPreferences(session: SyncSession, document: PreferenceDocument, review: PreferenceReview,
+                                           current: () -> Unit) = withContext(Dispatchers.IO) {
+        val recovery = document.recovery
+        val before = review.edit.before
+        preferences.publishPortable(session.original, review.edit, recovery?.missing == true, checkFiles = {
+            document.uri?.let { uri ->
+                val bytes = BackupDocuments.read(getApplication<Application>().contentResolver, uri, BackupDocuments.MAX_PREFERENCES)
+                if (!bytes.contentEquals(review.vault)) throw SettingsConflict()
+            }
+            checkSyncSource(session, document.revision)
+        }, checkSession = {
+            current()
+            if (document.review !== review || document.selected != review.selected || document.before !== before ||
+                saved !== before || (recovery != null && recovery !== preferenceRecovery)) throw SettingsConflict()
+        }) { after ->
+            saved = after
+            settingsFeedback = ""
+            preferenceRecovery = if (recovery != null) null else PreferenceRecovery(after, document.revision,
+                !before.present, review.selected.associateWith { it.value(before.value) })
+            syncSession = null
+            feedback = if (recovery == null) "已导入并回读所选偏好，下次连接时生效。" else "已离线撤销偏好导入。"
         }
     }
 
     fun cancelSync(session: SyncSession) {
         if (syncSession !== session) return
         session.review = null
-        (session.document as? PreferenceDocument)?.review = null
+        val document = session.document
         syncSession = null
-        feedback = when (session.document) {
-            null -> "已关闭同步，当前配置未改变。"
-            is PreferenceDocument -> "已取消偏好操作，本机设置未改变。"
-            else -> "已取消文件操作，当前配置未改变。"
+        feedback = when {
+            document == null -> "已关闭同步，当前配置未改变。"
+            document !is PreferenceDocument -> "已取消文件操作，当前配置未改变。"
+            document.pushing -> "推送结果未确认，远端可能已写入。请重新审阅偏好。"
+            else -> "已取消偏好操作，本机设置未改变。"
         }
     }
 
@@ -1228,25 +1297,31 @@ internal class ProfileInspector internal constructor(application: Application, p
                 // response cannot dismiss a newer authorization.
                 session.conflict = null
                 cancelSync(session)
-                feedback = "存储服务拒绝访问。请核对账号和权限，重新填写凭据。若刚才推送，请先检查状态。"
+                feedback = if (session.preferenceFields != null)
+                    "存储服务拒绝访问。请核对账号和权限，重新填写凭据并审阅偏好。若已确认推送，远端可能已写入。"
+                else "存储服务拒绝访问。请核对账号和权限，重新填写凭据。若刚才推送，请先检查状态。"
             }
         }
         catch (_: SettingsConflict) {
             if (syncSession === session) {
                 cancelSync(session)
-                feedback = if (session.document is PreferenceDocument) "操作已过期或文件、配置、本机设置已变化，请重新审阅。"
-                    else "配置、连接或同步版本已变化，未采用。请重新打开并审阅。"
+                if ((session.document as? PreferenceDocument)?.pushing != true) {
+                    feedback = if (session.preferenceFields != null) "偏好、目标或会话已变化。请重新打开并审阅。"
+                        else if (session.document is PreferenceDocument) "操作已过期或文件、配置、本机设置已变化，请重新审阅。"
+                        else "配置、连接或同步版本已变化，未采用。请重新打开并审阅。"
+                }
             }
         } catch (e: Exception) {
             if (syncSession !== session) return@work
             if (session.document is PreferenceDocument &&
-                (e !is InputFailure || session.document.review != null || session.document.before == null)) {
+                (session.preferenceFields != null || e !is InputFailure || session.document.review != null || session.document.before == null)) {
                 cancelSync(session)
                 if (e is SettingsReadbackFailure) {
                     saved = null
                     preferenceRecovery = null
                     feedback = "无法确认写入结果，请重新读取本机设置。"
-                } else feedback = "无法核对偏好文件或本机设置，未采用。请重新打开并审阅。"
+                } else if (session.preferenceFields == null) feedback = "无法核对偏好文件或本机设置，未采用。请重新打开并审阅。"
+                else if (!session.document.pushing) feedback = "无法核对远端偏好。请检查独立地址、网络、凭据和所选项后重新审阅。"
                 return@work
             }
             session.review = null

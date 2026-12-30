@@ -282,6 +282,24 @@ internal enum class PortablePreference(val key: String, val title: String) {
     }
 }
 
+internal fun RuntimeSettings.portableValues(selected: Set<PortablePreference>) = JSONObject().apply {
+    for (field in selected) field.value(this@portableValues)?.let { put(field.key, it) }
+}
+
+// Require the exact portable projection before rendering a diff or merging it into settings.
+internal fun JSONObject.portableValues(selected: Set<PortablePreference>): Map<PortablePreference, Any> {
+    require(length() == selected.size)
+    return selected.associateWith { field ->
+        get(field.key).also { value ->
+            require(when (field) {
+                PortablePreference.Mode -> routingMode(value) != null
+                PortablePreference.DnsMode -> value == "fake-ip" || value == "redir-host"
+                else -> value is Boolean
+            })
+        }
+    }
+}
+
 internal fun RuntimeSettings.mergePortable(values: Map<PortablePreference, Any?>) = copy(
     routingMode = values.getOrDefault(PortablePreference.Mode, routingMode) as String?,
     networkIPv6 = values.getOrDefault(PortablePreference.NetworkIPv6, networkIPv6) as Boolean?,

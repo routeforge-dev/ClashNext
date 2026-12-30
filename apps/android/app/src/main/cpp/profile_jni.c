@@ -98,6 +98,18 @@ JNIEXPORT jbyteArray JNICALL METHOD(syncProfile)(JNIEnv *env, jobject self, jbyt
     return result(env, json);
 }
 
+JNIEXPORT jbyteArray JNICALL METHOD(syncPreferences)(JNIEnv *env, jobject self, jbyteArray request) {
+    Bytes data = borrow(env, request, 65536);
+    char *json = data.ptr ? cn_preferences_sync_json(data.ptr, data.len) : NULL;
+    if (data.ptr) {
+        // GetByteArrayElements may have made a native copy of the credentials.
+        volatile uint8_t *p = data.ptr;
+        for (jsize i = 0; i < data.len; ++i) p[i] = 0;
+        release(env, data);
+    }
+    return result(env, json);
+}
+
 JNIEXPORT jbyteArray JNICALL METHOD(backup)(JNIEnv *env, jobject self, jboolean restore,
                                             jbyteArray input, jbyteArray password) {
     const jsize overhead = CN_PROFILE_BACKUP_OVERHEAD;
