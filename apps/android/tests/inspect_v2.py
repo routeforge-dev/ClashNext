@@ -1430,10 +1430,14 @@ def main():
     click('S3')
     def addressing(checked, scroll=False):
         def visible(n):
-            if n.get('package') != fixture.PACKAGE or fixture.label(n) != '路径式寻址' or n.get('checked') != checked:
+            # Compose exposes the 24 dp text as a child of the full checkable row.
+            if (n.get('package') != fixture.PACKAGE or n.get('checkable') != 'true' or n.get('checked') != checked or
+                    n.get('enabled') != 'true' or n.get('clickable') != 'true'):
+                return False
+            if not any(fixture.label(child) == '路径式寻址' for child in n.iter('node')):
                 return False
             left, top, right, bottom = map(int, re.findall(r'\d+', n.attrib['bounds']))
-            return n.get('clickable') == 'true' and min(right - left, bottom - top) >= 48 * 2.25
+            return min(right - left, bottom - top) >= 48 * 2.25
         return fixture.wait(visible, '48 dp S3 addressing row ' + checked, scroll=scroll)
     fixture.tap(addressing('false', scroll=True))
     fixture.tap(addressing('true'))
