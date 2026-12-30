@@ -349,13 +349,20 @@ struct PortableHeader: View {
             }.frame(height: 3).accessibilityHidden(true)
         } else {
             let pair = title
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+            let layout: AnyLayout = if typeSize.isAccessibilitySize {
+                AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            } else if index == 4 {
+                // Measure the complete tools and return group before squeezing the title.
+                AnyLayout(InstrumentActionRow())
+            } else {
+                AnyLayout(HStackLayout(spacing: 12))
+            }
             layout {
                 VStack(alignment: .leading, spacing: 3) {
                     PortableEyebrow(text: pair.0, section: pair.2).accessibilityHidden(true)
                     Text(pair.1).font(InstrumentType.text(.title3).weight(.heavy)).foregroundStyle(palette.ink(pair.2)).accessibilityAddTraits(.isHeader)
                 }
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                if index != 4 && !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 switch index {
                 case 1:
                     Button("自动组测速") { probeSheet = true }
@@ -382,6 +389,7 @@ struct PortableHeader: View {
                         tool(.advanced, "工具", .tools)
                         Button("返回配置") { store.selectedSection = .profiles }
                             .buttonStyle(PortablePillStyle(small: true)).keyboardShortcut(.cancelAction)
+                            .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
                     }
                 default:
                     Text(capabilities.summary).font(InstrumentType.text(.footnote))

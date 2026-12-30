@@ -355,15 +355,17 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(savedMode.waitForExistence(timeout: 5))
         let savedLabel = savedMode.label
         for (mode, title) in [("global", "全局"), ("direct", "直连"), ("rule", "规则")] {
-            let button = app.buttons["mode-\(mode)"].firstMatch
-            let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: button)
-            XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
-            XCTAssertEqual(button.label, "临时切换为" + title)
+            let button = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@ AND enabled == true",
+                "mode-\(mode)", "临时切换为" + title)).firstMatch
+            guard button.waitForExistence(timeout: 10) else {
+                capture("Mode-\(mode)-not-ready", app: app)
+                return XCTFail("Missing or disabled routing mode: \(title)")
+            }
             tapMakingVisible(button, in: app)
             // Resolve the identifier and the committed label in the same AX snapshot.
             let updated = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@",
                 "active-mode-readout", "当前模式 / " + title)).firstMatch
-            guard updated.waitForExistence(timeout: 10), button.isSelected else {
+            guard updated.waitForExistence(timeout: 10), app.buttons["mode-\(mode)"].firstMatch.isSelected else {
                 capture("Mode-\(mode)-readback-failed", app: app)
                 return XCTFail("Temporary mode did not update both the segment and the readout: \(title)")
             }
@@ -420,6 +422,11 @@ final class InspectorTests: XCTestCase {
             return XCTFail("No interactive tools button in the compact profile header")
         }
         tools.tap()
+        let back = app.buttons["返回配置"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.frame.contains(back.frame) && back.isHittable)
+        XCTAssertGreaterThanOrEqual(back.frame.height, minimumTouchExtent)
+        XCTAssertLessThanOrEqual(back.frame.height, 45, "Return label must fit on one line at standard size")
 
         let runTrace = app.buttons["run-trace-button"].firstMatch
         XCTAssertTrue(runTrace.waitForExistence(timeout: 10))
@@ -439,7 +446,11 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
         XCTAssertTrue(ruleSummary.label.contains("DOMAIN-SUFFIX"))
         XCTAssertTrue(ruleSummary.label.contains("流媒体"))
-
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        let submitted = app.staticTexts["trace-submitted-target"].firstMatch
+        XCTAssertEqual(submitted.label, "video.sample.example │ TCP / 443")
+        XCTAssertTrue(app.frame.contains(ruleSummary.frame))
+        XCTAssertLessThanOrEqual(ruleSummary.frame.maxY, app.buttons["配置"].firstMatch.frame.minY)
         capture("Live-route-trace", app: app)
 
         if isPad {

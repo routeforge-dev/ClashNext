@@ -180,7 +180,7 @@ struct PortableRequests: View {
                             await store.runTrace(connectionID: row.id)
                             store.selectedSection = .advanced
                         }
-                    }.buttonStyle(PortablePillStyle(primary: true, expands: true))
+                    }.buttonStyle(PortablePillStyle(primary: true, expands: true)).disabled(store.isTracing)
                 } else { InstrumentEmpty(message: "此连接已结束或快照不可用。") }
             }.padding(16)
         }.background(palette.canvas).privacySensitive()

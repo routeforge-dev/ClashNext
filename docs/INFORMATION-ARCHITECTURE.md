@@ -73,7 +73,7 @@ In **今日**, a dashed outline indicates an hour with no measurement, a thin li
 | **Profiles** | Profiles | local profile files | Import, preview, activate, edit source | `cn profile` | always |
 | | Subscriptions | remote sources, last update, node count | Check health and update | `cn sub list`, `cn sub update` | host or local cache |
 | | Nodes | all nodes + engine tier | Search by displayed name, region or protocol; sort by latency; test, view details | `cn nodes` | always |
-| **Tools** | Trace | `cn trace` output | Run trace to host | `cn trace` | always |
+| **Tools** | Trace | `cn trace` output | Trace a host and port (1–65535 on Apple) or inspect a live connection by ID | `cn trace` | always |
 | | Speed test | probe results | Run | `cn latency` | always |
 | | Diagnostics | `cn doctor` report | Run, export | `cn doctor` | always |
 | **Settings** | — | appearance, takeover, startup, updates, about | | — | always |

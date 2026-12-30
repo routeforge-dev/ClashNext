@@ -158,6 +158,51 @@ final class SourceEditTests: XCTestCase {
         XCTAssertEqual(handle, 0)
     }
     @MainActor
+    func testManualTraceNeverSubstitutes443OrKeepsResultsForEditedInput() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ClashNextStore(preferencesFile: root.appendingPathComponent("settings.json"))
+        let bytes = Data("mode: rule\nrules: ['DST-PORT,443,REJECT', 'MATCH,DIRECT']\n".utf8)
+        await store.importProfileBytes(bytes, sourceName: "port.yaml")
+        store.traceTarget = "port.example"
+        await store.runTrace()
+        XCTAssertEqual(store.lastTrace?.input?.port, 443)
+        XCTAssertEqual(store.lastTrace?.final_action, "reject")
+        for value in ["0", "", "-1", "+1", "80x", "65536"] {
+            store.tracePortText = value
+            XCTAssertNil(store.lastTrace)
+            await store.runTrace()
+            XCTAssertNil(store.lastTrace, value)
+        }
+        for port: UInt16 in [1, 65535] {
+            store.tracePortText = " \(port) "
+            await store.runTrace()
+            XCTAssertEqual(store.lastTrace?.input?.port, port)
+            XCTAssertEqual(store.lastTrace?.final_action, "direct")
+        }
+        store.traceIsUDP = true
+        XCTAssertNil(store.lastTrace)
+        await store.runTrace()
+        XCTAssertEqual(store.lastTrace?.input?.network, "udp")
+        store.traceTarget = "another.example"
+        XCTAssertNil(store.lastTrace)
+        await store.startLocalRuntime()
+        await store.runTrace()
+        XCTAssertEqual(store.lastTrace?.input?.target, "another.example")
+        XCTAssertEqual(store.lastTrace?.input?.port, 65535)
+        XCTAssertTrue(store.lastTrace?.isLiveObserved == true)
+        await store.setRoutingMode(.direct)
+        XCTAssertEqual(store.lastTrace?.mode, "direct")
+        XCTAssertEqual(store.lastTrace?.input?.port, 65535)
+        store.tracePortText = "invalid"
+        await store.runTrace(connectionID: 424242)
+        XCTAssertEqual(store.lastTrace?.error?.category, "connection_not_found")
+        await store.stopLocalRuntime()
+        XCTAssertNil(store.lastTrace)
+    }
+
+    @MainActor
     func testPersistedAndOneShotRoutingModesUseRuntimeReadback() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

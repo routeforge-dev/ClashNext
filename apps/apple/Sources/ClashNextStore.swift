@@ -1429,11 +1429,23 @@ final class ClashNextStore {
     }
 
     // Route Trace state
-    var traceTarget: String = ""
-    var tracePortText: String = "443"
-    var traceIsUDP: Bool = false
+    var traceTarget: String = "" { didSet { if traceTarget != oldValue { invalidateTrace() } } }
+    var tracePortText: String = "443" { didSet { if tracePortText != oldValue { invalidateTrace() } } }
+    var traceIsUDP: Bool = false { didSet { if traceIsUDP != oldValue { invalidateTrace() } } }
     private(set) var lastTrace: RouteTraceV2?
     private(set) var isTracing = false
+    @ObservationIgnored private var traceRevision: UInt64 = 0
+
+    var tracePort: UInt16? {
+        let text = tracePortText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.utf8.allSatisfy({ (48...57).contains($0) }), let port = UInt16(text), port > 0 else { return nil }
+        return port
+    }
+
+    private func invalidateTrace() {
+        traceRevision &+= 1
+        lastTrace = nil
+    }
 
     // System VPN (`NEPacketTunnelProvider`) state
     private var tunnelPreferences = TunnelPreferencesState.unknown {
@@ -1640,6 +1652,7 @@ final class ClashNextStore {
     }
 
     private func resetModeSession() {
+        invalidateTrace()
         dnsLookup.invalidate()
         changingCapture = false
         captureFeedback = nil
@@ -2502,7 +2515,7 @@ final class ClashNextStore {
         // Never submit a partially edited target or reinterpret a connection trace as a host lookup.
         guard (input.connection_id ?? 0) == 0,
               input.target == traceTarget.trimmingCharacters(in: .whitespacesAndNewlines),
-              input.port == UInt16(tracePortText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              input.port == tracePort,
               input.network.lowercased() == (traceIsUDP ? "udp" : "tcp") else {
             lastTrace = nil
             return
@@ -2511,30 +2524,40 @@ final class ClashNextStore {
     }
 
     func runTrace(connectionID: UInt64 = 0) async {
-        let host = traceTarget.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard connectionID != 0 || !host.isEmpty else { return }
+        guard !isTracing else { return }
+        let host: String, port: UInt16, isUDP: Bool
+        if connectionID == 0 {
+            host = traceTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !host.isEmpty, let tracePort else { return }
+            port = tracePort
+            isUDP = traceIsUDP
+        } else {
+            // Connection traces use captured metadata, never the draft destination.
+            host = ""
+            port = 0
+            isUDP = false
+        }
+        let revision = traceRevision, connection = snapshotRevision, session = sessionRevision
+        func current() -> Bool {
+            !Task.isCancelled && revision == traceRevision && connection == snapshotRevision && session == sessionRevision
+        }
         lastTrace = nil
-        let port = UInt16(tracePortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 443
-        let isUDP = traceIsUDP
-
         isTracing = true
         defer { isTracing = false }
 
         if isSystemTunnelConnected {
-            if let data = await sendTunnelIPC([
-                "op": "trace",
-                "target": connectionID == 0 ? host : "",
-                "udp": isUDP,
-                "port": port,
-                "conn_id": connectionID
-            ]), let decoded = try? JSONDecoder().decode(RouteTraceV2.self, from: data) {
+            let data = await sendTunnelIPC([
+                "op": "trace", "target": host, "udp": isUDP, "port": port, "conn_id": connectionID
+            ])
+            guard current(), isSystemTunnelConnected else { return }
+            if let data, let decoded = try? JSONDecoder().decode(RouteTraceV2.self, from: data) {
                 lastTrace = decoded
                 return
             }
-        }
-
-        if !isSystemTunnelConnected, isLocalRuntimeRunning {
-            if let live = await localDriver.trace(target: connectionID == 0 ? host : "", port: port, udp: isUDP, connectionID: connectionID) {
+        } else if isLocalRuntimeRunning {
+            let live = await localDriver.trace(target: host, port: port, udp: isUDP, connectionID: connectionID)
+            guard current(), isLocalRuntimeRunning else { return }
+            if let live {
                 lastTrace = live
                 return
             }
@@ -2556,9 +2579,9 @@ final class ClashNextStore {
                     isUDP: isUDP
                 )
             }.value
-            lastTrace = offline
+            if current() { lastTrace = offline }
         } catch {
-            errorBanner = "路由追踪失败，请检查目标地址和配置。"
+            if current() { errorBanner = "路由追踪失败，请检查目标地址和配置。" }
         }
     }
 
