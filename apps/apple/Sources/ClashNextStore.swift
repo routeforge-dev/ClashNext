@@ -584,6 +584,7 @@ final class ClashNextStore {
     private var syncUndo: ProfileSync.Undo?
     private var syncConflictSlot: String?
     private(set) var syncRetry: ProfileSyncRequest.Action?
+    private(set) var syncAccessRevoked = false
     private(set) var syncReview: ProfileSync.Review? {
         didSet { updateLaunchLease() }
     }
@@ -617,7 +618,15 @@ final class ClashNextStore {
 
     var syncUndoSession: UUID? { syncUndo == nil ? nil : sessionRevision }
 
+    private func revokeSyncAccess() {
+        syncConflictSlot = nil
+        syncRetry = nil
+        syncAccessRevoked = true
+        syncMessage = "存储服务拒绝访问。请核对账号和权限，重新填写凭据。若刚才推送，请先检查状态。"
+    }
+
     func syncFormEdited() {
+        syncAccessRevoked = false
         syncConflictSlot = nil
         syncRetry = nil
         syncMessage = nil
@@ -638,6 +647,7 @@ final class ClashNextStore {
         guard session == sessionRevision, !Task.isCancelled, request.ready, canSyncProfile, let context = syncContext,
               !compare || canCompareSync(request) else { return }
         isCheckingProfile = true
+        syncAccessRevoked = false
         syncRetry = nil
         if !compare { syncConflictSlot = nil }
         syncMessage = "正在同步…"
@@ -660,6 +670,8 @@ final class ClashNextStore {
             }
         } catch where Task.isCancelled {
             return
+        } catch ProfileSync.Failure.accessDenied {
+            if syncTicket == context.ticket { revokeSyncAccess() }
         } catch ProfileSync.Failure.stale {
             syncMessage = "配置、连接或同步版本已变化。请重新打开原文件并检查状态。"
         } catch {
@@ -783,6 +795,8 @@ final class ClashNextStore {
             syncReview = nil
             if Task.isCancelled { return }
             switch error {
+            case ProfileSync.Failure.accessDenied:
+                if syncTicket == review.ticket { revokeSyncAccess() }
             case ProfileSync.Failure.unavailable:
                 syncMessage = "无法重新读取远端，未采用。请检查网络和凭据后重新拉取。"
                 syncRetry = .pull
@@ -2024,10 +2038,8 @@ final class ClashNextStore {
         let previousCnrb = currentProfile?.compiledCnrbPath
         dnsLookup.invalidate()
         syncReview = nil
-        syncMessage = nil
         syncUndo = nil
-        syncConflictSlot = nil
-        syncRetry = nil
+        syncFormEdited()
         sampleSession = derivedSample || ManagedClashCopy.isSample(profile.bytes)
         openedRevision = managedRevision
         sessionRevision = UUID()

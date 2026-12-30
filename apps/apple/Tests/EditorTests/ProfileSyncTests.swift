@@ -104,6 +104,42 @@ final class ProfileSyncTests: XCTestCase {
         }
     }
 
+    func testFormRequiresFreshAuthorizationForByteDistinctAccountsAndObjects() throws {
+        let composed = "caf\u{e9}"
+        let decomposed = "cafe\u{301}"
+        var request = Self.vault
+        request.username = composed
+        var edit = request
+        edit.username = decomposed
+        XCTAssertNotEqual(try request.slot(profile: "local"), try edit.slot(profile: "local"))
+        XCTAssertTrue(request.edit(edit))
+        XCTAssertTrue(request.username.utf8.elementsEqual(decomposed.utf8))
+        XCTAssertTrue(request.secret.isEmpty && request.password.isEmpty && !request.ready)
+
+        request = Self.vault
+        request.provider = "s3"
+        request.endpoint = "https://storage.example.invalid"
+        request.bucket = "sample"
+        request.region = "test-1"
+        request.key = composed
+        edit = request
+        edit.key = decomposed
+        XCTAssertTrue(request.edit(edit))
+        XCTAssertTrue(request.key.utf8.elementsEqual(decomposed.utf8))
+        XCTAssertTrue(request.username.isEmpty && request.secret.isEmpty && request.password.isEmpty)
+
+        request = Self.vault
+        request.password = composed
+        edit = request
+        edit.password = decomposed
+        XCTAssertTrue(request.edit(edit))
+        XCTAssertTrue(request.password.utf8.elementsEqual(decomposed.utf8) && request.ready)
+        request.password = String(repeating: "界", count: 341) + "x"
+        XCTAssertTrue(request.ready)
+        request.password += "y"
+        XCTAssertFalse(request.ready)
+    }
+
     func testRuleComparisonDistinguishesReplacementReorderAndNoSamples() throws {
         let source = "rules: ['DOMAIN,a.test,DIRECT','DOMAIN,b.test,REJECT','MATCH,REJECT']\n"
         let swapped = "rules: ['DOMAIN,b.test,REJECT','DOMAIN,a.test,DIRECT','MATCH,REJECT']\n"
@@ -551,6 +587,30 @@ final class ProfileSyncTests: XCTestCase {
             let session = store.sessionRevision
             XCTAssertEqual(store.syncUndoSession, session)
             let pull = third.transfer(local: second.bytes, previous: second.state)
+            let denied: ProfileSync.Exchange = { _, _ in
+                try ProfileSync.decodeResponse(Data(#"{"error":"private-provider-response","code":"access_denied"}"#.utf8))
+            }
+            await store.syncProfile(request, session: session, exchange: denied)
+            XCTAssertTrue(store.syncAccessRevoked)
+            XCTAssertNil(store.syncRetry)
+            XCTAssertNil(store.syncReview)
+            XCTAssertEqual(store.syncUndoSession, session)
+            XCTAssertEqual(try Data(contentsOf: state), second.state)
+            store.syncFormEdited()
+            XCTAssertFalse(store.syncAccessRevoked)
+            await store.syncProfile(request, session: session, exchange: pull)
+            let rejectedID = try XCTUnwrap(store.syncReview?.id)
+            await store.acceptSyncReview(id: rejectedID, request: request, exchange: denied)
+            XCTAssertTrue(store.syncAccessRevoked)
+            XCTAssertTrue(store.syncMessage?.contains("拒绝访问") == true)
+            XCTAssertFalse(store.syncMessage?.contains("private-provider-response") == true)
+            XCTAssertNil(store.syncReview)
+            XCTAssertNil(store.syncRetry)
+            XCTAssertEqual(store.currentProfile?.bytes, second.bytes)
+            XCTAssertEqual(store.syncUndoSession, session)
+            XCTAssertEqual(try Data(contentsOf: state), second.state)
+            store.syncFormEdited()
+            print("CN_APPLE_SYNC_DENIED_PRESERVES_UNDO \(provider)")
             for scenario in ["target", "push", "tag", "bytes", "conflict", "offline"] {
                 await store.syncProfile(request, session: session, exchange: pull)
                 let id = try XCTUnwrap(store.syncReview?.id)

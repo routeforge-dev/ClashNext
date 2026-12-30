@@ -1067,8 +1067,7 @@ final class InspectorTests: XCTestCase {
         }
         XCTAssertEqual(app.buttons.matching(identifier: "manual-profile-sync").count, 1)
         XCTAssertEqual(disclosure.value as? String, "已展开")
-        if !endpoint.isHittable { app.swipeUp() }
-        XCTAssertTrue(endpoint.isHittable)
+        XCTAssertTrue(endpoint.wait(for: \.isHittable, toEqual: true, timeout: 10))
         XCTAssertEqual(endpoint.label, "HTTPS 文件地址")
         let labels = [("sync-account", "用户名"), ("sync-secret", "服务密码"), ("sync-password", "同步加密口令")]
         for (id, name) in labels {
@@ -1076,9 +1075,14 @@ final class InspectorTests: XCTestCase {
             XCTAssertEqual(matches.count, 1, id)
             XCTAssertEqual(matches.firstMatch.label, name)
         }
+        let last = app.secureTextFields["sync-password"].firstMatch
+        XCTAssertTrue(last.isHittable)
+        if app.frame.width < 900 {
+            XCTAssertLessThanOrEqual(last.frame.maxY, app.buttons["配置"].firstMatch.frame.minY)
+        }
         capture("Sync-empty-expanded", app: app)
         endpoint.tap()
-        endpoint.typeText("https://storage.example.invalid:8443/backup.cns")
+        endpoint.typeText("https://storage.example.invalid:8443/backup.cns\n")
         let pull = app.buttons["sync-pull"].firstMatch
         let destination = app.staticTexts["sync-destination"].firstMatch
         XCTAssertTrue(pull.waitForExistence(timeout: 10))
@@ -1087,8 +1091,12 @@ final class InspectorTests: XCTestCase {
         for (id, name) in labels {
             let field = app.secureTextFields[id].firstMatch
             XCTAssertTrue(field.waitForExistence(timeout: 10), id)
-            field.tap()
-            field.typeText("demo")
+            XCTAssertTrue(field.isHittable, id)
+            XCTAssertGreaterThanOrEqual(field.frame.height, minimumTouchExtent)
+            // Return must move focus from the endpoint to the account and then
+            // to the service password. Also tap the final field directly.
+            if id == "sync-password" { field.tap() }
+            field.typeText(id == "sync-secret" ? "demo" : "demo\n")
             XCTAssertEqual(field.label, name)
         }
         XCTAssertTrue(pull.wait(for: \.isEnabled, toEqual: true, timeout: 10))

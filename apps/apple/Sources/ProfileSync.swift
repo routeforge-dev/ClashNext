@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct ProfileSyncRequest: Encodable, Equatable, Sendable {
+struct ProfileSyncRequest: Encodable, Sendable {
     enum Action: String, Encodable, Sendable { case status, push, pull }
     var action = Action.status
     var provider = "webdav"
@@ -19,7 +19,7 @@ struct ProfileSyncRequest: Encodable, Equatable, Sendable {
     var ready: Bool {
         guard let url = URLComponents(string: endpoint), url.scheme == "https", !(url.host ?? "").isEmpty,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-              !username.isEmpty, !secret.isEmpty, !password.isEmpty else { return false }
+              !username.isEmpty, !secret.isEmpty, (1...1024).contains(password.utf8.count) else { return false }
         if provider == "webdav" { return url.path.count > 1 }
         return provider == "s3" && (url.path.isEmpty || url.path == "/") && !region.isEmpty
             && !bucket.isEmpty && !key.isEmpty && !key.contains("?") && !key.contains("#")
@@ -45,14 +45,17 @@ struct ProfileSyncRequest: Encodable, Equatable, Sendable {
     // The form commits the edit and invalidation in one setter, before any
     // button can take a snapshot. A transfer request itself stays immutable.
     mutating func edit(_ next: Self) -> Bool {
-        guard self != next else { return false }
         if provider != next.provider {
             self = Self(provider: next.provider)
             return true
         }
-        let targetChanged = endpoint != next.endpoint || region != next.region || bucket != next.bucket
-            || key != next.key || path_style != next.path_style
-        let userChanged = username != next.username
+        // String equality folds canonical Unicode equivalents. The provider,
+        // local slot and vault use the actual UTF-8 bytes instead.
+        let targetChanged = !endpoint.utf8.elementsEqual(next.endpoint.utf8) || !region.utf8.elementsEqual(next.region.utf8)
+            || !bucket.utf8.elementsEqual(next.bucket.utf8) || !key.utf8.elementsEqual(next.key.utf8) || path_style != next.path_style
+        let userChanged = !username.utf8.elementsEqual(next.username.utf8)
+        guard targetChanged || userChanged || action != next.action || !secret.utf8.elementsEqual(next.secret.utf8)
+            || !password.utf8.elementsEqual(next.password.utf8) else { return false }
         self = next
         if targetChanged { clearCredentials() }
         else if userChanged { secret = ""; password = "" }
@@ -61,7 +64,7 @@ struct ProfileSyncRequest: Encodable, Equatable, Sendable {
 }
 
 enum ProfileSync {
-    enum Failure: Error { case invalid, stale, remoteChanged, unavailable }
+    enum Failure: Error { case invalid, stale, remoteChanged, unavailable, accessDenied }
     enum Status: String, Decodable, Sendable {
         case unchanged, localChanged = "local_changed", remoteChanged = "remote_changed", conflict, pushed, pulled
         var label: String {
@@ -205,8 +208,19 @@ enum ProfileSync {
 
     typealias Exchange = @Sendable (URL, Data) throws -> Status
 
+    static func decodeResponse(_ data: Data) throws -> Status {
+        struct Response: Decodable {
+            let status: Status?
+            let code: String?
+            let error: String?
+        }
+        let response = try JSONDecoder().decode(Response.self, from: data)
+        if response.code == "access_denied" { throw Failure.accessDenied }
+        guard response.code == nil, response.error == nil, let status = response.status else { throw Failure.unavailable }
+        return status
+    }
+
     static func exchange(stage: URL, payload: Data) throws -> Status {
-        struct Response: Decodable { let status: Status }
         let ptr = Array(stage.path.utf8).withUnsafeBufferPointer { dir in
             payload.withUnsafeBytes { raw in
                 cn_profile_sync_json(dir.baseAddress, dir.count, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
@@ -216,7 +230,7 @@ enum ProfileSync {
         defer { cn_json_free(ptr) }
         let count = strnlen(ptr, 1024)
         guard count < 1024 else { throw Failure.invalid }
-        return try JSONDecoder().decode(Response.self, from: Data(bytes: ptr, count: count)).status
+        return try decodeResponse(Data(bytes: ptr, count: count))
     }
 
     static func run(_ request: ProfileSyncRequest, in context: Context, compare: Bool, exchange: Exchange,
@@ -258,6 +272,7 @@ enum ProfileSync {
         }
         let status: Status
         do { status = try exchange(stage, payload) }
+        catch Failure.accessDenied { throw Failure.accessDenied }
         catch where review != nil { throw Failure.unavailable }
         try context.checkSource()
         guard try RuntimePreferences(file: baseline).syncBaseline() == previous else { throw Failure.stale }
@@ -286,6 +301,10 @@ enum ProfileSync {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var revealSyncField: (@MainActor (String) -> Void)? = nil
+}
+
 // The label remains visible after a masked value replaces the prompt. The
 // native field owns its spoken name and identifier, never the container.
 @MainActor
@@ -293,7 +312,11 @@ private struct SyncField: View {
     let title: String
     @Binding var value: String
     let id: String
+    let focus: FocusState<String?>.Binding
+    var next: String?
     var masked = false
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.revealSyncField) private var reveal
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -309,9 +332,24 @@ private struct SyncField: View {
                     TextField("", text: $value).font(.body.monospaced())
                 }
             }
+            .focused(focus, equals: id)
+            .submitLabel(next == nil ? .done : .next)
+            .onSubmit { focus.wrappedValue = next }
             .instrumentField()
+            .overlay {
+                if focus.wrappedValue == id {
+                    Rectangle().strokeBorder(InstrumentPalette(isDark: scheme == .dark).ink(.profiles), lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { focus.wrappedValue = id }
             .accessibilityLabel(Text(verbatim: title))
             .accessibilityIdentifier(id)
+        }
+        .id(id)
+        .onChange(of: focus.wrappedValue == id) { _, active in
+            if active { reveal?(id) }
         }
     }
 }
@@ -320,6 +358,8 @@ private struct SyncField: View {
 struct ProfileSyncPlane: View {
     let store: ClashNextStore
     @Environment(\.scenePhase) private var phase
+    @Environment(\.revealSyncField) private var reveal
+    @FocusState private var focusedField: String?
     @State private var request = ProfileSyncRequest()
     @State private var expanded = false
     @State private var confirmPush = false
@@ -374,6 +414,10 @@ struct ProfileSyncPlane: View {
             .accessibilityLabel("WebDAV / S3").accessibilityValue(expanded ? "已展开" : "已收起")
             .accessibilityIdentifier("manual-profile-sync")
             .disabled(selection != nil || picking || (!expanded && store.syncReview != nil))
+            .id("manual-profile-sync")
+            .onChange(of: expanded) { _, open in
+                if open { reveal?("manual-profile-sync") }
+            }
             if expanded {
                 VStack(alignment: .leading, spacing: 10) {
                     Picker("存储服务", selection: fields.provider) {
@@ -381,18 +425,22 @@ struct ProfileSyncPlane: View {
                         Text("S3").tag("s3")
                     }.pickerStyle(.segmented)
                     SyncField(title: request.provider == "s3" ? "HTTPS 服务地址" : "HTTPS 文件地址",
-                              value: fields.endpoint, id: "sync-endpoint")
+                              value: fields.endpoint, id: "sync-endpoint", focus: $focusedField,
+                              next: request.provider == "s3" ? "sync-region" : "sync-account")
                     if request.provider == "s3" {
-                        SyncField(title: "区域", value: fields.region, id: "sync-region")
-                        SyncField(title: "存储桶", value: fields.bucket, id: "sync-bucket")
-                        SyncField(title: "对象键", value: fields.key, id: "sync-key")
+                        SyncField(title: "区域", value: fields.region, id: "sync-region", focus: $focusedField, next: "sync-bucket")
+                        SyncField(title: "存储桶", value: fields.bucket, id: "sync-bucket", focus: $focusedField, next: "sync-key")
+                        SyncField(title: "对象键", value: fields.key, id: "sync-key", focus: $focusedField, next: "sync-account")
                         Toggle("路径式寻址", isOn: fields.path_style).toggleStyle(InstrumentToggleStyle())
                     }
                     SyncField(title: request.provider == "s3" ? "Access Key ID" : "用户名",
-                              value: fields.username, id: "sync-account", masked: true)
+                              value: fields.username, id: "sync-account", focus: $focusedField, next: "sync-secret", masked: true)
                     SyncField(title: request.provider == "s3" ? "Secret Access Key" : "服务密码",
-                              value: fields.secret, id: "sync-secret", masked: true)
-                    SyncField(title: "同步加密口令", value: fields.password, id: "sync-password", masked: true)
+                              value: fields.secret, id: "sync-secret", focus: $focusedField, next: "sync-password", masked: true)
+                    SyncField(title: "同步加密口令", value: fields.password, id: "sync-password", focus: $focusedField, masked: true)
+                    if request.password.utf8.count > 1024 {
+                        Text("口令不能超过 1024 个 UTF-8 字节。").font(InstrumentType.text(.caption))
+                    }
                     if request.ready, let object = try? request.slot(profile: "remote") {
                         Text(verbatim: "存储目标：\(request.destination) / \(object.prefix(12))")
                             .instrumentReading().accessibilityIdentifier("sync-destination")
@@ -458,6 +506,14 @@ struct ProfileSyncPlane: View {
             }
             selection = ProfileBackup.Selection(action: documentAction, url: url, session: session)
         }
+        .onChange(of: store.syncAccessRevoked) { _, revoked in
+            if revoked {
+                focusedField = nil
+                request.clearCredentials()
+                confirmPush = false
+                pushSession = nil
+            }
+        }
         .onChange(of: store.sessionRevision) { _, _ in
             selection = nil
             pickerSession = nil
@@ -487,6 +543,7 @@ struct ProfileSyncPlane: View {
         pickerSession = nil
         pickerNotice = nil
         picking = false
+        focusedField = nil
         operation?.cancel()
         operation = nil
         confirmPush = false
@@ -514,6 +571,7 @@ private struct BackupAuthorization: View {
     let perform: (String) -> Void
     @State private var password = ""
     @State private var repeated = ""
+    @FocusState private var focus: String?
 
     var body: some View {
         let create = selection.action == .create
@@ -524,9 +582,10 @@ private struct BackupAuthorization: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(create ? "仅保存原文，包括注释。不要写入密钥。请另存口令，丢失后无法找回，不会覆盖同名文件。" : "只读验证文件，核对差异并确认后才会更换当前会话。")
                 .font(InstrumentType.text(.caption))
-            SyncField(title: "独立加密口令", value: $password, id: "backup-password", masked: true)
+            SyncField(title: "独立加密口令", value: $password, id: "backup-password", focus: $focus,
+                      next: create ? "backup-repeat" : nil, masked: true)
             if create {
-                SyncField(title: "再次输入口令", value: $repeated, id: "backup-repeat", masked: true)
+                SyncField(title: "再次输入口令", value: $repeated, id: "backup-repeat", focus: $focus, masked: true)
             }
             let matches = !create || password.utf8.elementsEqual(repeated.utf8)
             if password.utf8.count > 1024 || repeated.utf8.count > 1024 { Text("口令不能超过 1024 个 UTF-8 字节。") }
