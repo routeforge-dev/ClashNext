@@ -284,6 +284,30 @@ async fn linux_sync_file_creation_restore_recheck_and_detached_undo() {
 }
 
 #[tokio::test]
+async fn linux_sync_file_rejects_device_bindings_on_export_and_authenticated_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("device.cns");
+    let name = path.to_str().unwrap();
+    let tx = |profile: &[u8], op| Transaction::open(session(root, profile), file::target(name).unwrap(), op).unwrap();
+    for binding in ["interface-name: private-adapter", "routing-mark: 0"] {
+        let source = format!("proxies: [{{name: x, type: http, server: edge.test, port: 80, {binding}}}]\nrules: ['MATCH,x']\n");
+        let export = tx(source.as_bytes(), Operation::Push);
+        let store = export.store.clone();
+        let before = store.snapshot().unwrap();
+        let output = file::Backup::open(name, true).unwrap();
+        assert!(matches!(export.transfer(&output, PASS.as_bytes()), Err(INVALID)));
+        assert!(!path.exists());
+        let vault = cn_sync::encrypt(source.as_bytes(), PASS.as_bytes()).unwrap();
+        fs::write(&path, &vault).unwrap();
+        let input = file::Backup::open(name, false).unwrap();
+        assert!(matches!(tx(A, Operation::Pull).transfer(&input, PASS.as_bytes()), Err(INVALID)));
+        assert!(store.snapshot().unwrap() == before && fs::read(&path).unwrap() == vault);
+        fs::remove_file(&path).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn linux_sync_file_rejects_aliases_oversize_tampering_and_unsafe_exports() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
