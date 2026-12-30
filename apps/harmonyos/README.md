@@ -10,7 +10,9 @@ Disconnect and review the pending version before importing. The source number id
 
 **配置 → 手动同步 / WebDAV · S3** works while disconnected. Give the private copy a local identifier. On the first device choose **从当前配置新建副本** and push; on another device choose an empty identifier and **拉取预览**. Use the same HTTPS target and separate vault password on both devices. Only the selected Clash YAML, including comments, is encrypted and sent. Keep secrets out of the document and object path. Credentials are cleared when leaving the page; the sync record and plaintext copies remain local. If a push is interrupted, check status before retrying.
 
-Review the source, changes and hashes before **确认采用**. A conflict offers **只读对照远端版本** without overwriting either side. Use a separate empty identifier to save the other version. **离线撤销上次采用** restores a replaced copy if still unedited, leaving the remote untouched and counting as a local change. Choose **审阅并打开副本** separately to switch the offline session; syncing never starts the VPN.
+Review the source, changes and hashes before **确认采用**. Confirmation reads the object again. Changing the destination or account, cancelling a review or leaving the page clears the passwords. A conflict offers **只读对照远端版本** without overwriting either side. Use a separate empty identifier to save the other version.
+
+**离线撤销上次采用** restores a replaced copy once if still unedited. A failed save keeps the previous copy available for another review. After a successful undo, editing the YAML back to its old contents does not enable the same undo again. The remote and its checkpoint remain unchanged; the restored copy counts as a local edit. Choose **审阅并打开副本** separately to switch the offline session; syncing never starts the VPN.
 
 **配置 → 定期测速** is off by default. Only trust a configuration if you are comfortable contacting its test URLs, which can include third-party or local network destinations. After consent, URL-Test, Fallback, LoadBalance and Smart groups are checked immediately and every 300 seconds for this VPN session only. **停止本次测速** ends checks; reconnecting requires new consent.
 

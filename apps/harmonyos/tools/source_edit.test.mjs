@@ -14,7 +14,7 @@ import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, S
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
 import { cardDisplay, cardPolicy, MAX_AGE, publicationPhase, releasePhase, vpnReply } from '../entry/src/main/ets/ConnectionState.ts';
 import { CardRefresh } from '../entry/src/main/ets/widget/CardRefresh.ts';
-import { SyncSlot, syncStatus } from '../entry/src/main/ets/SyncSlot.ts';
+import { SyncCredentials, SyncSlot, syncStatus } from '../entry/src/main/ets/SyncSlot.ts';
 import { LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
 import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
 import { checkAddress, SubscriptionBody, SUBSCRIPTION_LIMIT, REFRESH_INTERVAL, Subscriptions } from '../entry/src/main/ets/Subscriptions.ts';
@@ -1302,6 +1302,62 @@ test('CN36-HARMONYOS WebDAV and S3: two independent devices, cancel, confirm and
     }, offline);
     assert.equal(status.status, 'local_changed');
     await assert.rejects(b.slot().begin('undo', unexpected, offline), /edited/);
+  }
+});
+
+test('CN36-HARMONYOS account edits invalidate both secrets without dropping a newly typed account', () => {
+  const auth = new SyncCredentials();
+  auth.setUser('first');
+  auth.secret = 'service';
+  auth.password = 'vault';
+  auth.setUser('first');
+  assert.ok(auth.secret && auth.password);
+  auth.setUser('second');
+  assert.ok(auth.user === 'second' && !auth.secret && !auth.password);
+  auth.setUser('first');
+  assert.ok(!auth.secret && !auth.password);
+  auth.secret = 'replacement';
+  auth.password = 'new vault';
+  auth.clear();
+  assert.ok(!auth.user && !auth.secret && !auth.password);
+});
+
+test('CN36-HARMONYOS undo consumes the pair atomically and identical later edits cannot restore it', async t => {
+  for (const provider of ['webdav', 's3']) {
+    const d = syncDevice(t);
+    await adoptSync(d, syncReply(base, 'v1', provider));
+    await adoptSync(d, syncReply(next, 'v2', provider));
+    const state = d.state();
+    const generation = d.slot().directory();
+    const replace = d.io.replace;
+    for (const suffix of ['/profile.yaml', '/profile.yaml.sync.json', '/current']) {
+      const op = d.slot();
+      const undo = await op.begin('undo', unexpected, offline);
+      d.io.replace = (path, data) => {
+        if (path.endsWith(suffix)) throw new Error('disk full');
+        replace(path, data);
+      };
+      await assert.rejects(op.confirm(undo, unexpected, offline), /disk full/);
+      d.io.replace = replace;
+      assert.equal(d.slot().directory(), generation);
+      assert.equal(d.state(), state);
+      assert.equal(d.yaml(), decodePins(next));
+      assert.equal(readdirSync(join(d.files, 'sync-work')).filter(id => id.length === 36).length, 1);
+    }
+    const old = d.slot(), active = d.slot();
+    const stale = await old.begin('undo', unexpected, offline);
+    const current = await active.begin('undo', unexpected, offline);
+    await active.confirm(current, unexpected, offline);
+    assert.equal(d.yaml(), decodePins(base));
+    assert.equal(d.state(), state);
+    assert.equal(existsSync(d.file('.bak')), false);
+    d.edit(next);
+    await assert.rejects(old.confirm(stale, unexpected, offline), /stale/);
+    await assert.rejects(d.slot().begin('undo', unexpected, offline), /no previous version/);
+    assert.equal(d.yaml(), decodePins(next));
+    assert.equal(d.state(), state);
+    await adoptSync(d, syncReply(feedTwo, 'v3', provider));
+    assert.deepEqual((await d.slot().begin('undo', unexpected, offline)).candidate, next);
   }
 });
 

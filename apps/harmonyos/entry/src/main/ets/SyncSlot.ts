@@ -19,6 +19,26 @@ export interface SyncFiles {
   locked(root: string, write: () => void): void;
 }
 
+// Only the in-memory form owns these values. An account edit invalidates
+// both secrets, even if a user subsequently types the original account again.
+export class SyncCredentials {
+  user: string = '';
+  secret: string = '';
+  password: string = '';
+
+  setUser(value: string): void {
+    if (this.user === value) return;
+    this.clear();
+    this.user = value;
+  }
+
+  clear(): void {
+    this.user = '';
+    this.secret = '';
+    this.password = '';
+  }
+}
+
 interface NativeReply {
   status?: string;
   error?: string;
@@ -114,6 +134,7 @@ export class SyncSlot {
     if (!old.data || !old.state || (JSON.parse(this.io.text(old.state)) as Baseline).local_sha256 !== old.revision) {
       throw new Error('edited since adoption');
     }
+    if (!this.io.exists(old.dir + PREVIOUS) || !this.io.exists(old.dir + '/undo')) throw new Error('no previous version');
     const data = this.io.read(old.dir + PREVIOUS, LIMIT);
     const revision = this.io.digest(data);
     const expected = this.io.text(this.io.read(old.dir + '/undo', 129));
@@ -187,13 +208,9 @@ export class SyncSlot {
         (old.data && this.io.digest(old.data) !== old.revision)) throw new Error('stale review');
     this.check(current);
     if (review.status === 'undo') {
-      this.io.locked(this.root, (): void => {
-        const previous = this.previous(old);
-        if (!previous.data || previous.revision !== seen.revision) throw new Error('stale previous');
-        this.check(current);
-        // Keep the adopted remote ETag and hash. Undo is an ordinary local edit.
-        this.io.replace(old.dir + YAML, previous.data);
-      });
+      // Consume the pair and restore the YAML with one pointer change. Re-editing
+      // back to the downloaded bytes must not resurrect a spent confirmation.
+      this.publish(old, seen, current, true);
       return;
     }
     const result = await this.stage('pull', old, transfer, current);
@@ -204,9 +221,10 @@ export class SyncSlot {
     this.publish(old, fresh, current);
   }
 
-  private publish(old: Version, next: Version, current: () => boolean): void {
+  private publish(old: Version, next: Version, current: () => boolean, undo: boolean = false): void {
     this.io.locked(this.root, (): void => {
       if (!next.state || !next.data) throw new Error('missing snapshot');
+      if (undo && this.previous(old).revision !== next.revision) throw new Error('stale previous');
       if (next.revision === old.revision) {
         this.check(current);
         if (old.baseline !== next.baseline) this.io.replace(old.dir + STATE, next.state);
@@ -219,7 +237,7 @@ export class SyncSlot {
       try {
         this.io.replace(dir + YAML, next.data);
         this.io.replace(dir + STATE, next.state);
-        if (old.data) {
+        if (old.data && !undo) {
           this.io.replace(dir + PREVIOUS, old.data);
           this.io.replace(dir + '/undo', next.revision + ':' + old.revision);
         }
