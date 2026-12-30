@@ -64,6 +64,45 @@ reads once more. It still requires the exact uploaded ciphertext and a strong
 revision. After an unresolved error, check `status` before
 retrying: lack of a reply does not mean the server left the object untouched.
 
+## Selected preferences
+
+Use a **separate** `.cns` file or WebDAV/S3 object for preferences. A normal
+profile backup never includes them. Choose one or more explicitly saved keys:
+`mode`, `ipv6` (node addresses), `dns.ipv6` (AAAA), `dns.enhanced-mode` or
+`dns.x-clashnext-exclude-simple-hostnames`. `false` is a value. A missing local
+key is inherited and cannot be pushed. Resolver addresses, hosts, listeners,
+network interfaces, takeover permissions, credentials, group selections and
+runtime profiles are not portable preferences.
+
+```sh
+cn sync preferences push --profile work.yaml --settings-file local.json \
+  --select mode,dns.ipv6 --preview file --target prefs.cns
+cn sync preferences pull --profile laptop.yaml --settings-file laptop.json \
+  --select dns.ipv6 --preview file --target prefs.cns
+```
+
+For each command first inspect `before`, `selected` and `changed`, then repeat
+it with `--expect-revision REVISION` **instead of** `--preview`, using that
+preview's `revision`. Omitting confirmation cancels without changing the settings
+or destination. The pull example imports only `dns.ipv6`; it keeps the laptop's
+mode, unrelated overrides, global defaults and source. `saved` is an offline
+save (`applied: false`), not a live switch. Use `cn profile get` with the same
+profile and settings paths to check the result. To undo a pin use `cn profile
+set` with the previous value, or `--inherit` if its previous source was global
+or inherited. Review and confirm that edit separately.
+
+Use the same `CN_SYNC_PASSWORD` mechanism as for profiles. Replace `file
+--target prefs.cns` with `webdav --username alice --target
+https://dav.example.org/backup/prefs.cns` or `s3 --region us-east-1 --bucket
+my-backups --key prefs.cns` for network storage. Use the provider credentials
+and TLS options above. Files are create-only; choose a new name for each push.
+A network update requires the same key set and a fresh preview of the existing
+object. A changed account, target, version, ciphertext, selection or local edit
+invalidates confirmation. A refused or interrupted write may have reached the
+provider: preview again. An identical snapshot is not uploaded twice. This
+manual exchange does not update a profile checkpoint or store a plaintext copy
+of the remote preferences.
+
 ## Data and conflicts
 
 WebDAV and S3 upload only encrypted Clash YAML (up to 16 MiB with the CLI).
