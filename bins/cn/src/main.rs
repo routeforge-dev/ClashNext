@@ -658,6 +658,38 @@ fn profile_dir(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+// A canonical path alone survives replacement of the directory at that path.
+// Bind the parent, not the leaf: first imports and new backups have no leaf yet.
+fn parent_id(path: &Path) -> io::Result<[u64; 2]> {
+    let dir = profile_dir(path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(dir)?;
+        if !meta.is_dir() { return Err(io::ErrorKind::InvalidInput.into()); }
+        Ok([meta.dev(), meta.ino()])
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+            FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES};
+        let handle = File::options().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir)?;
+        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+        // SAFETY: handle remains open for the synchronous call. Success fills all fields.
+        let info = unsafe {
+            if GetFileInformationByHandle(handle.as_raw_handle(), info.as_mut_ptr()) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            info.assume_init()
+        };
+        if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 { return Err(io::ErrorKind::InvalidInput.into()); }
+        Ok([u64::from(info.dwVolumeSerialNumber), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)])
+    }
+    #[cfg(not(any(unix, windows)))]
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 fn load_ir(format: Format, text: &str, path: &Path) -> Result<IrProfile, String> {
     load_cached(format, text, path, profile_dir(path))
 }
