@@ -2011,7 +2011,7 @@ class FixtureInstrumentation : Instrumentation() {
                     check(runCatching { editedProfile(old, invalid) }.isFailure)
                 }
                 check(old.bytes.contentEquals(payload))
-            }
+            } else exercisePreferenceDocuments()
             exerciseConnectionLifecycle(Profile(0, payload, org.json.JSONObject()))
             // A live phase alone isn't evidence of system takeover or an observed exit.
             val offline = widgetReading(VpnState())

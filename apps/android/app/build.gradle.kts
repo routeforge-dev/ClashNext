@@ -64,6 +64,8 @@ android {
         }
     }
 
+    sourceSets.getByName("androidTest").assets.srcDir("../../../fixtures/client-contract/backup")
+
     buildTypes.getByName("debug") {
         applicationIdSuffix = ".debug"
         externalNativeBuild.cmake.arguments.add("-DCN_NATIVE_SCRIPTS=ON")
