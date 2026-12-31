@@ -5,6 +5,7 @@ on:
     paths:
       - 'apps/windows/**'
       - 'apps/shared/fonts/**'
+      - '.github/scripts/preference_return.py'
       - 'bins/cn/**'
       - 'tools/tail-control/**'
       - '.github/workflows/windows-client.yml'
@@ -93,9 +94,11 @@ jobs:
       - name: Launch WinUI and capture live console and flyout
         run: |
           $screens = "$env:RUNNER_TEMP/screens"
+          $returns = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/preference-returns"
           foreach ($theme in 'light', 'dark') {
             $start = [Diagnostics.ProcessStartInfo]::new("$env:RUNNER_TEMP/publish/ClashNext.exe")
             $start.UseShellExecute = $false
+            $start.Environment['CN_PREFERENCE_RETURNS'] = $returns.FullName
             $start.WorkingDirectory = "$env:RUNNER_TEMP/publish"
             $start.RedirectStandardError = $true
             foreach ($arg in @('--ci-capture', (Resolve-Path ci/local.yaml).Path, $theme, $env:GITHUB_SHA, $screens)) { $start.ArgumentList.Add($arg) }
@@ -115,6 +118,8 @@ jobs:
               if ($record.theme -ne $theme -or $record.commit -ne $env:GITHUB_SHA -or !(Test-Path ($meta[0].FullName -replace '\.json$', '.png'))) { throw 'Invalid capture metadata' }
             }
           }
+          python -I ../../.github/scripts/preference_return.py WINUI ../../target/release/cn.exe $returns.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
