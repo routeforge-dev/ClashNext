@@ -783,12 +783,13 @@ internal class ProfileInspector internal constructor(application: Application, p
                 var pending: Command? = null
                 var trace: String? = null
                 while (!session.stopping) {
-                    monitor.refresh(android.os.SystemClock.elapsedRealtime())
+                    monitor.refresh(SystemClock.elapsedRealtime())
+                    val readStartedAt = SystemClock.elapsedRealtime()
                     val snapshot = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
                     val takeover = snapshot.getJSONObject("takeover")
-                    check(!takeover.getBoolean("tun_active") && takeover.getBoolean("proxy_listening"))
+                    check(takeover.get("tun_active") == false && takeover.get("proxy_listening") == true)
                     if (session.startupNetwork == null) session.verifyStartup(runtime, snapshot)
-                    Tunnel.publish(session, snapshot, trace, note, pending)
+                    Tunnel.publish(session, snapshot, trace, note, pending, readStartedAt)
                     val cmd = session.commands.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS)
                     pending = cmd
                     note = when (cmd) {
@@ -807,6 +808,7 @@ internal class ProfileInspector internal constructor(application: Application, p
             } catch (failure: Exception) { note = session.failureNote(failure) }
             catch (_: LinkageError) { note = "本地运行库不可用。" }
             finally {
+                if (Tunnel.state.value.phase == Phase.Live) Tunnel.stop(session)
                 try { session.closeHandle() }
                 finally { try { monitor.stop() } finally { Tunnel.finish(session, note) } }
             }

@@ -578,6 +578,27 @@ def exercise_stale_widget():
     print('Launcher widget: cached command not replayed after process death, fresh command requires review', flush=True)
 
 
+def check_kernel_guard(home, reading, image):
+    # The real Home takeover selector opens a read-only status for this connection,
+    # not the selected profile or the pending choice for the next launch.
+    fixture.tap(fixture.app(home))
+    expected = '内核故障阻断 / ' + reading
+    fixture.app(expected)
+    scope = '本应用不提供系统级断网保护。即使使用增强模式或严格路由，应用退出或隧道断开后，系统仍可能直连。'
+    fixture.app(scope)
+    nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+    rows = [n for n in nodes if fixture.label(n).startswith('内核故障阻断 / ')]
+    if len(rows) != 1 or fixture.label(rows[0]) != expected or rows[0].get('clickable') == 'true':
+        raise RuntimeError('Expected a single read-only kernel guard reading: ' + reading)
+    if any(n.get('password') == 'true' or n.get('class') == 'android.widget.EditText' for n in nodes):
+        raise RuntimeError('Unexpected input on takeover surface')
+    (SYSTEM_CONTROLS / f'{image}.png').write_bytes(
+        subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
+    fixture.click('取消')
+    fixture.app(home)
+    print(f'Kernel guard UI: {image}, {reading}, scope and unchanged session verified', flush=True)
+
+
 def open_tools():
     fixture.click('配置')
     fixture.click('工具与设置')
@@ -1143,6 +1164,7 @@ def exercise_request_capture():
     # Either stale filter would hide the next plaintext, completed response.
     send_request()
     fixture.click('首页')
+    check_kernel_guard('本地端口 已连接 / 已连接 / 仅本地端口', '未开启', 'guard-loopback')
     fixture.click('规则', scroll=True)
     fixture.app('路由模式 / 规则', scroll=True)
     fixture.click('策略')
@@ -1654,6 +1676,7 @@ def main():
                    'preference projection WebDAV:', 'preference projection S3:',
                    'preference folder files:', 'preference folder WebDAV:', 'preference folder S3:',
                    'storage denial S3:', 'storage denial WebDAV:',
+                   'kernel guard projection:', 'kernel guard readback:',
                    'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'VPN route requirements:', 'VPN preflight:', 'local certificate:',
                    'cron grants:', 'cron failures:', 'rule plans:', 'module library:', 'module remote:', 'module rewrite:', 'session rewrite:'):
@@ -1960,12 +1983,15 @@ def main():
     click('停止本地端口')
     click('停止端口')
     fixture.tap(app('本地端口 已停止'))
+    app('内核故障阻断 / 未连接')
     click('增强模式')
+    app('内核故障阻断 / 未连接')
     click('保存接管方式')
     app('VPN 已停止')
     click('连接 VPN')
     fixture.tap(fixture.consent_button('ok'))
     app('VPN 已连接')
+    check_kernel_guard('VPN 已连接 / 已连接 / 增强模式', '未开启', 'guard-vpn')
     exercise_subscription_guard('VPN 已连接')
     # API 35 denies netlink dumps to adb shell. Read Android's VPN LinkProperties instead.
     links = adb('shell', 'dumpsys', 'connectivity')
@@ -2099,6 +2125,7 @@ def main():
         adb('shell', 'settings', 'put', 'system', 'font_scale', '1.5')
         app('断开 VPN')
         capture_heading('title-360-large-dark', 456, True)
+        check_kernel_guard('VPN 已连接 / 已连接 / 增强模式', '未开启', 'guard-vpn-large-dark')
         # Keep a 360 dp width but give the real IME room below the enlarged controls.
         adb('shell', 'wm', 'size', '720x1920')
         adb('shell', 'wm', 'density', '320')
@@ -2166,6 +2193,7 @@ def main():
     app('VPN 已停止')
     fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '连接 VPN',
                  'normal connect action after disconnect')
+    check_kernel_guard('VPN 已停止 / 未连接 / 增强模式', '未连接', 'guard-offline')
     click('策略')
     app('A → DIRECT', scroll=True)
     click('清除本订阅的选择', scroll=True)
