@@ -17,6 +17,7 @@ public sealed partial class MainWindow
 {
     private sealed record SyncDestination(bool S3, string[] Options, string Id, string Label);
     private sealed class StorageDenied : Exception { }
+    private sealed class PreferenceReviewChanged : IOException { }
     private ulong syncAuthorization;
     private (string Operation, string Target, string? Profile, string? Hash, string? Account)? retrySync;
 
@@ -330,6 +331,9 @@ public sealed partial class MainWindow
             if (child.ExitCode != 0)
             {
                 if (error.TrimEnd() == "cn: unauthorized sync request") throw new StorageDenied();
+                if (error.TrimEnd() is "cn: preference review changed; preview again" or
+                    "cn: preference object changed; review again" or "cn: backup directory changed; select it again")
+                    throw new PreferenceReviewChanged();
                 if (error.Contains("sync conflict:") || error.Contains("vault revision conflict"))
                     return new JsonObject { ["status"] = "conflict" };
                 throw new InvalidDataException();

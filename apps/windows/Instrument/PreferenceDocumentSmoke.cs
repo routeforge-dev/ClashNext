@@ -60,6 +60,20 @@ public sealed partial class MainWindow
             !process.Environment.ContainsKey("AWS_SECRET_ACCESS_KEY") && !process.Environment.ContainsKey("CN_WEBDAV_PASSWORD"), "credentials");
         await TransferPreferences(true, file, key, selected, () => Task.FromResult(false));
         Check(!File.Exists(file) && sender.Matches(DnsFile), "cancelled export wrote data");
+        var media = Directory.CreateDirectory(Path.Combine(smokeDirectory, "media-" + theme)).FullName;
+        var removable = Path.Combine(media, "prefs.cns");
+        Task<bool> ReplaceFolder(string previous, bool copy)
+        {
+            Directory.Move(media, previous);
+            Directory.CreateDirectory(media);
+            if (copy) File.Copy(Path.Combine(previous, "prefs.cns"), removable);
+            return Accept();
+        }
+        await TransferPreferences(true, removable, key, selected, () => ReplaceFolder(media + "-empty", false));
+        Check(!File.Exists(removable) && !File.Exists(Path.Combine(media + "-empty", "prefs.cns")) &&
+            PreferenceReport.Text.Contains("重新选择并审阅") && sender.Matches(DnsFile), "replaced export directory");
+        await TransferPreferences(true, removable, key, selected, Accept);
+        Check(PreferenceReport.Text.Contains("已核对") && File.Exists(removable), "fresh export after media change");
         await TransferPreferences(true, file, key, selected, Accept);
         Check(PreferenceReport.Text.Contains("已核对") && File.Exists(file), "export");
         var original = await File.ReadAllBytesAsync(file);
@@ -76,6 +90,23 @@ public sealed partial class MainWindow
         Check(subset.SequenceEqual(new[] { "mode" }), "wrong subset");
         await TransferPreferences(false, file, "wrong", subset, Reject);
         Check(local.Matches(DnsFile) && previousPreferences == null, "wrong password");
+        await TransferPreferences(false, removable, key, subset, () => ReplaceFolder(media + "-original", true));
+        Check(local.Matches(DnsFile) && previousPreferences == null && !runtime.Running &&
+            SyncSlot.Hash(removable) == SyncSlot.Hash(Path.Combine(media + "-original", "prefs.cns")) &&
+            PreferenceReport.Text.Contains("重新选择并审阅") && !PreferenceReport.Text.Contains(media), "replaced import directory");
+        ScrollTo(PreferenceHeading);
+        await Task.Yield();
+        await Capture(Surface, "preference-reselect", theme, commit, output, AppWindow.Size.Width, AppWindow.Size.Height,
+            (frame, pixels) => !PreferenceReport.IsTextTrimmed &&
+                PreferenceReport.TransformToVisual(Scroller).TransformPoint(default).Y + PreferenceReport.ActualHeight <= Scroller.ViewportHeight + .5 &&
+                PaintedRows(Surface, PreferenceReport, PreferenceReport.Foreground, 6, frame, pixels) &&
+                PaintedRows(Surface, PreferenceImport, PreferenceImport.Background, 32, frame, pixels));
+        await TransferPreferences(false, removable, key, subset, Accept);
+        Check(local.WithMode("global").Matches(DnsFile) && previousPreferences != null, "fresh import after media change");
+        File.Delete(removable);
+        await UndoPreferences(Accept);
+        Check(local.Matches(DnsFile) && previousPreferences == null && !runtime.Running, "media change lost offline undo");
+        Console.WriteLine($"preference-reselect/{theme}: changed directories rejected, fresh import and offline undo verified");
         var pending = TransferPreferences(false, file, key, subset);
         using var reviewTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (!pending.IsCompleted && backupPrompt == null) await Task.Delay(16, reviewTimeout.Token);

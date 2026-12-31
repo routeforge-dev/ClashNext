@@ -258,6 +258,10 @@ public sealed partial class MainWindow
         {
             result.Text = "存储服务拒绝访问。请重新授权。若刚才推送，请先重新审阅远端偏好，确认是否已写入。";
         }
+        catch (PreferenceReviewChanged) when (target != null)
+        {
+            result.Text = "未能确认偏好操作。文件、目录或本机设置已变化，请重新选择并审阅。";
+        }
         catch (Exception error) when (BackupFailure(error) || error is UriFormatException)
         {
             result.Text = target == null ? "未能确认远端偏好。请核对独立地址、口令、选择和版本。推送可能已写入，请先重新审阅。" :
