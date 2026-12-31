@@ -26,7 +26,7 @@ impl Kind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Builtin => "内置配置", Self::File => "本地文件", Self::Managed => "托管配置",
-            Self::Sample => "示例配置", Self::Subscription => "同步订阅", Self::Session => "会话副本",
+            Self::Sample => "示例配置", Self::Subscription => "同步副本", Self::Session => "会话副本",
         }
     }
 }
@@ -52,14 +52,15 @@ impl Scope {
             Kind::Sample => "sample", Kind::Subscription => "subscription", Kind::Session => return Ok(Self::session()),
         };
         let source = source.map(fs::canonicalize).transpose().map_err(|_| "无法确认配置来源。")?;
-        Self::named(kind, namespace, source, dir)
+        Self::named(kind.label(), namespace, source, dir)
     }
 
     // Keep the original per-target pin identity, even before the first pull.
     // Sync checks its own atomic snapshot rather than a mutable input file.
-    pub(crate) fn sync_target(dir: &Path, slot: &Path) -> Result<Self, &'static str> {
+    pub(crate) fn sync_target(dir: &Path, slot: &Path, file: bool) -> Result<Self, &'static str> {
         let source = slot.canonicalize().map_err(|_| UNAVAILABLE)?.join("profile.yaml");
-        let mut scope = Self::named(Kind::Subscription, "subscription", Some(source), dir)?;
+        let label = if file { "加密文件" } else { Kind::Subscription.label() };
+        let mut scope = Self::named(label, "subscription", Some(source), dir)?;
         scope.source = None;
         Ok(scope)
     }
@@ -71,7 +72,7 @@ impl Scope {
         Ok(())
     }
 
-    fn named(kind: Kind, namespace: &str, source: Option<PathBuf>, dir: &Path) -> Result<Self, &'static str> {
+    fn named(label: &str, namespace: &str, source: Option<PathBuf>, dir: &Path) -> Result<Self, &'static str> {
         let mut hash = Sha256::new();
         hash.update(namespace.as_bytes());
         hash.update([0]);
@@ -79,7 +80,7 @@ impl Scope {
         let id = format!("{:x}", hash.finalize());
         let path = dir.join(format!("selection-{id}.json"));
         if source.as_ref() == Some(&path) { return Err(UNAVAILABLE); }
-        let label = format!("{} / {}", kind.label(), &id[..8]);
+        let label = format!("{label} / {}", &id[..8]);
         Ok(Self { label, source, path: Some(path) })
     }
 
@@ -593,6 +594,30 @@ http-response ^https://a.test/end json-del /private
         assert_eq!(both.saved().unwrap()["Main"], "REJECT");
         assert_eq!(both.saved().unwrap()["Other"], "REJECT");
         assert_eq!(fs::read_to_string(file).unwrap(), updated);
+    }
+
+    #[tokio::test]
+    async fn renamed_backup_and_server_scopes_restore_existing_selections_without_the_original_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ir = profile::parse("clash", PROFILE.as_bytes()).unwrap();
+        for (slot, member) in [("backup", "REJECT"), ("server", "DIRECT")] {
+            let folder = dir.path().join(slot);
+            fs::create_dir(&folder).unwrap();
+            let path = folder.join("profile.yaml");
+            fs::write(&path, PROFILE).unwrap();
+            let legacy = open(dir.path(), path.to_str().unwrap(), Kind::Subscription, &ir);
+            let runtime = dns::local_runtime(&ir).unwrap();
+            runtime.select_group("Main", member).unwrap();
+            legacy.save(&runtime, PROFILE.as_bytes(), "Main", member).unwrap();
+            fs::remove_file(path).unwrap();
+        }
+        for (slot, file, member) in [("backup", true, "REJECT"), ("server", false, "DIRECT")] {
+            let scope = Scope::sync_target(dir.path(), &dir.path().join(slot), file).unwrap();
+            let mut pins = Pins::review(Arc::new(scope), &ir).unwrap();
+            let runtime = dns::local_runtime(&ir).unwrap();
+            pins.restore(&runtime).unwrap();
+            assert_eq!(runtime.manual_selections()["Main"], member);
+        }
     }
 
     #[tokio::test]
