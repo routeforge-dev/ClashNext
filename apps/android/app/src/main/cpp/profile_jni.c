@@ -98,6 +98,51 @@ JNIEXPORT jbyteArray JNICALL METHOD(syncProfile)(JNIEnv *env, jobject self, jbyt
     return result(env, json);
 }
 
+JNIEXPORT jbyteArray JNICALL METHOD(syncPreferences)(JNIEnv *env, jobject self, jbyteArray request) {
+    Bytes data = borrow(env, request, 65536);
+    char *json = data.ptr ? cn_preferences_sync_json(data.ptr, data.len) : NULL;
+    if (data.ptr) {
+        // GetByteArrayElements may have made a native copy of the credentials.
+        volatile uint8_t *p = data.ptr;
+        for (jsize i = 0; i < data.len; ++i) p[i] = 0;
+        release(env, data);
+    }
+    return result(env, json);
+}
+
+JNIEXPORT jbyteArray JNICALL METHOD(backup)(JNIEnv *env, jobject self, jboolean restore,
+                                            jbyteArray input, jbyteArray password) {
+    const jsize overhead = CN_PROFILE_BACKUP_OVERHEAD;
+    Bytes data = borrow(env, input, CN_MAX_PROFILE_BYTES + (restore ? overhead : 0));
+    Bytes key = data.ptr ? borrow(env, password, 1024) : (Bytes){0};
+    jsize size = data.ptr ? data.len + (restore ? -overhead : overhead) : 0;
+    jbyteArray out = key.ptr && size > 0 ? (*env)->NewByteArray(env, size) : NULL;
+    jbyte *result = out ? (*env)->GetByteArrayElements(env, out, NULL) : NULL;
+    bool ok = result && cn_profile_backup(restore == JNI_TRUE, data.ptr, data.len, key.ptr, key.len,
+                                         (uint8_t *)result, size) == (size_t)size;
+    if (result) (*env)->ReleaseByteArrayElements(env, out, result, ok ? 0 : JNI_ABORT);
+    release(env, key);
+    release(env, data);
+    return ok ? out : NULL;
+}
+
+JNIEXPORT jbyteArray JNICALL METHOD(preferencesBackup)(JNIEnv *env, jobject self, jboolean restore,
+                                                       jbyteArray input, jbyteArray selection, jbyteArray password) {
+    Bytes data = borrow(env, input, restore ? 65620 : 65536);
+    Bytes keys = data.ptr ? borrow(env, selection, 512) : (Bytes){0};
+    Bytes key = keys.ptr ? borrow(env, password, 1024) : (Bytes){0};
+    uint8_t buffer[512];
+    size_t n = key.ptr ? cn_preferences_backup(restore == JNI_TRUE, data.ptr, data.len, keys.ptr, keys.len,
+                                               key.ptr, key.len, buffer, sizeof(buffer)) : 0;
+    release(env, key);
+    release(env, keys);
+    release(env, data);
+    if (!n || n > sizeof(buffer)) return NULL;
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)n);
+    if (out) (*env)->SetByteArrayRegion(env, out, 0, (jsize)n, (const jbyte *)buffer);
+    return out;
+}
+
 JNIEXPORT jbyteArray JNICALL METHOD(inspect)(JNIEnv *env, jobject self, jint fmt, jbyteArray p) {
     Bytes b = borrow(env, p, CN_MAX_PROFILE_BYTES);
     char *json = b.ptr ? cn_profile_inspect_json(fmt, b.ptr, b.len, NULL, 0) : NULL;
