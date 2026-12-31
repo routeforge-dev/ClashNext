@@ -958,14 +958,28 @@ echo 'LXQt LAN recovery: no listener until confirmation, SOCKS on restart, unsaf
 # Both X11 sessions use local profiles and separate config roots. Neither
 # profile nor the backup password is shared through provider metadata.
 mkdir -m 700 "$work/portable"
-cp default.yaml "$work/portable/from.yaml"
-sed 's/^mode: rule$/mode: global/' default.yaml > "$work/portable/to.yaml"
+# Restore AAB -> BAB. The two matched occurrences move past one another,
+# and the unmatched occurrence changes without changing the total count.
+with_rules() {
+  awk -v order="$1" '{ print } /^rules:$/ {
+    for (i=1; i<=length(order); i++) {
+      if (substr(order,i,1) == "A") print "  - DOMAIN,first.test,DIRECT"
+      else print "  - DOMAIN,second.test,REJECT"
+    }
+  }' default.yaml
+}
+with_rules BAB > "$work/portable/from.yaml"
+with_rules AAB | sed -e 's/^mode: rule$/mode: global/' -e 's/MATCH,Local policy$/MATCH,REJECT/' > "$work/portable/to.yaml"
+( cd "$work/portable" && sha256sum from.yaml to.yaml ) > "$work/sources.sha256"
+for mode in prefs-save prefs-restore; do mkdir -m 700 -p "$work/portable/$mode/clashnext"; done
+printf '%s\n' '{"mode":"global","ipv6":false,"mixed-port":9134}' > "$work/portable/prefs-save/clashnext/dns-overrides.json"
+printf '%s\n' '{"mode":"rule","ipv6":true,"mixed-port":7201}' > "$work/portable/prefs-restore/clashnext/dns-overrides.json"
 phrase=$(openssl rand -hex 12)
-for mode in save restore; do
+for mode in save restore prefs-save prefs-restore; do
   kill "$app"
   wait "$app" || [[ $? == 143 ]]
   opts=(--profile "$work/portable/from.yaml")
-  if [[ $mode == restore ]]; then opts=(--dark --profile "$work/portable/to.yaml"); fi
+  if [[ $mode == *restore ]]; then opts=(--dark --profile "$work/portable/to.yaml"); fi
   XDG_CONFIG_HOME="$work/portable/$mode" "$binary" "${opts[@]}" --listen 127.0.0.1:0 &
   app=$!
   activate_window '^ClashNext$'
@@ -976,5 +990,6 @@ for mode in save restore; do
   printf '%s' "$phrase" | /usr/bin/python3 ci/backup.py "$window" "$mode" "$work/portable" "$out"
 done
 unset phrase
-cmp default.yaml "$work/portable/from.yaml"
+( cd "$work/portable" && sha256sum -c "$work/sources.sha256" )
 grep -qx 'mode: global' "$work/portable/to.yaml"
+grep -qx '  - MATCH,REJECT' "$work/portable/to.yaml"

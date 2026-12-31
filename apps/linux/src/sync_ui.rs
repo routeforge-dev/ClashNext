@@ -1,6 +1,6 @@
 use super::*;
-use crate::dashboard::{action, caption, code_input, hub, input, panel, record, report_text, Tone};
-use iced::{widget::{column, row, Column}, Element};
+use crate::dashboard::{action, caption, code_input, hub, input, panel, record, report_text, title, Tone};
+use iced::{widget::{column, row, Column}, Element, Length};
 
 impl Dashboard {
     fn sync_ready(&self) -> bool {
@@ -9,6 +9,7 @@ impl Dashboard {
     }
 
     pub(in crate::dashboard) fn leave_sync(&mut self) {
+        self.close_preferences();
         if self.sync.pending.take().is_some() {
             self.sync.cancelled.store(true, Ordering::Release);
             self.reading = false;
@@ -28,7 +29,11 @@ impl Dashboard {
     }
 
     pub(in crate::dashboard) fn sync_event(&mut self, event: Event) -> Task<Message> {
-        let editable = self.page == Page::Profile && !self.feeds.open && self.can_choose_file();
+        if let Event::Preferences(action) = event { return self.preference_event(action); }
+        let editable = self.page == Page::Profile && !self.feeds.open && self.can_choose_file()
+            && self.sync.preferences.review.is_none();
+        if self.sync.choosing_preferences() && !matches!(&event,
+            Event::Input(..) | Event::Provider(_) | Event::PathStyle(_) | Event::Clear) { return Task::none(); }
         if matches!(&event, Event::Provider(provider) if *provider == self.sync.fields.provider) {
             return Task::none();
         }
@@ -87,15 +92,19 @@ impl Dashboard {
                         }
                     }
                     Outcome::Preview(candidate, review, report) if self.sync_current(candidate) => {
-                        self.sync.review = Some((nonce, candidate.clone()));
+                        self.sync.review = Some(Inspection { nonce, candidate: candidate.clone(), report: report.clone(), expanded: false });
                         self.preview = Some(review.clone());
-                        self.profile_report.clone_from(report);
                         self.pin_note = "";
                         self.sync.note = "";
                         return hub::top();
                     }
                     _ => STALE,
                 };
+            }
+            Event::Details(nonce) if !self.reading => {
+                if let Some(active) = self.sync.review.as_mut().filter(|r| Arc::ptr_eq(&r.nonce, &nonce)) {
+                    active.expanded = !active.expanded;
+                }
             }
             Event::Confirm(nonce) if self.sync_ready() => {
                 let Some(review) = self.preview.clone() else { return Task::none(); };
@@ -152,22 +161,57 @@ impl Dashboard {
         Task::none()
     }
 
-    pub(in crate::dashboard) fn sync_panel(&self) -> Element<'_, Message> {
-        let form = &self.sync;
-        let fields = &form.fields;
+    fn sync_field(&self, index: usize, label: &'static str) -> Column<'_, Message> {
+        let value = &self.sync.fields.values[index];
+        let mut entry = if index == 1 { input(label, value) } else { code_input(label, value) }
+            .secure(index == 1 || index >= 5);
+        if self.can_choose_file() { entry = entry.on_input(move |s| Message::Sync(Event::Input(index, Field(s)))); }
+        column![caption(label), entry]
+    }
+
+    pub(super) fn sync_target_fields(&self, preferences: bool) -> Column<'_, Message> {
+        let fields = &self.sync.fields;
         let editable = self.can_choose_file();
-        let ready = editable && self.sync_ready();
-        let field = |index: usize, label: &'static str| {
-            let value = &fields.values[index];
-            let mut entry = if index == 1 { input(label, value) } else { code_input(label, value) }
-                .secure(index == 1 || index >= 5);
-            if editable { entry = entry.on_input(move |s| Message::Sync(Event::Input(index, Field(s)))); }
-            column![caption(label), entry]
-        };
-        let file = fields.provider == Provider::File;
-        let s3 = fields.provider == Provider::S3;
         let provider = |kind, label: &'static str| action(label, Tone::PanelChoice(fields.provider == kind),
             editable.then_some(Message::Sync(Event::Provider(kind))));
+        let mut controls = row![provider(Provider::WebDav, "WebDAV"), provider(Provider::S3, "S3"),
+            provider(Provider::File, "加密文件"), action("清除凭据", Tone::Panel, editable.then_some(Message::Sync(Event::Clear)))].spacing(8);
+        if !preferences {
+            controls = controls.push(action("选择偏好", Tone::Panel,
+                (editable && self.can_switch_profile() && !self.pins.blocked()).then_some(Message::Sync(Event::Preferences(preferences::Event::Open)))));
+        }
+        let mut body = column![controls].spacing(10);
+        if fields.provider == Provider::File {
+            return body.push(caption(if preferences { "仅新建独立偏好文件，不覆盖配置备份。" }
+                else { "仅新建，不覆盖已有文件。打开时先验证口令和内容，确认后才切换。" }))
+                .push(self.sync_field(0, "加密文件绝对路径（.cns）"));
+        }
+        let s3 = fields.provider == Provider::S3;
+        body = body.push(self.sync_field(0, if s3 { "HTTPS 端点（AWS 可留空）" } else { "HTTPS 文件地址" }));
+        if s3 {
+            body = body.push(row![self.sync_field(2, "区域"), self.sync_field(3, "存储桶")].spacing(8))
+                .push(self.sync_field(4, "对象键"))
+                .push(action(if fields.path_style { "路径式寻址 · 开" } else { "路径式寻址 · 关" }, Tone::Panel,
+                    editable.then_some(Message::Sync(Event::PathStyle(!fields.path_style)))));
+        } else { body = body.push(self.sync_field(1, "WebDAV 用户名")); }
+        body
+    }
+
+    pub(super) fn sync_secrets(&self) -> Column<'_, Message> {
+        let mut body = column![].spacing(10);
+        let provider = self.sync.fields.provider;
+        if provider == Provider::S3 { body = body.push(self.sync_field(5, "Access Key ID")); }
+        if provider != Provider::File {
+            body = body.push(self.sync_field(6, if provider == Provider::S3 { "Secret Access Key" } else { "WebDAV 密码" }));
+        }
+        body.push(self.sync_field(7, "独立同步加密口令"))
+    }
+
+    pub(in crate::dashboard) fn sync_panel(&self) -> Element<'_, Message> {
+        let form = &self.sync;
+        let editable = self.can_choose_file();
+        let ready = editable && self.sync_ready();
+        let file = form.fields.provider == Provider::File;
         let start = |op: Operation| {
             let label = match (file, op) {
                 (true, Operation::Push) => "新建加密备份",
@@ -183,42 +227,39 @@ impl Dashboard {
             caption(if form.builtin { "未选择本地原文。可审阅备份，或先预览并应用本地 Clash YAML。".to_owned() }
                 else if self.source.0 != "clash" || form.generated { "请先打开 Clash YAML 原文，合成配置不能同步。".to_owned() }
                 else { format!("同步当前已应用的 YAML 原文 · {} · {} 字节（不含本机覆写）", self.pins.scope.label, self.source.1.len()) }),
-            row![provider(Provider::WebDav, "WebDAV"), provider(Provider::S3, "S3"), provider(Provider::File, "加密文件"),
-                action("清除凭据", Tone::Panel, editable.then_some(Message::Sync(Event::Clear)))].spacing(8),
+            self.sync_target_fields(false),
         ];
         if file {
-            return panel(body.push(caption("仅新建，不覆盖已有文件。打开时先验证口令和内容，确认后才切换。"))
-                .push(field(0, "加密文件绝对路径（.cns）"))
-                .push(field(7, "独立同步加密口令"))
+            return panel(body.push(self.sync_secrets())
                 .push(row![start(Operation::Push), start(Operation::Pull)].spacing(8))
                 .push(caption("只读本机副本或回退时无需口令，也不访问原文件。"))
                 .push(row![start(Operation::Reopen), start(Operation::Undo)].spacing(8))
                 .push(caption(form.note)));
         }
-        body = body.push(field(0, if s3 { "HTTPS 端点（AWS 可留空）" } else { "HTTPS 文件地址" }));
-        if s3 {
-            body = body.push(row![field(2, "区域"), field(3, "存储桶")].spacing(8))
-                .push(field(4, "对象键"))
-                .push(action(if fields.path_style { "路径式寻址 · 开" } else { "路径式寻址 · 关" }, Tone::Panel,
-                    editable.then_some(Message::Sync(Event::PathStyle(!fields.path_style)))));
-        } else { body = body.push(field(1, "WebDAV 用户名")); }
         body = body.push(caption("离线操作只需填写上方目标，不需要密码或访问密钥。"))
             .push(row![start(Operation::Reopen), start(Operation::Undo)].spacing(8));
-        if s3 { body = body.push(field(5, "Access Key ID")); }
         let mut recovery = row![start(Operation::Compare)].spacing(8);
         if let Some(op) = form.retry {
             recovery = recovery.push(action(format!("重试：{}", op.label()), Tone::Primary,
                 ready.then_some(Message::Sync(Event::Retry))));
         }
-        body = body.push(field(6, if s3 { "Secret Access Key" } else { "WebDAV 密码" }))
-            .push(field(7, "独立同步加密口令"))
+        body = body.push(self.sync_secrets())
             .push(row![start(Operation::Inspect), start(Operation::Push), start(Operation::Pull)].spacing(8))
             .push(recovery).push(caption(form.note));
         panel(body)
     }
 
+    fn sync_changes<'a>(&self, summary: &'a Summary, effective: Option<&'a str>) -> Element<'a, Message> {
+        let changes = column![Page::Routing.tint(title(summary.routing.as_str(), 16)),
+            Page::Rules.tint(title(summary.rules.as_str(), 15)), title(summary.inventory.as_str(), 15)].width(Length::Fill);
+        let mut settings = column![].width(Length::Fill).spacing(5);
+        if let Some(value) = effective { settings = settings.push(title(value, 15)); }
+        settings = settings.push(caption(summary.settings.as_str()));
+        record(self.policy_columns(changes.into(), settings.into()))
+    }
+
     pub(in crate::dashboard) fn sync_review(&self) -> Option<Column<'_, Message>> {
-        let (nonce, candidate) = self.sync.review.as_ref()?;
+        let Inspection { nonce, candidate, report, expanded } = self.sync.review.as_ref()?;
         let review = self.preview.as_ref()?;
         let op = candidate.tx.op;
         let (label, note) = match op {
@@ -230,10 +271,16 @@ impl Dashboard {
             _ => ("远端候选", "确认时会重新读取远端，版本和内容都未变才保存副本及基线。原始文件不会改写。"),
         };
         let mut body = column![
-            Page::Profile.heading("SYNC REVIEW", label, 20),
-            caption(format!("{} · {}", candidate.tx.target.label, &candidate.tx.target.id[..12])),
-            caption(format!("当前来源：{}。{note}", self.pins.scope.label)),
+            row![Page::Profile.heading("SYNC REVIEW", label, 20),
+                caption(format!("当前：{} → 候选：{}", self.pins.scope.label, report.destination))]
+                .spacing(20).align_y(iced::Alignment::Center),
+            caption(note),
+            self.sync_changes(&report.current, Some(&report.effective)),
         ];
+        if let Some(saved) = &report.saved {
+            body = body.push(Page::Profile.tint(title("本机副本与候选的差异", 16)))
+                .push(self.sync_changes(saved, None));
+        }
         if op != Operation::Compare {
             body = body.push(caption("核对路由和手选，明确的直连规则可能放行流量。确认后仍断开，不启用接管。"))
                 .push(self.pin_actions(&review.pins, true));
@@ -243,6 +290,11 @@ impl Dashboard {
             buttons = buttons.push(action(if op == Operation::Undo { "确认离线回退" } else { "确认采用此版本" },
                 Tone::Primary, (self.sync_ready() && !review.pins.blocked()).then(|| Message::Sync(Event::Confirm(nonce.clone())))));
         }
-        Some(column![panel(body.push(buttons).push(caption(self.sync.note)).push(record(report_text(&self.profile_report))))])
+        buttons = buttons.push(action(if *expanded { "收起详情" } else { "技术详情" }, Tone::Panel,
+            (!self.reading).then(|| Message::Sync(Event::Details(nonce.clone())))));
+        body = body.push(buttons);
+        if !self.sync.note.is_empty() { body = body.push(caption(self.sync.note)); }
+        if *expanded { body = body.push(record(report_text(&report.details))); }
+        Some(column![panel(body)])
     }
 }

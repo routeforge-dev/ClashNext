@@ -4,11 +4,13 @@
 mod file;
 #[path = "sync_store.rs"]
 mod store;
+#[path = "sync_preferences.rs"]
+mod preferences;
 #[cfg(test)]
 #[path = "sync_tests.rs"]
 mod tests;
 
-use super::{compare_source, dns, feeds, Dashboard, Draft, Message, Page, Pins, ProxyRuntime, Review, Scope, Source};
+use super::{compare_source, dns, feeds, Comparison, Dashboard, Draft, Message, Page, Pins, ProxyRuntime, Review, Scope, Source};
 use cn_sync::{
     backend::{webpki_roots, Etag, RemoteVault, S3Client, SyncError, WebDavAuth, WebDavClient},
     profile::{sync, Action, Settings, Status},
@@ -64,6 +66,8 @@ struct Fields {
     values: [String; 8],
     provider: Provider,
     path_style: bool,
+    #[cfg(test)]
+    roots: Option<tokio_rustls::rustls::RootCertStore>,
 }
 
 impl Drop for Fields {
@@ -82,8 +86,9 @@ impl Fields {
     }
 
     fn change(&mut self, index: usize, value: String) {
-        // Never silently carry a credential over to a different host/account.
-        if index < 5 { self.values[5..].iter_mut().for_each(Zeroize::zeroize); }
+        if self.values[index] == value { return; }
+        // Includes both WebDAV username (1) and S3 Access Key ID (5).
+        if index <= 5 { self.clear_auth(); }
         self.values[index].zeroize();
         self.values[index] = value;
     }
@@ -133,15 +138,19 @@ impl Fields {
             return Ok(Box::new(file::Backup::open(url, op == Operation::Push)?));
         }
         if secret.is_empty() { return Err(AUTH); }
+        #[cfg(test)]
+        let roots = self.roots.clone().unwrap_or_else(webpki_roots);
+        #[cfg(not(test))]
+        let roots = webpki_roots();
         if self.provider == Provider::S3 {
             let region = region.trim();
             let origin = if url.trim().is_empty() { format!("https://s3.{region}.amazonaws.com") } else { url.trim().to_owned() };
             let client = S3Client::with_roots(&origin, region, bucket.trim(), key.trim(), self.path_style,
-                id.clone(), secret.clone(), webpki_roots()).map_err(|_| ADDRESS)?;
+                id.clone(), secret.clone(), roots).map_err(|_| ADDRESS)?;
             Ok(Box::new(client))
         } else {
             let auth = WebDavAuth::basic(user.trim(), secret).map_err(|_| AUTH)?;
-            Ok(Box::new(WebDavClient::new(url.trim(), Some(auth)).map_err(|_| ADDRESS)?))
+            Ok(Box::new(WebDavClient::with_roots(url.trim(), Some(auth), roots).map_err(|_| ADDRESS)?))
         }
     }
 }
@@ -214,7 +223,7 @@ pub(super) struct Candidate {
 pub(super) enum Outcome {
     Note(&'static str),
     StagedPush(Arc<Candidate>, Arc<tempfile::TempDir>),
-    Preview(Arc<Candidate>, Review, String),
+    Preview(Arc<Candidate>, Review, Arc<Report>),
 }
 
 fn failure(error: SyncError) -> &'static str {
@@ -234,7 +243,7 @@ fn failure(error: SyncError) -> &'static str {
 impl Transaction {
     fn open(session: Session, target: Target, op: Operation) -> Result<Self, &'static str> {
         let root = session.settings_path.parent().ok_or(FAILED)?;
-        let store = Store::open(root, &target.id)?;
+        let store = Store::open(root, &target)?;
         let before = store.snapshot()?;
         if session.source.0 != "clash" || (session.builtin && op == Operation::Push) { return Err(INVALID); }
         if matches!(op, Operation::Push | Operation::Pull) {
@@ -311,6 +320,64 @@ impl Transaction {
     }
 }
 
+pub(super) struct Report {
+    destination: String,
+    effective: String,
+    current: Summary,
+    saved: Option<Summary>,
+    details: String,
+}
+
+struct Summary {
+    routing: String,
+    rules: String,
+    inventory: String,
+    settings: String,
+}
+
+impl Summary {
+    fn setting<'a>(key: &str, value: &'a str) -> &'a str {
+        match (key, value) {
+            ("log-level", v) => dns::log_level_label(v),
+            (_, "true") => "开启", (_, "false") => "关闭",
+            (_, "fake-ip") => "Fake-IP", (_, "redir-host") => "Redir-Host",
+            (_, v) => v,
+        }
+    }
+
+    fn describe(diff: &Comparison) -> Result<Self, &'static str> {
+        use std::fmt::Write;
+        let data = &diff.changes;
+        let old = data["old_mode"].as_str().ok_or(INVALID)?;
+        let new = data["new_mode"].as_str().ok_or(INVALID)?;
+        let routing = format!("原文模式：{} → {}", super::mode_label(old), super::mode_label(new));
+        let mut inventory = String::new();
+        for (key, label) in [("nodes", "节点"), ("groups", "\n策略组")] {
+            let count = |field: &str| data[key][field].as_array().map(Vec::len).ok_or(INVALID);
+            let _ = write!(inventory, "{label}：新增 {} / 移除 {} / 修改 {}", count("added")?, count("removed")?, count("changed")?);
+        }
+        let rules = &data["rules"];
+        // The line lists are capped: they establish whether an edit occurred,
+        // never how many rules changed.
+        let edited = ["added_lines", "removed_lines"].iter().any(|key| rules[*key].as_array().is_some_and(|v| !v.is_empty()));
+        let status = if rules["equal"] == true { "未变" }
+            else if rules["order_changed"] != true { "内容有变" }
+            else if edited { "内容与顺序有变" } else { "顺序有变" };
+        let rules = format!("规则：{} → {} 条 / {status}", rules["old_count"].as_u64().ok_or(INVALID)?,
+                            rules["new_count"].as_u64().ok_or(INVALID)?);
+        let mut settings = if data["old_profile_id"] != data["new_profile_id"] {
+            String::from("原文指纹不同，注释等差异未逐项列出。")
+        } else { String::from("原文指纹相同。") };
+        if let Some(changes) = data["setting_changes"].as_object() {
+            for (key, pair) in changes {
+                let _ = write!(settings, "\n{}：{} → {}", super::field_label(key),
+                    Self::setting(key, pair[0].as_str().ok_or(INVALID)?), Self::setting(key, pair[1].as_str().ok_or(INVALID)?));
+            }
+        }
+        Ok(Self { routing, rules, inventory, settings })
+    }
+}
+
 impl Candidate {
     fn preview(self) -> Result<Outcome, &'static str> {
         let bytes = self.next.current.clone().ok_or(NO_COPY)?;
@@ -318,17 +385,33 @@ impl Candidate {
         let session = &self.tx.session;
         let (config, ir) = session.settings.compose("clash", &bytes)?;
         let pins = Pins::review(self.tx.store.scope.clone(), &ir)?;
-        let (source, diff) = compare_source(&session.source, "clash", bytes, String::new()).map_err(|_| INVALID)?;
-        let mut report = format!("{} · 端口 {} · {}\n{}\n当前会话 SHA256 {:x}\n候选 SHA256 {:x}\n{diff}",
-            super::mode_label(cn_client::routing_mode_slug(ir.mode)), config.port, config.readback["allow-lan"], config.summary,
-            Sha256::digest(&*session.source.1), Sha256::digest(&*source.1));
-        if session.builtin {
-            if let Some(local) = self.tx.before.current.as_ref().filter(|v| *v != &session.source.1) {
-                let (_, saved_diff) = compare_source(&("clash", local.clone()), "clash", source.1.clone(), String::new())
-                    .map_err(|_| INVALID)?;
-                report.push_str(&format!("\n本机副本 SHA256 {:x} → 候选\n{saved_diff}", Sha256::digest(&**local)));
-            }
-        }
+        let (source, current) = compare_source(&session.source, "clash", bytes, String::new()).map_err(|_| INVALID)?;
+        let flag = |on| if on { "开启" } else { "关闭" };
+        let effective = format!("本机预览：{} / 端口 {} / {}\nDNS {} / AAAA {} / {}\n节点 IPv6 {} / 单标签排除 {}",
+            super::mode_label(cn_client::routing_mode_slug(ir.mode)), config.port, config.readback["allow-lan"],
+            flag(ir.dns.enable), flag(ir.dns.ipv6), if ir.dns.fake_ip_enabled { "Fake-IP" } else { "Redir-Host" },
+            flag(ir.ipv6), flag(ir.dns.exclude_simple_hostnames));
+        // Format once on the worker. Expanding a large diff never serializes
+        // JSON on the window thread or duplicates it for the next frame.
+        use std::fmt::Write;
+        let target = &self.tx.target;
+        let destination = if target.settings.provider == "file" {
+            format!("加密文件 / {}", &target.id[..12])
+        } else {
+            let host = target.settings.path.strip_prefix("https://").ok_or(ADDRESS)?.split('/').next().ok_or(ADDRESS)?;
+            let service = if target.settings.provider == "s3" { "S3" } else { "WebDAV" };
+            format!("{service} / {host} / {}", &target.id[..12])
+        };
+        let mut details = format!("{}\n当前会话 SHA256 {}\n候选 SHA256 {}\n{current}", target.label,
+            current.changes["old_profile_id"].as_str().ok_or(INVALID)?, current.changes["new_profile_id"].as_str().ok_or(INVALID)?);
+        let current = Summary::describe(&current)?;
+        let saved = if let Some(local) = self.tx.before.current.as_ref().filter(|v| session.builtin && *v != &session.source.1) {
+            let (_, copy) = compare_source(&("clash", local.clone()), "clash", source.1.clone(), String::new())
+                .map_err(|_| INVALID)?;
+            let _ = write!(details, "\n本机副本 SHA256 {} → 候选\n{copy}", copy.changes["old_profile_id"].as_str().ok_or(INVALID)?);
+            Some(Summary::describe(&copy)?)
+        } else { None };
+        let report = Arc::new(Report { destination, effective, current, saved, details });
         Ok(Outcome::Preview(Arc::new(self), Review { source, pins, pending_save: false }, report))
     }
 
@@ -389,12 +472,20 @@ pub(super) struct Prepared {
 pub(super) enum Event {
     Input(usize, Field), Provider(Provider), PathStyle(bool), Clear,
     Start(Operation), Retry,
+    Preferences(preferences::Event),
     Finished(Arc<()>, Result<Arc<Outcome>, &'static str>),
-    Confirm(Arc<()>), Prepared(Arc<()>, Result<Arc<Prepared>, &'static str>),
+    Details(Arc<()>), Confirm(Arc<()>), Prepared(Arc<()>, Result<Arc<Prepared>, &'static str>),
 }
 
 impl fmt::Debug for Event {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("ProfileSync") }
+}
+
+struct Inspection {
+    nonce: Arc<()>,
+    candidate: Arc<Candidate>,
+    report: Arc<Report>,
+    expanded: bool,
 }
 
 #[derive(Default)]
@@ -406,26 +497,29 @@ pub(super) struct Form {
     retry: Option<Operation>,
     pending: Option<(Arc<()>, Operation)>,
     cancelled: Arc<AtomicBool>,
-    review: Option<(Arc<()>, Arc<Candidate>)>,
+    review: Option<Inspection>,
+    preferences: preferences::Form,
 }
 
 impl Form {
     pub fn new(builtin: bool) -> Self { Self { builtin, ..Self::default() } }
     pub fn reviewing(&self) -> bool { self.review.is_some() }
+    pub fn choosing_preferences(&self) -> bool { self.preferences.open }
     pub fn cancel_review(&mut self) {
         if self.review.take().is_some() { self.note = "已取消，保留本地和原同步基线。"; }
     }
     pub fn applied(&mut self, draft: Option<&Draft>) {
+        self.preferences = preferences::Form::default();
         self.builtin = false;
         self.generated = matches!(draft, Some(Draft::Modules(_))) || (draft.is_some() && self.generated);
         self.retry = None;
         self.note = "";
     }
     fn reviewed(&self, nonce: &Arc<()>, review: &Review) -> Result<Arc<Candidate>, &'static str> {
-        let (token, candidate) = self.review.as_ref().ok_or(STALE)?;
-        if !Arc::ptr_eq(token, nonce) { return Err(STALE); }
-        candidate.authorize(review)?;
-        Ok(candidate.clone())
+        let active = self.review.as_ref().ok_or(STALE)?;
+        if !Arc::ptr_eq(&active.nonce, nonce) { return Err(STALE); }
+        active.candidate.authorize(review)?;
+        Ok(active.candidate.clone())
     }
     fn failed(&mut self, note: &'static str, op: Operation) {
         if note == DENIED { self.fields.clear_auth(); }
