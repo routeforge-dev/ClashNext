@@ -325,7 +325,7 @@ mod imp {
     use crate::live_cli::{
         block_on_cli, daily_window, dns_report, format_bytes, format_rate,
         format_total, mode_label, network_scope_label, node_exit, optional_count, probe_reading, sample_age, share, sparkline, success_rate,
-        traffic_chart, Breakdown, LiveClient, NodeExit, UNSAMPLED as NA, UNSAVED_TRAFFIC,
+        traffic_chart, Breakdown, LiveClient, NodeExit, RuntimeGuard, UNSAMPLED as NA, UNSAVED_TRAFFIC,
     };
     use cn_client::{series, ConnectionSnapshotV2, RouteTraceV2, RuntimeSnapshotV2};
     use crossterm::{
@@ -1071,11 +1071,6 @@ mod imp {
     fn render_header(frame: &mut Frame<'_>, rect: Rect, state: &TuiState) {
         let s = &state.snapshot;
         let raw = &state.raw;
-        let transport = if state.connected {
-            "CONNECTED"
-        } else {
-            "RECONNECTING │ 上次快照"
-        };
         let takeover = text_of(&raw["takeover"]["mode"]).unwrap_or(NA);
         let matches = |name: &str| takeover.eq_ignore_ascii_case(name);
         let scope = if s.takeover.tun_active || matches("tun") {
@@ -1093,10 +1088,15 @@ mod imp {
             phase => phase,
         };
         let mode = mode_label(&s.mode);
+        let status = RuntimeGuard::read(raw).label();
+        // A reachable controller and a bound listener do not mean that traffic
+        // is flowing. Never describe the previous snapshot as live on reconnect.
         let command = match rect.width {
-            68.. => format!(" // {phase} │ 模式 [{mode}] │ 接管 {scope} │ CTRL {transport} │ {}", state.endpoint),
-            44.. => format!(" // CLASHNEXT [{mode}] │ {phase} │ {scope}"),
-            _ => format!(" [{mode}] {phase} │ {scope}"),
+            _ if !state.connected => format!(" 上次快照：{status} │ CTRL RECONNECTING │ [{mode}] │ {scope}"),
+            100.. => format!(" // {status} │ {phase} │ 模式 [{mode}] │ 接管 {scope} │ CTRL CONNECTED │ {}", state.endpoint),
+            58.. => format!(" {status} │ [{mode}] │ {phase} │ {scope}"),
+            44.. => format!(" {status} │ [{mode}] │ {phase}"),
+            _ => format!(" {status} │ [{mode}]"),
         };
         let mut bar = rect;
         bar.height = 1;
@@ -2683,6 +2683,34 @@ mod imp {
 
         fn line_text(l: &Line<'_>) -> String {
             l.spans.iter().map(|s| s.content.as_ref()).collect()
+        }
+
+        #[test]
+        fn guard_readout_distinguishes_a_bound_port_from_a_live_traffic_path() {
+            let mut sample = fixture_snapshot();
+            sample.takeover.kill_switch = true;
+            sample.takeover.kill_switch_tripped = true;
+            let mut st = TuiState::new(sample.clone(), "local".into());
+            for width in [38, 80, 120] {
+                let mut term = Terminal::new(TestBackend::new(width, 4)).unwrap();
+                let mut read = |state: &TuiState| {
+                    term.draw(|f| {
+                        let area = f.area();
+                        render_header(f, area, state);
+                    }).unwrap();
+                    term.backend().buffer().content.iter().take(usize::from(width))
+                        .map(|c| c.symbol()).collect::<String>().replace(' ', "")
+                };
+                st.update_snapshot(sample.clone());
+                assert!(read(&st).contains("内核已阻断"));
+                st.mark_disconnected("offline".into());
+                assert!(read(&st).contains("上次快照：内核已阻断"));
+                let mut reset = sample.clone();
+                reset.takeover.kill_switch_tripped = false;
+                st.update_snapshot(reset);
+                let current = read(&st);
+                assert!(current.contains("故障阻断待命") && !current.contains("已阻断") && !current.contains("上次快照"));
+            }
         }
 
         #[test]
