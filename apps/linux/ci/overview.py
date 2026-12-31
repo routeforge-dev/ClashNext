@@ -59,6 +59,25 @@ def verify_caption(title, paper, label, size):
     assert overlap > .50, f'{label} does not match bundled HYTangMeiRen: {overlap:.2f}'
 
 
+def proxy_recovery(frame, light):
+    # The recovery label must be complete and below the diagnostic, not behind
+    # stale mode feedback or the fixed dock. Locate the real primary button.
+    signal, ink = ('e5df19', '445668') if light else ('d6d119', 'b0c0d0')
+    center = (116 + frame.width) // 2
+    stripe = tuple(bytes.fromhex(signal))
+    for marked, group in groupby(range(499, frame.height - 60), lambda y: frame.getpixel((center-39, y)) == stripe):
+        if not marked:
+            continue
+        rows = list(group)
+        if len(rows) < 24:
+            continue
+        y = (rows[0] + rows[-1] + 1) // 2
+        verify_caption(frame.crop((center-37, y-11, center+23, y+11)), signal, '重试恢复', 14)
+        assert pixels(frame, (160, y-62, frame.width-40, y-24), ink, 36) > 90, 'missing recovery diagnostic'
+        return center, y
+    raise AssertionError('No visible proxy recovery control')
+
+
 def verify_wordmark(home, paper, ink, pad):
     # Compare each full cell, not only the outside box: an extra contour
     # inside a hollow stroke adds ink where the shared glyph has none.

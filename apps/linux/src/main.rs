@@ -90,6 +90,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         return dashboard::recover_lan(settings, (format, Arc::new(bytes)), dark).map_err(Into::into);
     }
     let mut pins = pins::Pins::load(Arc::new(scope), &ir)?;
+    // A stale desktop proxy may still target this exact port. Recover before
+    // binding it, not when the first frame of the window is constructed.
+    let recovery = (!headless).then(|| system_proxy::default_journal()
+        .and_then(|path| system_proxy::release(&system_proxy::SystemRunner, &path)));
     let executor = tokio::runtime::Runtime::new()?;
     let (runtime, server, bind_error) = executor.block_on(async {
         let runtime = if headless {
@@ -108,6 +112,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             return Ok((dns::local_runtime(&ir).map_err(io::Error::other)?, None, None));
         }
         pins.check_current().map_err(io::Error::other)?;
+        if recovery.as_ref().is_some_and(Result::is_err) {
+            return Ok((runtime, None, None));
+        }
         match MixedServer::bind_runtime(addr, Arc::clone(&runtime), Limits::default()).await {
             Ok(server) => Ok((runtime, Some(server), None)),
             Err(error) if headless => Err(error),
@@ -119,7 +126,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         document.checkpoint(&profile::parse(format, &bytes)?)?;
     }
     enable_history(&runtime, None);
-    if headless {
+    if let Some(recovered) = recovery {
+        let listener = listener::Listener::new(&executor, server, explicit, bind_error)?;
+        dashboard::run(runtime, listener, path, (format, Arc::new(bytes)), dark, managed, settings, config, pins, recovered)?;
+    } else {
         executor.block_on(async {
             let mut term = signal(SignalKind::terminate())?;
             let mut interrupt = signal(SignalKind::interrupt())?;
@@ -142,9 +152,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                 })
                 .await
         })?;
-    } else {
-        let listener = listener::Listener::new(&executor, server, explicit, bind_error)?;
-        dashboard::run(runtime, listener, path, (format, Arc::new(bytes)), dark, managed, settings, config, pins)?;
     }
     Ok(())
 }
