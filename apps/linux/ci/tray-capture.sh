@@ -882,13 +882,24 @@ with socket.socket() as probe:
 PY
 }
 restore_lan_window() {
-  local state=$1
+  local state=$1 before="$work/before-restore.png"
   shift
+  cp "$work/page.png" "$before"
   timeout 5 xdotool windowminimize --sync "$window"
   timeout 5 xdotool windowmap --sync "$window" windowactivate --sync "$window"
   [[ $(xdotool getwindowpid "$window") == "$app" ]]
   expect_text "$@"
   cp "$work/page.png" "$out/lan-restored-$state.png"
+  # Keep the original OCR checks and compare the entire content above the
+  # buttons. Keyboard focus may move, but the reviewed text must not change.
+  /usr/bin/python3 - "$before" "$work/page.png" <<'PY'
+from PIL import Image, ImageChops
+import sys
+with Image.open(sys.argv[1]) as before, Image.open(sys.argv[2]) as restored:
+    assert before.size == restored.size == (600, 340)
+    diff = ImageChops.difference(before.convert('RGB'), restored.convert('RGB'))
+    assert diff.crop((0, 0, 600, 184)).getbbox() is None, 'LAN review changed across restore'
+PY
   check_lan_blocked
   echo "LXQt LAN restored: $state, same window $window, no listener or saved override."
 }
@@ -923,6 +934,8 @@ echo "LAN override: $preview"
 [[ $preview == *预览*仅本机*保存后* ]]
 check_lan_blocked
 restore_lan_window preview 保存后适用于所有订阅 不修改订阅原文
+# Restore again without a state change, user input, or a telemetry tick.
+restore_lan_window preview-again 保存后适用于所有订阅 不修改订阅原文
 # Validation disables the action and clears focus. Tab back to Save and restart.
 focus_action 1
 activate_window '^ClashNext$'
