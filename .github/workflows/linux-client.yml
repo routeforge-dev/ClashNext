@@ -47,12 +47,53 @@ jobs:
           persist-credentials: false
       - name: Install build and smoke-test dependencies
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev \
-            libfontconfig1-dev libudev-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            xvfb xauth xdotool x11-utils imagemagick python3-pil python3-license-expression fonts-dejavu dbus-user-session \
-            fonts-noto-cjk python3-fonttools python3-gi gir1.2-ayatanaappindicator3-0.1 \
-            lxqt-panel openbox tesseract-ocr-chi-sim iproute2 util-linux nftables
+          # Probe the same immutable release index from this runner. Never install
+          # probe bytes: apt verifies the signed indexes and package digests itself.
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$sources"
+          best=0
+          for host in azure.archive.ubuntu.com archive.ubuntu.com; do
+            url="https://$host/ubuntu/dists/noble/main/binary-amd64/Packages.xz"
+            probe=(curl -fsS --proto '=https' --connect-timeout 3 -o /dev/null)
+            if "${probe[@]}" --head --max-time 5 "$url" &&
+               sample=$("${probe[@]}" --max-time 8 --range 0-1048575 --max-filesize 1048576 \
+                 -w '%{http_code} %{size_download} %{speed_download}' "$url"); then
+              read -r status bytes rate <<< "$sample"
+              echo "Ubuntu mirror $host: HTTP $status, $bytes bytes, $rate B/s"
+              if [[ $status == 206 && $bytes == 1048576 ]] && (( rate > best )); then
+                best=$rate
+                mirror=$host
+              fi
+            else
+              echo "Ubuntu mirror $host: probe unavailable"
+            fi
+          done
+          if (( best > 0 )); then
+            # Use an isolated deb822 source for the pinned Ubuntu 24.04 runner.
+            # Its system configuration can point to a mirror list rather than a URL.
+            test "$(lsb_release -sc)" = noble
+            test "$(dpkg --print-architecture)" = amd64
+            keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+            test -s "$keyring"
+            sources="$RUNNER_TEMP/ubuntu.sources"
+            ubuntu_source() {
+              printf 'Types: deb\nURIs: https://%s/ubuntu/\nSuites: %s\n' "$1" "$2"
+              printf 'Components: main restricted universe multiverse\nSigned-By: %s\n\n' "$keyring"
+            }
+            ubuntu_source "$mirror" 'noble noble-updates noble-backports' > "$sources"
+            ubuntu_source security.ubuntu.com noble-security >> "$sources"
+            grep -Fxq "URIs: https://$mirror/ubuntu/" "$sources"
+            echo "Selected Ubuntu archive: $mirror"
+          fi
+          grep -E '^(URIs|Suites): ' "$sources"
+          apt_opts=(-o "Dir::Etc::sourcelist=$sources" -o 'Dir::Etc::sourceparts=-')
+          sudo apt-get "${apt_opts[@]}" update -q
+          sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libfontconfig1-dev libudev-dev \
+            libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev xvfb xauth xdotool x11-utils imagemagick \
+            python3-pil python3-license-expression python3-fonttools python3-gi gir1.2-ayatanaappindicator3-0.1 \
+            fonts-dejavu fonts-noto-cjk fontconfig dbus-user-session gsettings-desktop-schemas libglib2.0-bin \
+            lxqt-panel openbox tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim iproute2 util-linux nftables
           fc-match -f '%{family}\n' 'Noto Sans CJK SC:charset=9996' | grep -F 'Noto Sans CJK SC'
           /usr/bin/python3 -c "import gi; gi.require_version('AyatanaAppIndicator3', '0.1'); from gi.repository import AyatanaAppIndicator3"
           rustup toolchain install 1.82.0 --profile minimal
