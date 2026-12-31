@@ -257,8 +257,7 @@ public sealed partial class MainWindow
     internal void PaintTray()
     {
         string integration = !hadRuntime && !guard.Active ? $"{TakeoverReading.Text}\n{Integration.Text}" : Integration.Text;
-        string status = Notice.Text == "本地内核已退出。" && !hadRuntime ? Notice.Text + Status.Text : Status.Text;
-        tray.Connection(CoreState.Text, ActiveProfile.Text, $"{identity}\n{status}", integration, Run.Content, Run.IsEnabled);
+        tray.Connection(CoreState.Text, ActiveProfile.Text, $"{identity}\n{Status.Text}", integration, Run.Content, Run.IsEnabled);
         PaintTrayTraffic();
         tray.Stat(0, "requests", "活动连接", HeroConnections.Text, DestinationInk("requests"));
         tray.Stat(1, "rules", "规则", HeroRules.Text, DestinationInk("rules"));

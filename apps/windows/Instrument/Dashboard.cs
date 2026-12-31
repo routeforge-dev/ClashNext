@@ -178,13 +178,14 @@ public sealed partial class MainWindow
         int draft = TakeoverChoice.SelectedIndex < 0 ? takeover : TakeoverChoice.SelectedIndex;
         TakeoverScope.Text = TakeoverScopes[draft];
         TakeoverReading.Text = runtime.TunActive ? "增强模式 / Wintun 双栈" :
-            runtime.Running ? (guard.Active ? "系统代理 / WinINet" : "仅本地端口") :
+            runtime.Running && guard.Active ? "系统代理 / WinINet" : ProxyInUse ? "系统代理 / 等待恢复" :
+            runtime.Running ? "仅本地端口" :
             (SystemProxyTakeover ? "下次连接 / 系统代理" : "下次连接 / 仅本地端口");
         QuickTakeover.Content = QuickTakeoverTitle;
         QuickTakeover.IsEnabled = CanToggleProxy;
         QuickTun.Content = TunTitle;
         QuickTun.IsEnabled = CanToggleTun;
-        TunAvailability.Text = runtime.TunActive ? "增强模式已启用 / Wintun 双栈" : reviewedDns?.TunBlock ??
+        TunAvailability.Text = runtime.TunActive ? "增强模式已启用 / Wintun 双栈" : ProxyInUse ? "请先恢复系统代理。" : reviewedDns?.TunBlock ??
             (tunReason != null ? $"增强模式（TUN）/ {tunReason}" : "增强模式（TUN）系统预检通过，启用前仍需核对配置并单独确认。");
         bool changed = draft != takeover;
         TakeoverChoice.IsEnabled = !busy && !hadRuntime;
@@ -203,7 +204,7 @@ public sealed partial class MainWindow
         StoreTakeover(TakeoverChoice.SelectedIndex);
     }
 
-    internal string QuickTakeoverTitle => guard.Active || (!smoke && GuardClient.Pending)
+    internal string QuickTakeoverTitle => ProxyInUse
         ? "恢复为仅本地端口" : !runtime.Running && SystemProxyTakeover ? "切换到仅本地端口" : "切换到系统代理";
 
     private void StoreTakeover(int value)

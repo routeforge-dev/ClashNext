@@ -1087,6 +1087,43 @@ public sealed partial class MainWindow
         await ReturnToOverview(connected);
         await CheckLive(runtime.SessionId, runtime.Listener!, "direct");
         Console.WriteLine($"tray-session/{theme}: stale confirmation left replacement session {runtime.SessionId} and {runtime.Listener} live");
+
+        await OpenTray();
+        var interrupted = runtime.SessionId;
+        using (var kernel = System.Diagnostics.Process.GetProcessById(runtime.Pid))
+        {
+            kernel.Kill();
+            await kernel.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(4));
+        }
+        await Action(Refresh, false);
+        tray.Root.UpdateLayout();
+        AssertTrayPresentation("连接失败 │ 仅本地端口");
+        if (hadRuntime || runtime.Listener != null || sample != null || HeroMode.Text != "—" || !toggle.IsEnabled ||
+            toggle.Content is not "重试连接" || !Status.Text.Contains("本地内核已退出") || !reading.Text.Contains(Status.Text))
+            throw new InvalidDataException("Unexpected exit looked like a clean disconnect or retained live readings");
+        await Capture(tray.Root, "tray-unexpected-exit", theme, commit, output);
+
+        // An inaccessible journal location must not be treated as absence. Never touch the user profile.
+        var lease = Directory.CreateDirectory(Path.Combine(smokeDirectory, "lease.dpapi"));
+        try
+        {
+            await Action(Refresh, false);
+            tray.Root.UpdateLayout();
+            AssertTrayPresentation("连接失败 │ 等待恢复");
+            if (Run.IsEnabled || toggle.IsEnabled || PeriodicStart.IsEnabled || ReviewRewrite.IsEnabled ||
+                !Status.Text.Contains("等待恢复") || !reading.Text.Contains(Status.Text) || !TakeoverReading.Text.Contains("等待恢复"))
+                throw new InvalidDataException("Pending recovery offered a new connection");
+            await Capture(tray.Root, "tray-pending-recovery", theme, commit, output);
+            await Action(StartConnection);
+            if (runtime.SessionId != interrupted || runtime.Running || hadRuntime || !lease.Exists)
+                throw new InvalidDataException("A pending recovery started a replacement listener");
+        }
+        finally { lease.Delete(); }
+        await Action(Refresh, false);
+        await ClickAndWait(toggle);
+        await ReturnToOverview(connected);
+        await CheckLive(runtime.SessionId, runtime.Listener!, "direct");
+        Console.WriteLine($"tray-session/{theme}: unexpected exit, unresolved proxy blocked restart, explicit retry verified");
     }
 
     private static Button? DialogButton(DependencyObject root, string text)
