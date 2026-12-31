@@ -23,7 +23,8 @@ public sealed partial class MainWindow
         if (!Directory.Exists(CacheDirectory)) return;
         if ((File.GetAttributes(CacheDirectory) & FileAttributes.ReparsePoint) != 0) throw new IOException();
         foreach (var file in Directory.EnumerateFiles(CacheDirectory))
-            if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out _)) File.Delete(file);
+            if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out _) ||
+                Path.GetFileName(file).StartsWith(".cn-document-", StringComparison.Ordinal)) File.Delete(file);
     }
     private const int EditLimit = 256 * 1024;
     private static readonly System.Text.UTF8Encoding StrictUtf8 = new(false, true);
