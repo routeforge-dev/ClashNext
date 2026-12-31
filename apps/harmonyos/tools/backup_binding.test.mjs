@@ -78,6 +78,64 @@ test('CN36 N-API rejects invalid lengths and device-specific profile exports', (
   assert.throws(() => core.profileBackup(false, bound, key), /Backup unavailable/);
 });
 
+function preferenceReceiver(local, yaml) {
+  const hash = text => digest(bytes(text));
+  const state = () => new PreferenceState(readFileSync(local, 'utf8'), hash);
+  const preview = value => value.preview(yaml, bytes, (source, settings) => core.settingsProfile(source, settings));
+  const current = () => true;
+  const save = pending => {
+    let replaced = false;
+    pending.before.settings.save(pending.candidate, preview, current,
+      () => state().checked(replaced ? pending.after : pending.before.revision), text => {
+        writeFileSync(local + '.new', text, { flag: 'wx' });
+        renameSync(local + '.new', local);
+        replaced = true;
+      }, pending.preview);
+    return true;
+  };
+  return { hash, state, preview, current, save };
+}
+
+const desktopPrefs = JSON.parse(readFileSync(new URL('../../../fixtures/client-contract/backup/preferences.json', import.meta.url), 'utf8'));
+for (const [host, peer] of [['Windows', 'Linux'], ['Linux', 'Windows']]) {
+  test(`CN36 N-API preferences ${host}: reject swapped vault, apply AAAA only and undo offline`, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'cn-desktop-prefs-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const local = join(dir, 'dns-settings.json');
+    const media = join(dir, 'desktop.cns');
+    const sample = desktopPrefs.samples[host];
+    const aaaa = sample.selected['dns.ipv6'];
+    assert.equal(sample.selected.ipv6, !aaaa);
+    const prior = { mode: 'direct', ipv6: aaaa, 'mixed-port': 7901 };
+    writeFileSync(local, JSON.stringify(prior));
+    const { hash, state, preview, current, save } = preferenceReceiver(local, bytes("rules: ['MATCH,REJECT']\n"));
+    const docs = new PreferenceDocuments();
+    const keys = () => ['dns.ipv6'];
+    const read = () => Uint8Array.from(readFileSync(media)).buffer;
+    const revision = async () => digest(read());
+    const review = async () => {
+      const vault = read();
+      assert.equal(digest(vault), sample.vault_sha256);
+      const patch = core.preferencesBackup(true, vault, bytes(preferenceSelection(keys())), bytes(desktopPrefs.test_password));
+      return docs.review(state(), keys(), new TextDecoder().decode(patch), digest(vault), preview, hash);
+    };
+    writeFileSync(media, Uint8Array.from(sample.vault));
+    const stale = await review();
+    writeFileSync(media, Uint8Array.from(desktopPrefs.samples[peer].vault));
+    await assert.rejects(docs.confirm(stale, keys, current, revision, save), /changed preference review/);
+    assert.deepEqual(JSON.parse(readFileSync(local, 'utf8')), prior);
+    assert.equal(docs.canUndo(), false);
+    writeFileSync(media, Uint8Array.from(sample.vault));
+    await docs.confirm(await review(), keys, current, revision, save);
+    assert.deepEqual(JSON.parse(readFileSync(local, 'utf8')), { ...prior, 'dns.ipv6': aaaa });
+    assert.equal(await revision(), sample.vault_sha256);
+    rmSync(media);
+    await docs.confirm(docs.undo(state(), preview, hash), keys, current, revision, save);
+    assert.deepEqual(JSON.parse(readFileSync(local, 'utf8')), prior);
+    assert.equal(docs.canUndo(), false);
+  });
+}
+
 test('CN39 N-API: five explicit overrides, mode-only import, ciphertext recheck and offline undo', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'cn-preferences-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -115,26 +173,13 @@ test('CN39 N-API: five explicit overrides, mode-only import, ciphertext recheck 
   assert.throws(() => core.preferencesBackup(true, rawBackup, selected, password), /Preferences unavailable/);
   const prior = { 'mixed-port': 7891, ipv6: true, 'dns.ipv6': true };
   writeFileSync(local, JSON.stringify(prior));
-  const hash = text => digest(bytes(text));
-  const state = () => new PreferenceState(readFileSync(local, 'utf8'), hash);
-  const preview = value => value.preview(yaml, bytes, (source, settings) => core.settingsProfile(source, settings));
+  const { hash, state, preview, current, save } = preferenceReceiver(local, yaml);
   const docs = new PreferenceDocuments();
   const keys = () => ['mode'];
-  const current = () => true;
   const review = async () => {
     const patch = core.preferencesBackup(true, read(), bytes(preferenceSelection(keys())), password);
     assert.deepEqual(decode(patch), { mode: 'global' });
     return docs.review(state(), keys(), new TextDecoder().decode(patch), await identity(), preview, hash);
-  };
-  const save = pending => {
-    let replaced = false;
-    pending.before.settings.save(pending.candidate, preview, current,
-      () => state().checked(replaced ? pending.after : pending.before.revision), text => {
-        writeFileSync(local + '.new', text, { flag: 'wx' });
-        renameSync(local + '.new', local);
-        replaced = true;
-      }, pending.preview);
-    return true;
   };
   const first = await review();
   assert.equal(first.preview.routing, 'global');
