@@ -1,8 +1,10 @@
 package zone.routeforge.clashnext.android
 
+import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructStat
 import android.util.JsonReader
 import android.util.JsonToken
 import java.io.File
@@ -34,7 +36,10 @@ internal class RuntimeProfile(val format: Int, val bytes: ByteArray, val mode: S
     val localPort = networkSettings.overrides[RuntimeField.Port]?.toInt() ?: 0
     val vpnMtu = networkSettings.overrides[RuntimeField.Mtu]?.toInt() ?: 1500
 }
-internal class SettingsSnapshot(val data: ByteArray, val value: RuntimeSettings, val present: Boolean = true) {
+private fun StructStat.sameFolder(other: StructStat) = st_dev == other.st_dev && st_ino == other.st_ino
+
+internal class SettingsSnapshot(val data: ByteArray, val value: RuntimeSettings, val folder: StructStat,
+                                val present: Boolean = true) {
     fun matches(bytes: ByteArray?) = if (present) data.contentEquals(bytes) else bytes == null
 }
 internal class SettingsEdit(val before: SettingsSnapshot, val after: SettingsSnapshot,
@@ -100,8 +105,8 @@ internal fun File.privateInput(): java.io.FileInputStream? {
         if (error.errno == OsConstants.ENOENT) return null
         throw error
     }
-    return android.os.ParcelFileDescriptor.AutoCloseInputStream(
-        try { android.os.ParcelFileDescriptor.dup(fd) } finally { Os.close(fd) }
+    return ParcelFileDescriptor.AutoCloseInputStream(
+        try { ParcelFileDescriptor.dup(fd) } finally { Os.close(fd) }
     ).also { input ->
         if (!OsConstants.S_ISREG(Os.fstat(input.fd).st_mode)) {
             input.close()
@@ -331,8 +336,32 @@ internal class RuntimePreferences(private val directory: File) {
 
     private fun read(): ByteArray = file.bounded(65536) ?: "{}".encodeToByteArray()
 
+    private fun folderStat(): StructStat {
+        val stat = try { Os.lstat(directory.path) } catch (_: ErrnoException) { throw SettingsConflict() }
+        if (!OsConstants.S_ISDIR(stat.st_mode)) throw SettingsConflict()
+        return stat
+    }
+
+    private fun readVersion(folder: StructStat): ByteArray? {
+        val bytes = file.bounded(65536)
+        if (!folder.sameFolder(folderStat())) throw SettingsConflict()
+        return bytes
+    }
+
     fun checkVersion(expected: SettingsSnapshot) {
-        if (!expected.matches(file.bounded(65536))) throw SettingsConflict()
+        if (!expected.folder.sameFolder(folderStat()) || !expected.matches(readVersion(expected.folder))) throw SettingsConflict()
+    }
+
+    // Pin only while staging and publishing. A rename during confirmation must not
+    // redirect the write, an undo deletion, or cleanup of our temporary file.
+    private inline fun <T> withSettingsFile(before: SettingsSnapshot, action: (File) -> T): T {
+        val fd = try { Os.open(directory.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK, 0) }
+            catch (_: ErrnoException) { throw SettingsConflict() }
+        val handle = try { ParcelFileDescriptor.dup(fd) } finally { Os.close(fd) }
+        return handle.use {
+            if (!before.folder.sameFolder(Os.fstat(it.fileDescriptor))) throw SettingsConflict()
+            action(File("/proc/self/fd/${it.fd}", file.name))
+        }
     }
 
     private fun report(source: Profile?, settings: ByteArray, includeProfile: Boolean = false): JSONObject {
@@ -474,12 +503,13 @@ internal class RuntimePreferences(private val directory: File) {
     }
 
     fun snapshot(previous: SettingsSnapshot? = null): SettingsSnapshot {
-        val stored = file.bounded(65536)
-        if (previous != null && previous.matches(stored)) return previous
+        val folder = folderStat()
+        val stored = readVersion(folder)
+        if (previous != null && previous.folder.sameFolder(folder) && previous.matches(stored)) return previous
         val data = stored ?: "{}".encodeToByteArray()
         // Validate before Android's lenient parser can normalize or drop invalid input.
         if (data.size != 2 || data[0] != '{'.code.toByte() || data[1] != '}'.code.toByte()) report(null, data)
-        return SettingsSnapshot(data, fields(JSONObject(data.decodeToString(throwOnInvalidSequence = true))), stored != null)
+        return SettingsSnapshot(data, fields(JSONObject(data.decodeToString(throwOnInvalidSequence = true))), folder, stored != null)
     }
 
     fun requiresLan(profile: Profile, saved: SettingsSnapshot): Boolean =
@@ -529,7 +559,7 @@ internal class RuntimePreferences(private val directory: File) {
                 else -> field.summary(field.read(entry.get("value")))
             }
         }
-        return SettingsEdit(before, SettingsSnapshot(data, fields(json)), candidate.getString("revision"),
+        return SettingsEdit(before, SettingsSnapshot(data, fields(json), before.folder), candidate.getString("revision"),
             if (profile != null) effective else next.routingMode, summary, lanBlocked,
             settings.missingVpnRoute()?.vpnWarning())
     }
@@ -538,17 +568,18 @@ internal class RuntimePreferences(private val directory: File) {
         val data = edit.after.data
         // The shared revision binds the reviewed candidate to the exact subscription and format.
         if (report(profile, data).getString("revision") != edit.revision) throw SettingsConflict()
-        file.replacePrivate(data) {
-            checkSource()
-            checkVersion(edit.before)
+        withSettingsFile(edit.before) { target ->
+            target.replacePrivate(data) {
+                checkSource()
+                checkVersion(edit.before)
+            }
         }
         verifySaved(edit.after)
         edit.after
     }
 
     private fun verifySaved(expected: SettingsSnapshot) {
-        val saved = try { file.bounded(65536) } catch (_: Exception) { throw SettingsReadbackFailure() }
-        if (!expected.matches(saved)) throw SettingsReadbackFailure()
+        try { checkVersion(expected) } catch (_: Exception) { throw SettingsReadbackFailure() }
     }
 
     // Stage on IO, then serialize the last foreground check, rename, readback and
@@ -556,23 +587,25 @@ internal class RuntimePreferences(private val directory: File) {
     suspend fun publishPortable(profile: Profile?, edit: SettingsEdit, restoreMissing: Boolean,
                                 checkFiles: () -> Unit, checkSession: () -> Unit, accept: (SettingsSnapshot) -> Unit) {
         if (report(profile, edit.after.data).getString("revision") != edit.revision) throw SettingsConflict()
-        suspend fun publish(temp: File?, target: SettingsSnapshot) {
+        suspend fun publish(destination: File, temp: File?, target: SettingsSnapshot) {
             checkFiles()
             commitSync(checkSession) {
                 synchronized(lock) {
                     checkVersion(edit.before)
                     if (temp == null) {
-                        if (!file.delete()) throw SettingsReadbackFailure()
-                    } else Os.rename(temp.path, file.path)
+                        if (!destination.delete()) throw SettingsReadbackFailure()
+                    } else Os.rename(temp.path, destination.path)
                     verifySaved(target)
                     accept(target)
                 }
             }
         }
-        if (restoreMissing) {
-            check(edit.after.data.decodeToString() == "{}")
-            publish(null, SettingsSnapshot(edit.after.data, edit.after.value, present = false))
-        } else file.withStagedBytes(edit.after.data) { publish(it, edit.after) }
+        withSettingsFile(edit.before) { destination ->
+            if (restoreMissing) {
+                check(edit.after.data.decodeToString() == "{}")
+                publish(destination, null, SettingsSnapshot(edit.after.data, edit.after.value, edit.before.folder, present = false))
+            } else destination.withStagedBytes(edit.after.data) { publish(destination, it, edit.after) }
+        }
     }
 
     fun update(profile: Profile?, before: SettingsSnapshot,
