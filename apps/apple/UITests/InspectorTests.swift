@@ -1033,10 +1033,43 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(error.label, "请检查地址格式和已开启的重写规则。")
         XCTAssertFalse(match.exists)
         try tapEnabled("rewrite-back", in: app)
-        try tapEnabled("module-remove-0", in: app)
+        let identity = app.staticTexts["module-summary-0"].firstMatch
+        XCTAssertTrue(identity.waitForExistence(timeout: 10))
+        let expected = identity.label
+        XCTAssertTrue(expected.hasPrefix("1 / "))
+        let remove = app.buttons["module-remove-0"].firstMatch
+        let confirmation = app.buttons["modules-confirm"].firstMatch
+        func reviewRemoval() throws {
+            XCTAssertTrue(remove.waitForExistence(timeout: 10))
+            XCTAssertTrue(remove.isEnabled && remove.isHittable)
+            XCTAssertEqual(remove.label, "移除第 1 项")
+            XCTAssertGreaterThanOrEqual(min(remove.frame.width, remove.frame.height), minimumTouchExtent)
+            XCTAssertTrue(app.frame.contains(remove.frame))
+            remove.tap()
+            guard confirmation.waitForExistence(timeout: 12) else {
+                XCTFail("A single tap did not open removal review")
+                throw NSError(domain: "InspectorTests", code: 1)
+            }
+            XCTAssertEqual(confirmation.label, "确认移除")
+            XCTAssertEqual(app.staticTexts["modules-review-title"].firstMatch.label, "移除第 1 项")
+            XCTAssertEqual(app.staticTexts["module-removal-summary"].firstMatch.label, expected)
+            XCTAssertFalse(remove.exists)
+        }
+        capture("Module-before-removal", app: app)
+        try reviewRemoval()
+        capture("Module-removal-review", app: app)
+        try tapEnabled("modules-back", in: app)
+        try tapEnabled("modules-reload", in: app)
+        XCTAssertTrue(state.waitForExistence(timeout: 10))
+        XCTAssertEqual(state.label, "已开启")
+        XCTAssertEqual(identity.label, expected)
+        try reviewRemoval()
         try tapEnabled("modules-confirm", in: app)
         XCTAssertTrue(app.buttons["modules-add"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(state.exists)
+        XCTAssertTrue(app.staticTexts["此配置暂无本机模块。"].firstMatch.exists)
+        XCTAssertFalse(confirmation.exists)
+        print("CN_MODULE_SINGLE_TAP_REVIEW_CANCEL_RELOAD_REMOVE_OK")
         XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
     }
 
