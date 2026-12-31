@@ -268,6 +268,7 @@ request_proxy() {
   xdotool windowmap --sync "$window" windowactivate --sync "$window"
 }
 expect_menu '已保存 / 全局' '已连接 / 仅本地端口 / 全局'
+expect_menu '故障阻断关闭' '已连接 / 仅本地端口 / 全局'
 # A page beyond the six legacy slots must restore the window to that page.
 menu_click 流量
 for attempt in {1..24}; do
@@ -357,6 +358,8 @@ cp "$proxy_journal" "$work/active-lease.json"
 "${proxy_env[@]}" gsettings set org.gnome.system.proxy.http host "'127.0.0.1'"
 disconnect
 expect_menu '未连接 / 未接管 / 全局' '已恢复原来的系统代理设置'
+expect_menu '内核未连接' '未连接 / 未接管 / 全局'
+echo 'LXQt guard: verified live guard off and cleared the old reading after disconnect.'
 [[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
 echo 'LXQt proxy handoff: partial external change kept the listener and recovery journal until explicit disconnect.'
 echo 'LXQt tray request, keyboard cancel, GNOME readback and dashboard disconnect passed.'

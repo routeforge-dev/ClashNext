@@ -151,10 +151,45 @@ pub struct TakeoverSnapshotV2 {
     pub dns_enabled: bool,
     pub sniff_enabled: bool,
     pub fake_ip_pool: Option<FakeIpPoolSnapshotV2>,
-    #[serde(default)]
-    pub kill_switch: bool,
-    #[serde(default)]
-    pub kill_switch_tripped: bool,
+    #[serde(default, deserialize_with = "guard_flag", skip_serializing_if = "Option::is_none")]
+    pub kill_switch: Option<bool>,
+    #[serde(default, deserialize_with = "guard_flag", skip_serializing_if = "Option::is_none")]
+    pub kill_switch_tripped: Option<bool>,
+}
+
+// A controller without these observations must not look like an explicit
+// disarm. A malformed flag also must not discard unrelated live readings.
+fn guard_flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    Ok(Value::deserialize(d)?.as_bool())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeGuard { Off, Armed, Blocked, Unknown }
+
+impl RuntimeGuard {
+    pub fn from_flags(enabled: Option<bool>, tripped: Option<bool>) -> Self {
+        match (enabled, tripped) {
+            (Some(false), Some(false)) => Self::Off,
+            (Some(true), Some(false)) => Self::Armed,
+            (Some(true), Some(true)) => Self::Blocked,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "故障阻断关闭",
+            Self::Armed => "故障阻断待命",
+            Self::Blocked => "内核已阻断",
+            Self::Unknown => "阻断状态未确认",
+        }
+    }
+}
+
+impl TakeoverSnapshotV2 {
+    pub fn guard(&self) -> RuntimeGuard {
+        RuntimeGuard::from_flags(self.kill_switch, self.kill_switch_tripped)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1451,6 +1486,8 @@ mod tests {
             assert_eq!(snap.capabilities, Capabilities::default());
             assert_eq!(snap.takeover.mode, mode);
             assert!(snap.takeover.available.is_empty());
+            assert_eq!(snap.takeover.guard(), RuntimeGuard::Unknown);
+            assert!(json!(snap)["takeover"].get("kill_switch").is_none());
             assert!(snap.requests.is_empty());
             snap.schema_version = 3;
             assert_eq!(
@@ -1461,6 +1498,31 @@ mod tests {
         for version in [1, 4] {
             doc["schema_version"] = json!(version);
             assert!(serde_json::from_value::<RuntimeSnapshotV2>(doc.clone()).is_err());
+        }
+    }
+
+    #[test]
+    fn malformed_guard_does_not_hide_the_listener_or_claim_it_can_forward() {
+        let mut doc = json!({
+            "mode":"local_port", "available":["local_port"], "proxy_listening":true,
+            "tun_active":false, "network_scope":"local", "dns_enabled":true, "sniff_enabled":false
+        });
+        for (enabled, tripped, expected) in [
+            (json!(false), json!(false), RuntimeGuard::Off),
+            (json!(true), json!(false), RuntimeGuard::Armed),
+            (json!(true), json!(true), RuntimeGuard::Blocked),
+            (json!(false), json!(true), RuntimeGuard::Unknown),
+            (json!(true), json!(null), RuntimeGuard::Unknown),
+            (json!("false"), json!(false), RuntimeGuard::Unknown),
+            (json!(true), json!(0), RuntimeGuard::Unknown),
+        ] {
+            doc["kill_switch"] = enabled;
+            doc["kill_switch_tripped"] = tripped;
+            let takeover: TakeoverSnapshotV2 = serde_json::from_value(doc.clone()).unwrap();
+            assert!(takeover.proxy_listening && takeover.dns_enabled);
+            assert_eq!(takeover.guard(), expected);
+            let replay: TakeoverSnapshotV2 = serde_json::from_value(json!(takeover)).unwrap();
+            assert_eq!(replay.guard(), expected);
         }
     }
 
