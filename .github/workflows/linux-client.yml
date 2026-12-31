@@ -70,12 +70,19 @@ jobs:
             fi
           done
           if (( best > 0 )); then
-            # Preserve the runner's suites, security archive and Signed-By keyring.
-            sed -E "s|^(URIs: +)https?://(azure\\.)?archive\\.ubuntu\\.com/ubuntu/?$|\\1https://$mirror/ubuntu/|" \
-              "$sources" > "$RUNNER_TEMP/ubuntu.sources"
+            # Hosted runners also use mirror+file: URIs. Replace the archive
+            # field, keeping the security stanza, suites and Signed-By intact.
+            archive="https://$mirror/ubuntu/"
+            awk -v archive="$archive" '
+              BEGIN { RS = ""; ORS = "\n\n" }
+              /(^|\n)Suites:[ \t]+noble([ \t]|\n|$)/ { sub(/URIs:[^\n]+/, "URIs: " archive) }
+              { print }
+            ' "$sources" > "$RUNNER_TEMP/ubuntu.sources"
             sources="$RUNNER_TEMP/ubuntu.sources"
+            grep -Fxq "URIs: $archive" "$sources"
+            echo "Selected Ubuntu archive: $mirror"
           fi
-          grep '^URIs: ' "$sources"
+          grep -E '^(URIs|Suites): ' "$sources"
           apt_opts=(-o "Dir::Etc::sourcelist=$sources" -o 'Dir::Etc::sourceparts=-')
           sudo apt-get "${apt_opts[@]}" update -q
           sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends \
