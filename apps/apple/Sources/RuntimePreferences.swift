@@ -208,15 +208,79 @@ struct RuntimePreferences: Sendable {
         var fields: RuntimeSettings
     }
 
+    // Approve a physical directory, not just a path containing the same JSON.
+    // Before the first save, bind the nearest existing ancestor without creating anything.
+    struct Folder: Sendable, Equatable {
+        private let ancestor: URL
+        private let missing: [String]
+        private let device: dev_t
+        private let inode: ino_t
+
+        fileprivate init(_ directory: URL) throws {
+            var cursor = directory
+            var absent: [String] = []
+            var info = stat()
+            while lstat(cursor.path, &info) != 0 {
+                guard errno == ENOENT, cursor.path != "/", !["", ".", ".."].contains(cursor.lastPathComponent) else {
+                    throw Failure.invalid
+                }
+                absent.append(cursor.lastPathComponent)
+                cursor.deleteLastPathComponent()
+            }
+            guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else { throw Failure.invalid }
+            ancestor = cursor
+            missing = absent
+            device = info.st_dev
+            inode = info.st_ino
+        }
+
+        private func matches(_ fd: Int32) -> Bool {
+            var info = stat()
+            return fstat(fd, &info) == 0 && info.st_dev == device && info.st_ino == inode
+        }
+
+        fileprivate func openForWrite(_ directory: URL) throws -> (Int32, Folder) {
+            guard try Folder(directory) == self else { throw Failure.conflict }
+            let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+            var fd = Darwin.open(ancestor.path, flags)
+            guard fd >= 0 else { throw Failure.invalid }
+            do {
+                guard matches(fd) else { throw Failure.conflict }
+                for name in missing.reversed() {
+                    guard mkdirat(fd, name, mode_t(0o700)) == 0 else {
+                        throw errno == EEXIST ? Failure.conflict : Failure.invalid
+                    }
+                    let child = openat(fd, name, flags)
+                    guard child >= 0 else { throw Failure.invalid }
+                    _ = Darwin.close(fd)
+                    fd = child
+                }
+                let bound = try missing.isEmpty ? self : Folder(directory)
+                guard bound.missing.isEmpty, bound.matches(fd) else { throw Failure.conflict }
+                return (fd, bound)
+            } catch {
+                _ = Darwin.close(fd)
+                throw error
+            }
+        }
+    }
+
+    func folder() throws -> Folder {
+        guard isLocal else { throw Failure.invalid }
+        return try Folder(file.deletingLastPathComponent())
+    }
+
     struct Saved: Sendable {
         let snapshot: Snapshot
         let effectiveMode: String
+        let folder: Folder
     }
 
     struct Preview: Sendable {
         fileprivate let original: Contents
         fileprivate let data: Data
         let settings: Candidate.Settings
+        let folder: Folder
     }
 
     struct Candidate: Decodable, Sendable {
@@ -352,9 +416,10 @@ struct RuntimePreferences: Sendable {
         }
     }
 
-    fileprivate func readFile(limit: Int = 65536, privateFile: Bool = false) throws -> Contents {
+    fileprivate func readFile(limit: Int = 65536, privateFile: Bool = false, in directory: Int32? = nil) throws -> Contents {
         guard isLocal else { throw Failure.invalid }
-        let fd = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+        let fd = directory.map { openat($0, file.lastPathComponent, flags) } ?? Darwin.open(file.path, flags)
         guard fd >= 0 else {
             if errno == ENOENT { return .missing }
             throw Failure.invalid
@@ -418,7 +483,7 @@ struct RuntimePreferences: Sendable {
         let data = try JSONSerialization.data(withJSONObject: json, options: [.withoutEscapingSlashes])
         let candidate: Candidate = try Self.report(format: format, bytes: bytes, settings: data, includeProfile: false)
         guard candidate.status == "ok" else { throw Failure.invalid }
-        return Preview(original: next.original, data: data, settings: candidate.settings)
+        return Preview(original: next.original, data: data, settings: candidate.settings, folder: try folder())
     }
 
     @discardableResult
@@ -428,8 +493,9 @@ struct RuntimePreferences: Sendable {
     }
 
     func commit(_ preview: Preview) throws -> Saved {
-        let confirmed = try replace(preview.data, expected: preview.original) { try readFile() }
-        return Saved(snapshot: try snapshot(from: .bytes(confirmed)), effectiveMode: preview.settings.mode.value)
+        let saved = try replace(preview.data, expected: preview.original, approved: preview.folder) { try readFile(in: $0) }
+        return Saved(snapshot: try snapshot(from: .bytes(saved.data)), effectiveMode: preview.settings.mode.value,
+                     folder: saved.folder)
     }
 
     // Reuse the same no-follow, private regular-file and readback rules for host-only documents.
@@ -444,7 +510,7 @@ struct RuntimePreferences: Sendable {
     func replacePrivateDocument(_ data: Data, previous: Data?, limit: Int) throws {
         guard data.count <= limit else { throw Failure.invalid }
         _ = try replace(data, expected: previous.map(Contents.bytes) ?? .missing) {
-            try readFile(limit: limit, privateFile: true)
+            try readFile(limit: limit, privateFile: true, in: $0)
         }
     }
 
@@ -461,18 +527,19 @@ struct RuntimePreferences: Sendable {
         guard !data.isEmpty, data.count <= 65536 else { throw Failure.invalid }
         // The caller installs the validated session synchronously after rename. Nothing
         // may throw after that commit point, not even an inconclusive readback.
-        _ = try replace(data, expected: previous.map(Contents.bytes) ?? .missing, verifyReadback: false) {
+        _ = try replace(data, expected: previous.map(Contents.bytes) ?? .missing, verifyReadback: false) { directory in
             try validate()
-            return try readFile()
+            return try readFile(in: directory)
         }
     }
 
-    fileprivate func replace(_ data: Data, expected: Contents, verifyReadback: Bool = true,
-                             readBack: () throws -> Contents) throws -> Data {
+    fileprivate func replace(_ data: Data, expected: Contents, approved: Folder? = nil, verifyReadback: Bool = true,
+                             readBack: (Int32) throws -> Contents) throws -> (data: Data, folder: Folder) {
         guard isLocal else { throw Failure.invalid }
         var directory = file.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
+        let location = try approved ?? folder()
+        let (parent, bound) = try location.openForWrite(directory)
+        defer { _ = Darwin.close(parent) }
         if directory.lastPathComponent == "LocalPreferences" {
             let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
             guard attributes[.type] as? FileAttributeType == .typeDirectory,
@@ -482,31 +549,33 @@ struct RuntimePreferences: Sendable {
             try directory.setResourceValues(flags)
         }
         // Share the CLI's sidecar lock across host processes and atomic replacements.
-        let lock = Darwin.open(file.path + ".lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_EXLOCK, mode_t(0o600))
+        let name = file.lastPathComponent
+        let lock = openat(parent, name + ".lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_EXLOCK, mode_t(0o600))
         guard lock >= 0 else { throw errno == EWOULDBLOCK ? Failure.busy : Failure.invalid }
         defer { _ = Darwin.close(lock) }
         var info = stat()
         guard fstat(lock, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else { throw Failure.invalid }
-        guard try readBack() == expected else { throw Failure.conflict }
-        let temporary = directory.appendingPathComponent(UUID().uuidString)
-        let fd = Darwin.open(temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+        guard try readBack(parent) == expected, try folder() == bound else { throw Failure.conflict }
+        let temporary = UUID().uuidString
+        let fd = openat(parent, temporary, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
         guard fd >= 0 else { throw Failure.invalid }
-        defer { _ = Darwin.unlink(temporary.path) }
+        defer { _ = unlinkat(parent, temporary, 0) }
         let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         try output.write(contentsOf: data)
         try output.synchronize()
         try output.close()
-        guard try readBack() == expected else { throw Failure.conflict }
+        guard try readBack(parent) == expected, try folder() == bound else { throw Failure.conflict }
         if case .missing = expected {
-            guard renamex_np(temporary.path, file.path, UInt32(RENAME_EXCL)) == 0 else {
+            guard renameatx_np(parent, temporary, parent, name, UInt32(RENAME_EXCL)) == 0 else {
                 throw errno == EEXIST ? Failure.conflict : Failure.invalid
             }
         } else {
-            guard Darwin.rename(temporary.path, file.path) == 0 else { throw Failure.invalid }
+            guard renameat(parent, temporary, parent, name) == 0 else { throw Failure.invalid }
         }
-        if !verifyReadback { return data }
-        guard case let .bytes(confirmed)? = try? readBack(), confirmed == data else { throw Failure.unconfirmed }
-        return confirmed
+        if !verifyReadback { return (data, bound) }
+        guard case let .bytes(confirmed)? = try? readBack(parent), confirmed == data,
+              (try? folder()) == bound else { throw Failure.unconfirmed }
+        return (confirmed, bound)
     }
     #endif
 }
@@ -546,8 +615,8 @@ struct PolicySelections: Sendable {
             .appendingPathComponent("policy-\(sourceID).json"))
     }
 
-    private func read() throws -> RuntimePreferences.Contents {
-        try storage.readFile(limit: 65536 + 1024, privateFile: true)
+    private func read(in directory: Int32? = nil) throws -> RuntimePreferences.Contents {
+        try storage.readFile(limit: 65536 + 1024, privateFile: true, in: directory)
     }
 
     private static func encoded<T: Encodable>(_ value: T) throws -> Data {
@@ -585,8 +654,8 @@ struct PolicySelections: Sendable {
         guard previous.sourceID == sourceID, previous.choices != nil || choices.isEmpty else { throw Failure.invalid }
         let payload = try Self.payload(choices)
         let data = try Self.encoded(Record(version: 1, revision: UUID(), sourceID: sourceID, choices: choices))
-        let confirmed = try storage.replace(data, expected: previous.original, readBack: read)
-        return Snapshot(sourceID: sourceID, original: .bytes(confirmed), choices: choices, payload: payload)
+        let confirmed = try storage.replace(data, expected: previous.original) { try read(in: $0) }
+        return Snapshot(sourceID: sourceID, original: .bytes(confirmed.data), choices: choices, payload: payload)
     }
 }
 #endif

@@ -44,6 +44,7 @@ enum PreferenceBackup {
     struct Undo: Sendable {
         let session: UUID
         let revision: String
+        let folder: RuntimePreferences.Folder
         let keys: [PortablePreference]
         let previous: RuntimeSettings
         let temporary: RoutingModeOption?
@@ -66,6 +67,9 @@ enum PreferenceBackup {
         func recheck(_ context: ProfileSync.Context, snapshot: RuntimePreferences.Snapshot,
                      request: ProfileSyncRequest?, exchange: PreferenceNetwork.Exchange) async throws {
             try Task.checkCancellation()
+            if case .local(let preview) = publication {
+                guard try context.preferences.folder() == preview.folder else { throw RuntimePreferences.Failure.conflict }
+            }
             switch source {
             case .file(let document): try document.check(maximum: Int(CN_MAX_PREFERENCE_VAULT_BYTES))
             case .remote(let version):
@@ -106,6 +110,7 @@ enum PreferenceBackup {
                          context: ProfileSync.Context) async throws -> Review? {
         try Task.checkCancellation()
         try context.checkSource()
+        let folder = try context.preferences.folder()
         try context.preferences.check(snapshot)
         let keys = selection.preferenceKeys
         switch selection.action {
@@ -116,6 +121,7 @@ enum PreferenceBackup {
             try Task.checkCancellation()
             try context.checkSource()
             try context.preferences.check(snapshot)
+            guard try context.preferences.folder() == folder else { throw RuntimePreferences.Failure.conflict }
             try ProfileBackup.publish(sealed, to: selection)
             return nil
         case .restore:
@@ -125,7 +131,7 @@ enum PreferenceBackup {
             let selected = try JSONDecoder().decode(RuntimeSettings.self, from: data)
             let file = ProfileBackup.Revision(file: selection.url, digest: bytes.sha256Hex)
             return try prepare(keys: keys, selected: selected, snapshot: snapshot, context: context,
-                               source: .file(file), temporary: context.ticket.temporaryMode)
+                               source: .file(file), folder: folder, temporary: context.ticket.temporaryMode)
         }
     }
 
@@ -134,11 +140,12 @@ enum PreferenceBackup {
             throw RuntimePreferences.Failure.conflict
         }
         return try prepare(keys: history.keys, selected: history.previous, snapshot: snapshot, context: context,
-                           source: .undo, temporary: history.temporary)
+                           source: .undo, folder: history.folder, temporary: history.temporary)
     }
 
     static func prepare(keys: [PortablePreference], selected: RuntimeSettings, snapshot: RuntimePreferences.Snapshot,
-                        context: ProfileSync.Context, source: Review.Source, temporary: RoutingModeOption?) throws -> Review {
+                        context: ProfileSync.Context, source: Review.Source, folder: RuntimePreferences.Folder,
+                        temporary: RoutingModeOption?) throws -> Review {
         try Task.checkCancellation()
         var next = snapshot
         var previous = RuntimeSettings()
@@ -155,6 +162,9 @@ enum PreferenceBackup {
         }
         try context.checkSource()
         try context.preferences.check(snapshot)
+        guard preview.folder == folder, try context.preferences.folder() == folder else {
+            throw RuntimePreferences.Failure.conflict
+        }
         return Review(ticket: context.ticket, keys: keys, source: source, previous: previous,
                       selected: selected, publication: .local(preview), temporary: temporary)
     }
