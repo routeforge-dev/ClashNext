@@ -146,6 +146,38 @@ func replayDesktopBackups(at url: URL) throws {
 try replayDesktopBackups(at: URL(fileURLWithPath: fixturePath).deletingLastPathComponent()
     .appendingPathComponent("backup/desktop.json"))
 
+// Replay the independently produced CLI ciphertext, not a re-encrypted Swift copy.
+do {
+    struct PreferenceExports: Decodable {
+        struct Sample: Decodable {
+            let selected: Fields
+            let vault: [UInt8]
+        }
+        struct Fields: Decodable, Equatable {
+            let mode: String
+            let ipv6: Bool
+            let aaaa: Bool
+            enum CodingKeys: String, CodingKey { case mode, ipv6, aaaa = "dns.ipv6" }
+        }
+        let test_password: String
+        let samples: [String: Sample]
+    }
+    let path = URL(fileURLWithPath: fixturePath).deletingLastPathComponent().appendingPathComponent("backup/preferences.json")
+    let exports = try JSONDecoder().decode(PreferenceExports.self, from: Data(contentsOf: path))
+    for host in ["Windows", "Linux"] {
+        let sample = exports.samples[host]!
+        let vault = Data(sample.vault)
+        let key = exports.test_password
+        let full = preferenceDocument(vault, restore: true, select: ["mode", "ipv6", "dns.ipv6"], password: key)!
+        let restored = try JSONDecoder().decode(PreferenceExports.Fields.self, from: full)
+        precondition(restored == sample.selected && restored.aaaa != restored.ipv6)
+        let part = preferenceDocument(vault, restore: true, select: ["dns.ipv6"], password: key)!
+        let dns = try JSONDecoder().decode([String: Bool].self, from: part)
+        precondition(dns == ["dns.ipv6": restored.aaaa])
+        precondition(backupDocument(sample.vault, restore: true, password: key) == nil)
+        print("CN_PREFERENCES_DESKTOP_REPLAY_OK \(host)")
+    }
+}
 // Exchange actual files between the separately linked Swift ABI and the CLI.
 // Only generated test material is used. Neither the passphrase nor the profile
 // is placed in process arguments, CI output or an uploaded artifact.
