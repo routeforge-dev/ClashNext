@@ -129,6 +129,64 @@ fn preference_file_transfers_only_chosen_pins_and_rechecks_both_sides() {
 }
 
 #[test]
+fn preference_import_never_claims_a_profile_checkpoint_or_rollback_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    inputs(dir);
+    let dest = ["file", "--target", "prefs.cns"];
+    let preview = invoke(dir, "push", "left.json", "mode", None, &dest, PASSWORD, "demo", true);
+    invoke(dir, "push", "left.json", "mode", preview["revision"].as_str(), &dest, PASSWORD, "demo", true);
+    for name in ["source.yaml.sync.json", "source.yaml.bak"] {
+        let path = dir.join(name);
+        fs::remove_file(&path).unwrap();
+        let reject = || {
+            let error = invoke(dir, "pull", name, "mode", None, &dest, PASSWORD, "demo", false);
+            assert!(error.as_str().unwrap().contains("profile checkpoint and backup"));
+        };
+        reject();
+        assert!(!path.exists());
+        fs::write(&path, RIGHT).unwrap();
+        reject();
+        assert_eq!(fs::read_to_string(path).unwrap(), RIGHT);
+    }
+    assert_eq!(fs::read_to_string(dir.join("source.yaml")).unwrap(), PROFILE);
+}
+
+#[cfg(unix)]
+#[test]
+fn preference_review_binds_the_resolved_global_directory_even_for_identical_values() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    inputs(dir);
+    for name in ["a", "b"] {
+        let root = dir.join(name);
+        fs::create_dir(&root).unwrap();
+        fs::copy(dir.join("global.json"), root.join("global.json")).unwrap();
+    }
+    let link = dir.join("current");
+    symlink("a", &link).unwrap();
+    let run = |token: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cn"));
+        cmd.current_dir(dir).args(["sync", "preferences", "push", "--profile", "source.yaml", "--select", "mode",
+            "--settings-file", "left.json", "--global-settings-file", "current/global.json"]).env("CN_SYNC_PASSWORD", PASSWORD);
+        if let Some(token) = token { cmd.args(["--expect-revision", token]); } else { cmd.arg("--preview"); }
+        cmd.args(["file", "--target", "out.cns"]).output().unwrap()
+    };
+    let preview: Value = serde_json::from_slice(&run(None).stdout).unwrap();
+    let token = preview["revision"].as_str().unwrap();
+    fs::remove_file(&link).unwrap();
+    symlink("b", &link).unwrap();
+    let refused = run(Some(token));
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("review changed"));
+    assert!(!dir.join("out.cns").exists());
+    let fresh: Value = serde_json::from_slice(&run(None).stdout).unwrap();
+    assert!(run(fresh["revision"].as_str()).status.success());
+    unchanged(dir);
+}
+
+#[test]
 fn preference_desktop_exports_reject_cross_device_swap_and_keep_unselected_ipv6() {
     let fixture: Value = serde_json::from_str(include_str!("../../../fixtures/client-contract/backup/preferences.json")).unwrap();
     let password = fixture["test_password"].as_str().unwrap();
