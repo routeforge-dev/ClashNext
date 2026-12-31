@@ -10,12 +10,14 @@ import { DraftUndo, SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Sele
   readModules, RemoteModuleReview, reviewRewrites, RewriteReview } from '../entry/src/main/ets/SourceEdit.ts';
 import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, SAVED_PENDING,
   SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation, vpnBlockMessage, launchFailure,
-  stagedVpnBlock } from '../entry/src/main/ets/DnsSettings.ts';
+  stagedVpnBlock, preferenceSelection, PreferenceState } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
 import { cardDisplay, cardPolicy, MAX_AGE, publicationPhase, releasePhase, vpnReply } from '../entry/src/main/ets/ConnectionState.ts';
 import { CardRefresh } from '../entry/src/main/ets/widget/CardRefresh.ts';
-import { SyncSlot, syncStatus } from '../entry/src/main/ets/SyncSlot.ts';
-import { LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
+import { SyncCredentials, SyncSlot, syncStatus } from '../entry/src/main/ets/SyncSlot.ts';
+import { PreferenceCloud, SyncTarget } from '../entry/src/main/ets/PreferenceCloud.ts';
+import { BackupDocuments, PreferenceDocuments } from '../entry/src/main/ets/BackupDocuments.ts';
+import { certificateCurrent, LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
 import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
 import { checkAddress, SubscriptionBody, SUBSCRIPTION_LIMIT, REFRESH_INTERVAL, Subscriptions } from '../entry/src/main/ets/Subscriptions.ts';
 import { captureState, RequestInspector, requestDetail, requestReply, requestStatus,
@@ -994,7 +996,7 @@ test('VPN request projection is bounded, never reads private fields and rechecks
 const readyCa = fingerprint_sha256 => ({ status: 'ready', fingerprint_sha256, key_protected: true, identity_valid: true });
 
 test('HarmonyOS local CA: explicit creation, cancel, fingerprint-bound revoke and recreation with readback', async () => {
-  const ca = new LocalCertificate();
+  const ca = new LocalCertificate(() => 1000);
   const first = 'a'.repeat(64);
   const second = 'b'.repeat(64);
   let view;
@@ -1029,13 +1031,69 @@ test('HarmonyOS local CA: explicit creation, cancel, fingerprint-bound revoke an
   assert.match(view.message, /操作未确认.*私钥未受保护.*请勿信任/);
 });
 
+test('HarmonyOS local CA: 59999 ms, deadline, clock regression, queue delay and stale approvals', async () => {
+  const initial = { status: 'uninitialized' };
+  const ready = readyCa('a'.repeat(64));
+  const revoked = { status: 'revoked', revoked_sha256: ready.fingerprint_sha256 };
+  for (const [before, after] of [[initial, ready], [ready, revoked], [revoked, readyCa('b'.repeat(64))]]) {
+    let now = 1000;
+    const ca = new LocalCertificate(() => now);
+    let view;
+    const display = state => { view = state; };
+    const status = async () => JSON.stringify(before);
+    for (const elapsed of [60000, 60001, -1, NaN]) {
+      now = 1000;
+      await ca.refresh(status, display);
+      const review = ca.review();
+      assert.match(review.message, /60 秒/);
+      now += elapsed;
+      let dispatched = false;
+      await ca.confirm(review, async () => { dispatched = true; return status(); }, display);
+      assert.equal(dispatched, false);
+      assert.match(view.message, /过期/);
+      assert.equal(ca.review(), null);
+      now = 1000;
+      await ca.confirm(review, async () => { dispatched = true; return status(); }, display);
+      assert.equal(dispatched, false);
+      assert.match(view.message, /过期/);
+    }
+    await ca.refresh(status, display);
+    const queued = ca.review();
+    let writes = 0;
+    const call = async (text, opened) => {
+      if (JSON.parse(text).op !== 'status') {
+        if (!certificateCurrent(opened, now)) return '{ "status": "expired" }';
+        writes++;
+      }
+      return JSON.stringify(after);
+    };
+    now += 59999;
+    await ca.confirm(queued, (text, opened) => { now++; return call(text, opened); }, display);
+    assert.equal(writes, 0);
+    assert.match(view.message, /过期/);
+    await ca.refresh(status, display);
+    const abandoned = ca.review();
+    ca.reset(display);
+    await ca.confirm(abandoned, call, display);
+    assert.equal(writes, 0);
+    await ca.refresh(status, display);
+    const fresh = ca.review();
+    now += 59999;
+    await ca.confirm(fresh, call, display);
+    await ca.confirm(fresh, call, display);
+    assert.equal(writes, 1);
+    assert.equal(view.fingerprint, after.fingerprint_sha256 ?? after.revoked_sha256);
+    assert.doesNotMatch(view.message, /未确认|过期/);
+  }
+});
+
 test('HarmonyOS local CA: both creation and readback must confirm a protected identity even at the same fingerprint', async () => {
   const hash = 'd'.repeat(64);
   const ready = readyCa(hash);
   for (const field of ['key_protected', 'identity_valid']) {
     const unsafe = { ...ready, [field]: false };
     for (const [reply, status] of [[ready, unsafe], [unsafe, ready], [unsafe, unsafe], [ready, ready]]) {
-      const ca = new LocalCertificate();
+      const ca = new LocalCertificate(() => 1000);
       let view;
       const display = next => { view = next; };
       await ca.refresh(async () => '{"status":"uninitialized"}', display);
@@ -1048,7 +1106,7 @@ test('HarmonyOS local CA: both creation and readback must confirm a protected id
 });
 
 test('HarmonyOS local CA: replacement rejects old review, conflict requires new consent, late responses ignored', async () => {
-  const ca = new LocalCertificate();
+  const ca = new LocalCertificate(() => 1000);
   const first = '1'.repeat(64);
   const second = '2'.repeat(64);
   let view;
@@ -1079,7 +1137,7 @@ test('HarmonyOS local CA: replacement rejects old review, conflict requires new 
 });
 
 test('HarmonyOS local CA: reject malformed metadata, hide native errors and block missing revocation identity', async () => {
-  const ca = new LocalCertificate();
+  const ca = new LocalCertificate(() => 1000);
   let view;
   const display = state => { view = state; };
   for (const report of [readyCa('/secret'), readyCa('A'.repeat(64)), { status: 'revoked', revoked_sha256: null },
@@ -1246,6 +1304,92 @@ async function adoptSync(device, reply) {
   await operation.confirm(review, reply, offline);
 }
 
+// Exercise the review boundary with real files. Authentication and portable
+// YAML validation happen before this boundary in cn_profile_backup.
+function fileReview(t) {
+  const device = syncDevice(t);
+  const path = join(device.cache, 'selected.cns');
+  const read = async () => digest(readFileSync(path));
+  writeFileSync(path, 'first revision');
+  const before = { session: new ProfileSession(base, false), scope: sourceA, slot: '', temporary: false };
+  const after = { session: new ProfileSession(next.slice(0), false), scope: sourceB, slot: '', temporary: true };
+  const docs = new BackupDocuments();
+  const begin = async () => docs.review(after, await read(), digest);
+  return { device, path, read, before, after, docs, begin };
+}
+
+test('CN36-HARMONYOS document review refuses changed ciphertext, removal, cancellation and changed YAML', async t => {
+  const { path, read, before, after, docs, begin } = fileReview(t);
+  const review = await begin();
+  writeFileSync(path + '.new', 'new ciphertext for unchanged candidate');
+  renameSync(path + '.new', path);
+  await assert.rejects(docs.confirm(review, before, offline, read, digest, unexpected), /changed file/);
+  await assert.rejects(docs.confirm(review, before, offline, read, digest, unexpected), /expired/);
+  const missing = await begin();
+  rmSync(path);
+  await assert.rejects(docs.confirm(missing, before, offline, read, digest, unexpected), { code: 'ENOENT' });
+  writeFileSync(path, 'available again');
+  const abandoned = await begin();
+  const inFlight = docs.confirm(abandoned, before, offline, async () => { docs.cancel(); return read(); }, digest, unexpected);
+  await assert.rejects(inFlight, /changed review/);
+  const stale = await begin();
+  let valid = true;
+  await assert.rejects(docs.confirm(stale, before, () => valid, async () => { valid = false; return read(); }, digest, unexpected), /changed review/);
+  const edited = await begin();
+  new Uint8Array(after.session.data)[0] ^= 1;
+  await assert.rejects(docs.confirm(edited, before, offline, read, digest, unexpected), /changed review/);
+  assert.equal(docs.canUndo(before.session), false);
+  assert.equal(docs.canUndo(after.session), false);
+});
+
+test('CN36-HARMONYOS document undo survives a failed review and missing media, restores the managed source exactly once', async t => {
+  const { device, path, read, after, docs, begin } = fileReview(t);
+  await adoptSync(device, syncReply(base, 'remote-v1'));
+  const checkpoint = device.state();
+  const original = ProfileSession.reopen(base, digest, () => device.io.read(device.file(), 1024), offline);
+  const before = { session: original, scope: selectionScope('copy', 'work', sourceHash), slot: 'work', temporary: false };
+  let current = before;
+  const publish = source => { current = source; };
+  await docs.confirm(await begin(), current, offline, read, digest, publish);
+  assert.equal(current.session, after.session);
+  assert.equal(docs.canUndo(current.session), true);
+  assert.equal(docs.canUndo(new ProfileSession(current.session.data, false)), false);
+  const invalidated = await begin();
+  rmSync(path);
+  await assert.rejects(docs.confirm(invalidated, current, offline, read, digest, unexpected), { code: 'ENOENT' });
+  assert.equal(docs.canUndo(current.session), true);
+  const undo = docs.undo(current.session, digest);
+  await assert.rejects(docs.confirm(undo, current, offline, unexpected, digest, () => { throw Error('source changed'); }), /source changed/);
+  assert.equal(docs.canUndo(after.session), true);
+  const retry = docs.undo(current.session, digest);
+  await docs.confirm(retry, current, offline, unexpected, digest, publish);
+  assert.equal(current.session, original);
+  assert.equal(current.slot, 'work');
+  assert.equal(current.scope, before.scope);
+  assert.equal(current.session.managed(), true);
+  assert.equal(device.yaml(), decodePins(base));
+  assert.equal(device.state(), checkpoint);
+  assert.deepEqual(readdirSync(device.cache), []);
+  assert.throws(() => docs.undo(after.session, digest), /no previous/);
+  await assert.rejects(docs.confirm(retry, after, offline, unexpected, digest, unexpected), /expired/);
+});
+
+test('CN36-HARMONYOS first file restore has no phantom undo; a new selection invalidates pending confirmation', async t => {
+  const { read, before, after, docs, begin } = fileReview(t);
+  let current;
+  await docs.confirm(await begin(), undefined, offline, read, digest, source => { current = source; });
+  assert.equal(current.session, after.session);
+  assert.equal(docs.canUndo(current.session), false);
+  const old = await begin();
+  const fresh = await begin();
+  await assert.rejects(docs.confirm(old, before, offline, unexpected, digest, unexpected), /expired/);
+  await docs.confirm(fresh, before, offline, read, digest, source => { current = source; });
+  assert.equal(docs.canUndo(current.session), true);
+  docs.reset();
+  assert.equal(docs.canUndo(current.session), false);
+  assert.throws(() => docs.review(before, digest(base), digest), /invalid backup/);
+});
+
 test('CN36-HARMONYOS WebDAV and S3: two independent devices, cancel, confirm and offline undo retain the remote baseline', async t => {
   for (const provider of ['webdav', 's3']) {
     const a = syncDevice(t);
@@ -1305,6 +1449,62 @@ test('CN36-HARMONYOS WebDAV and S3: two independent devices, cancel, confirm and
   }
 });
 
+test('CN36-HARMONYOS account edits invalidate both secrets without dropping a newly typed account', () => {
+  const auth = new SyncCredentials();
+  auth.setUser('first');
+  auth.secret = 'service';
+  auth.password = 'vault';
+  auth.setUser('first');
+  assert.ok(auth.secret && auth.password);
+  auth.setUser('second');
+  assert.ok(auth.user === 'second' && !auth.secret && !auth.password);
+  auth.setUser('first');
+  assert.ok(!auth.secret && !auth.password);
+  auth.secret = 'replacement';
+  auth.password = 'new vault';
+  auth.clear();
+  assert.ok(!auth.user && !auth.secret && !auth.password);
+});
+
+test('CN36-HARMONYOS undo consumes the pair atomically and identical later edits cannot restore it', async t => {
+  for (const provider of ['webdav', 's3']) {
+    const d = syncDevice(t);
+    await adoptSync(d, syncReply(base, 'v1', provider));
+    await adoptSync(d, syncReply(next, 'v2', provider));
+    const state = d.state();
+    const generation = d.slot().directory();
+    const replace = d.io.replace;
+    for (const suffix of ['/profile.yaml', '/profile.yaml.sync.json', '/current']) {
+      const op = d.slot();
+      const undo = await op.begin('undo', unexpected, offline);
+      d.io.replace = (path, data) => {
+        if (path.endsWith(suffix)) throw new Error('disk full');
+        replace(path, data);
+      };
+      await assert.rejects(op.confirm(undo, unexpected, offline), /disk full/);
+      d.io.replace = replace;
+      assert.equal(d.slot().directory(), generation);
+      assert.equal(d.state(), state);
+      assert.equal(d.yaml(), decodePins(next));
+      assert.equal(readdirSync(join(d.files, 'sync-work')).filter(id => id.length === 36).length, 1);
+    }
+    const old = d.slot(), active = d.slot();
+    const stale = await old.begin('undo', unexpected, offline);
+    const current = await active.begin('undo', unexpected, offline);
+    await active.confirm(current, unexpected, offline);
+    assert.equal(d.yaml(), decodePins(base));
+    assert.equal(d.state(), state);
+    assert.equal(existsSync(d.file('.bak')), false);
+    d.edit(next);
+    await assert.rejects(old.confirm(stale, unexpected, offline), /stale/);
+    await assert.rejects(d.slot().begin('undo', unexpected, offline), /no previous version/);
+    assert.equal(d.yaml(), decodePins(next));
+    assert.equal(d.state(), state);
+    await adoptSync(d, syncReply(feedTwo, 'v3', provider));
+    assert.deepEqual((await d.slot().begin('undo', unexpected, offline)).candidate, next);
+  }
+});
+
 test('CN36-HARMONYOS conflict: empty-slot comparison is read-only, no force push, retry starts with a fresh snapshot', async t => {
   const d = syncDevice(t);
   await adoptSync(d, syncReply(base, 'v1'));
@@ -1340,6 +1540,35 @@ test('CN36-HARMONYOS conflict: empty-slot comparison is read-only, no force push
   assert.equal(d.state(), original);
   assert.equal(d.yaml(), decodePins(next));
   assert.deepEqual(readdirSync(d.cache), []);
+});
+
+test('CN36-HARMONYOS storage denial invalidates review without advancing the baseline or losing undo', async t => {
+  const denied = async () => syncStatus('{"code":"access_denied","error":"private-provider-response"}');
+  for (const provider of ['webdav', 's3']) {
+    const d = syncDevice(t);
+    await adoptSync(d, syncReply(base, 'v1', provider));
+    await adoptSync(d, syncReply(next, 'v2', provider));
+    const state = d.state();
+    for (const action of ['status', 'push', 'pull', 'compare']) {
+      const op = d.slot();
+      await assert.rejects(op.begin(action, denied, offline), /storage access denied/);
+      assert.ok(op.accessDenied());
+      assert.deepEqual([d.yaml(), d.state()], [decodePins(next), state]);
+      assert.deepEqual(readdirSync(d.cache), []);
+    }
+    const op = d.slot();
+    const review = await op.begin('pull', syncReply(feedOne, 'v3', provider), offline);
+    await assert.rejects(op.confirm(review, (dir, action) => action === 'status' ?
+      syncReply(feedOne, 'v3', provider)(dir, action) : denied(), offline), /storage access denied/);
+    assert.ok(op.accessDenied());
+    await assert.rejects(op.confirm(review, unexpected, offline), /expired/);
+    assert.deepEqual([d.yaml(), d.state()], [decodePins(next), state]);
+    const undo = d.slot();
+    const previous = await undo.begin('undo', unexpected, offline);
+    await undo.confirm(previous, unexpected, offline);
+    assert.deepEqual([d.yaml(), d.state()], [decodePins(base), state]);
+    assert.deepEqual(readdirSync(d.cache), []);
+  }
 });
 
 test('CN36-HARMONYOS stale confirmations: session, local YAML, sidecar, ETag and remote content are all bound', async t => {
@@ -1416,6 +1645,28 @@ test('CN36-HARMONYOS local publication failure and racing push preserve the last
   }, offline), /stale slot/);
   assert.equal(d.yaml(), decodePins(feedThree));
   assert.equal(d.state(), before);
+});
+
+test('CN36-HARMONYOS distinguishes simultaneous rule edits and reorder without disclosing lines', () => {
+  const report = JSON.parse(compare());
+  const describe = rules => SourceEdit.describe(JSON.stringify({ ...report, rules: { old_count: 3, new_count: 3, ...rules } }));
+  const edited = { added_lines: ['DOMAIN,private.test,DIRECT'], removed_lines: ['MATCH,REJECT'] };
+  for (const [rules, expected] of [
+    [{ equal: true, order_changed: false }, '未变'],
+    [{ equal: false, order_changed: false, ...edited }, '内容改变'],
+    [{ equal: false, order_changed: true, added_lines: [], removed_lines: [] }, '顺序改变'],
+    [{ equal: false, order_changed: true, ...edited }, '内容和顺序改变'],
+    [{ equal: false, order_changed: true, removed_lines: ['private.test'] }, '内容和顺序改变']
+  ]) {
+    const summary = describe(rules);
+    assert.ok(summary.includes(`规则数：3 → 3（${expected}）`));
+    assert.doesNotMatch(summary, /private|REJECT/);
+  }
+  assert.doesNotMatch(describe({}), /未变|改变/);
+  for (const invalid of [{ equal: true, ...edited }, { equal: true, order_changed: true }, { order_changed: 'false' },
+                          { new_count: -1 }, { removed_lines: 'private.test' }]) {
+    assert.throws(() => describe(invalid), /invalid diff/);
+  }
 });
 
 test('CN36-HARMONYOS privacy: diff reports same-count edits without names or raw provider errors', () => {
@@ -1869,6 +2120,229 @@ const report = {
   settings: { ...inheritedDns, ...origins({}), mode: { source: 'inherited', value: 'rule' }, 'dns.ipv6': { source: 'local', value: false } }
 };
 const preview = settings => settings.preview(base, bytes, () => JSON.stringify(report));
+
+function cloudForm(s3) {
+  const target = Object.assign(new SyncTarget(), { s3, endpoint: s3 ? 'https://storage.invalid' : 'https://storage.invalid/prefs.cns',
+    region: 'test-1', bucket: 'separate', objectKey: 'prefs.cns', pathStyle: true });
+  const auth = Object.assign(new SyncCredentials(), { user: 'example', secret: 'service-only', password: 'vault-only' });
+  return { target, auth, keys: ['dns.ipv6'], source: digest(base), session: 'local-session', vpn: 'offline' };
+}
+
+for (const s3 of [false, true]) {
+  test('CN39-HARMONYOS cloud ' + (s3 ? 'S3' : 'WebDAV') + ': selected push, target and session races, no replay', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+    for (const change of ['target', 'session', 'vpn', 'source', 'keys', 'account', 'expire', 'cancel', 'conflict',
+      'mixed', 'unchanged', 'same', 'pushed']) {
+      const form = cloudForm(s3);
+      const state = new PreferenceState('{"mixed-port":7891,"mode":"global","dns.ipv6":false}', sourceHash);
+      const calls = [];
+      const revision = sourceHash('remote');
+      const op = new PreferenceCloud(() => ({ ...form, state }), sourceHash, async raw => {
+        const req = JSON.parse(raw);
+        calls.push(req);
+        assert.equal(req.storage.action, 'push');
+        assert.equal(req.storage.provider, s3 ? 's3' : 'webdav');
+        assert.equal(req.storage.key, s3 ? 'prefs.cns' : '');
+        assert.equal(req.storage.path_style, s3);
+        assert.equal(req.local, '{"dns.ipv6":false}');
+        assert.match(req.context, /^[0-9a-f]{64}$/);
+        assert.deepEqual(req.selection, ['dns.ipv6']);
+        const selected = JSON.parse(req.local);
+        if (calls.length === 1) {
+          assert.equal('expect_revision' in req, false);
+          return JSON.stringify({ status: 'preview', applied: false, revision, before: change === 'same' ? selected : {},
+            selected, changed: change !== 'same' });
+        }
+        assert.deepEqual(req, { ...calls[0], expect_revision: revision });
+        if (change === 'mixed') return JSON.stringify({ status: 'pushed', error: 'failed', selected, applied: false });
+        return JSON.stringify({ status: change, selected, applied: false });
+      }, new PreferenceDocuments());
+      const review = await op.preview(true, unexpected);
+      if (change === 'same') {
+        assert.equal(review, undefined);
+        assert.equal(calls.length, 1);
+        continue;
+      }
+      assert.doesNotMatch(JSON.stringify(review), /storage|prefs.cns|example|only|mixed-port|global/);
+      if (change === 'target') {
+        if (s3) form.target.objectKey = 'other.cns';
+        else form.target.endpoint += '.other';
+      }
+      if (['session', 'vpn', 'source'].includes(change)) form[change] += '-changed';
+      if (change === 'keys') form.keys = ['mode'];
+      if (change === 'account') form.auth.setUser('other');
+      if (change === 'expire') t.mock.timers.tick(120000);
+      if (change === 'cancel') op.cancel();
+      if (change === 'pushed' || change === 'unchanged') assert.equal(await op.confirm(review, unexpected), change);
+      else await assert.rejects(op.confirm(review, unexpected));
+      await assert.rejects(op.confirm(review, unexpected), /expired/);
+      assert.equal(calls.length, ['pushed', 'unchanged', 'conflict', 'mixed'].includes(change) ? 2 : 1);
+    }
+  });
+}
+
+test('CN39-HARMONYOS cloud pull: disk races, denied access, verified publication and offline undo preserve checkpoint', async t => {
+  const device = syncDevice(t);
+  await adoptSync(device, syncReply(base, 'remote-v1'));
+  const checkpoint = device.state();
+  const path = join(device.files, 'dns-settings.json');
+  const read = () => new PreferenceState(existsSync(path) ? readFileSync(path, 'utf8') : undefined, sourceHash);
+  const docs = new PreferenceDocuments();
+  const candidate = value => value.preview(base, bytes, () => JSON.stringify({ ...report,
+    settings: { ...report.settings, ...origins(JSON.parse(value.json())),
+      'dns.ipv6': { source: value.mode === 'follow' ? 'inherited' : 'local', value: value.mode === 'on' } } }));
+  const save = review => {
+    let replaced = false;
+    review.before.settings.save(review.candidate, candidate, offline,
+      () => read().checked(replaced ? review.after : review.before.revision), text => {
+        device.io.replace(path, text);
+        replaced = true;
+      }, review.preview);
+    return true;
+  };
+  const original = '{"mixed-port":8080,"ipv6":true}';
+  for (const change of ['empty', 'disk', 'session', 'wrong values', 'applied', 'pulled', 'denied']) {
+    const form = cloudForm(false);
+    const before = read();
+    const selected = { 'dns.ipv6': change === 'denied' };
+    const op = new PreferenceCloud(() => ({ ...form, state: read() }), sourceHash, async raw => {
+      const req = JSON.parse(raw);
+      assert.equal(req.storage.action, 'pull');
+      assert.equal(req.local, change === 'denied' ? '{"dns.ipv6":false}' : '{}');
+      if (!req.expect_revision) return JSON.stringify({ status: 'preview', before: JSON.parse(req.local), selected,
+        applied: false, changed: true, revision: sourceHash('preview') });
+      if (change === 'empty') writeFileSync(path, '{}');
+      if (change === 'disk') writeFileSync(path, '{"mixed-port":8888}');
+      if (change === 'session') form.session += '-changed';
+      if (change === 'denied') return JSON.stringify({ status: 'pulled', code: 'access_denied', error: 'denied', selected, applied: false });
+      return JSON.stringify({ status: 'pulled', selected: change === 'wrong values' ? { 'dns.ipv6': true } : selected,
+        applied: change === 'applied' });
+    }, docs);
+    const review = await op.preview(false, candidate);
+    assert.equal(read().revision, before.revision);
+    if (change === 'pulled') {
+      assert.equal(await op.confirm(review, save), 'pulled');
+      assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { ...JSON.parse(original), 'dns.ipv6': false });
+      continue;
+    }
+    await assert.rejects(op.confirm(review, save), change === 'denied' ? /access_denied/ : /changed|invalid result/);
+    await assert.rejects(op.confirm(review, save), /expired/);
+    if (change === 'denied') {
+      assert.deepEqual(form.auth, new SyncCredentials());
+      assert.equal(docs.canUndo(), true);
+    }
+    if (change === 'empty' || change === 'disk') {
+      assert.equal(readFileSync(path, 'utf8'), change === 'empty' ? '{}' : '{"mixed-port":8888}');
+      writeFileSync(path, original);
+    } else assert.equal(read().revision, before.revision);
+  }
+  const undo = docs.undo(read(), candidate, sourceHash);
+  await docs.confirm(undo, () => ['dns.ipv6'], offline, unexpected, save);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), JSON.parse(original));
+  assert.equal(docs.canUndo(), false);
+  assert.deepEqual(device.state(), checkpoint);
+});
+
+test('CN39-HARMONYOS preferences distinguish false from inheritance and reject unselected fields', () => {
+  const state = DnsSettings.parse('{"mixed-port":7891,"dns.ipv6":false,"dns.listen":"127.0.0.1:1053"}');
+  const keys = ['mode', 'dns.ipv6'];
+  assert.equal(state.preferences(keys, false), '{"dns.ipv6":false}');
+  assert.equal(state.preferences(['dns.ipv6']), '{"dns.ipv6":false}');
+  assert.throws(() => state.preferences(keys), /inherited/);
+  for (const invalid of [[], ['mode', 'mode'], ['mixed-port'], ['dns.listen'], ['dns.nameserver'], ['allow-lan'], ['__proto__']]) {
+    assert.throws(() => preferenceSelection(invalid), /selection/);
+    assert.throws(() => state.preferences(invalid), /selection/);
+    assert.throws(() => state.withPreferences(invalid, '{}'), /selection/);
+  }
+  for (const patch of ['{}', '{"mode":"rule","ipv6":false}', '{"mode":"rule","mixed-port":1}',
+    '{"mode":"rule","mode":"direct"}', '{"mode":"follow"}', '{"mode":false}']) {
+    assert.throws(() => state.withPreferences(['mode'], patch));
+  }
+  const applied = state.withPreferences(keys, '{"mode":"direct","dns.ipv6":true}');
+  assert.deepEqual(JSON.parse(applied.json()), { 'mixed-port': 7891, 'dns.ipv6': true, mode: 'direct', 'dns.listen': '127.0.0.1:1053' });
+  assert.equal(applied.withPreferences(keys, state.preferences(keys, false), true).json(), state.json());
+});
+
+test('CN39-HARMONYOS pending preferences expire and reject cancellation, changed session or selection during read', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const docs = new PreferenceDocuments();
+  const state = new PreferenceState(undefined, sourceHash);
+  const keys = () => ['dns.ipv6'];
+  const begin = () => docs.review(state, keys(), '{"dns.ipv6":false}', 'file-a', preview, sourceHash);
+  let session = true;
+  let selected = keys();
+  for (const change of [() => docs.cancel(), () => { session = false; }, () => { selected = ['ipv6']; },
+    () => t.mock.timers.tick(120000)]) {
+    session = true;
+    selected = keys();
+    const pending = begin();
+    await assert.rejects(docs.confirm(pending, () => selected, () => session,
+      async () => { change(); return 'file-a'; }, unexpected), /changed preference review/);
+    await assert.rejects(docs.confirm(pending, keys, offline, unexpected, unexpected), /expired/);
+    assert.equal(docs.canUndo(), false);
+  }
+  const old = begin();
+  const fresh = begin();
+  await assert.rejects(docs.confirm(old, keys, offline, unexpected, unexpected), /expired/);
+  await assert.rejects(docs.confirm(fresh, keys, offline, async () => 'file-a', () => false), /save failed/);
+  assert.equal(docs.canUndo(), false);
+});
+
+test('CN39-HARMONYOS settings versions guard missing versus empty, external edits and undo without media', async t => {
+  const device = syncDevice(t);
+  await adoptSync(device, syncReply(base, 'remote-v1'));
+  const checkpoint = device.state();
+  const path = join(device.files, 'dns-settings.json');
+  const media = join(device.cache, 'selected.cns');
+  writeFileSync(media, 'selected ciphertext');
+  const file = async () => digest(readFileSync(media));
+  const read = () => new PreferenceState(existsSync(path) ? readFileSync(path, 'utf8') : undefined, sourceHash);
+  const docs = new PreferenceDocuments();
+  const keys = () => ['dns.ipv6'];
+  const candidate = value => value.preview(base, bytes, () => JSON.stringify({ ...report,
+    settings: { ...report.settings, ...origins(JSON.parse(value.json())),
+      'dns.ipv6': { source: value.mode === 'follow' ? 'inherited' : 'local', value: value.mode === 'on' } } }));
+  const begin = async () => docs.review(read(), keys(), '{"dns.ipv6":false}', await file(), candidate, sourceHash);
+  const save = review => {
+    let replaced = false;
+    review.before.settings.save(review.candidate, candidate, offline,
+      () => read().checked(replaced ? review.after : review.before.revision), text => {
+        device.io.replace(path, text);
+        replaced = true;
+      }, review.preview);
+    return true;
+  };
+  const missing = await begin();
+  writeFileSync(path, '{}');
+  await assert.rejects(docs.confirm(missing, keys, offline, file, save), /stale settings/);
+  const empty = await begin();
+  rmSync(path);
+  await assert.rejects(docs.confirm(empty, keys, offline, file, save), /stale settings/);
+  assert.equal(existsSync(path), false);
+  const changed = await begin();
+  const before = { 'mixed-port': 8000, ipv6: true };
+  writeFileSync(path, JSON.stringify(before));
+  await assert.rejects(docs.confirm(changed, keys, offline, file, save), /stale settings/);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), before);
+  const reordered = await begin();
+  writeFileSync(path, '{"ipv6":true,"mixed-port":8000}');
+  await assert.rejects(docs.confirm(reordered, keys, offline, file, save), /stale settings/);
+  await docs.confirm(await begin(), keys, offline, file, save);
+  const applied = readFileSync(path, 'utf8');
+  assert.deepEqual(JSON.parse(applied), { ...before, 'dns.ipv6': false });
+  rmSync(media);
+  const undo = docs.undo(read(), candidate, sourceHash);
+  writeFileSync(path, '{"mixed-port":8080}');
+  await assert.rejects(docs.confirm(undo, keys, offline, unexpected, save), /stale settings/);
+  assert.throws(() => docs.undo(read(), candidate, sourceHash), /stale settings/);
+  assert.equal(readFileSync(path, 'utf8'), '{"mixed-port":8080}');
+  device.io.replace(path, applied);
+  await docs.confirm(docs.undo(read(), candidate, sourceHash), keys, offline, unexpected, save);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), before);
+  assert.equal(docs.canUndo(), false);
+  assert.equal(device.state(), checkpoint);
+  assert.equal(device.yaml(), decode(base));
+});
 
 test('local DNS retains false, omits inherited keys and clears upstreams independently', () => {
   for (const [mode, expected] of [['follow', {}], ['on', { 'dns.ipv6': true }], ['off', { 'dns.ipv6': false }]]) {

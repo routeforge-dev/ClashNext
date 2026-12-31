@@ -122,6 +122,28 @@ const MAPS = ['hosts', 'dns.nameserver-policy'];
 const SCALARS = ['dns.listen', 'dns.fake-ip-range', 'dns.fake-ip-range6', 'dns.enhanced-mode'];
 const ADVANCED = FLAGS.concat(LISTS, MAPS, SCALARS);
 
+export interface PreferenceField {
+  key: string;
+  label: string;
+}
+
+export const PREFERENCE_FIELDS: PreferenceField[] = [
+  { key: 'mode', label: '路由模式' },
+  { key: 'ipv6', label: '节点 IPv6' },
+  { key: 'dns.ipv6', label: 'DNS IPv6 解析' },
+  { key: 'dns.enhanced-mode', label: 'DNS 解析模式' },
+  { key: 'dns.x-clashnext-exclude-simple-hostnames', label: '排除单段主机名' }
+];
+
+export function preferenceSelection(keys: string[]): string {
+  if (!keys.length || keys.length > PREFERENCE_FIELDS.length || keys.some((key: string, index: number) =>
+    keys.indexOf(key) !== index || !PREFERENCE_FIELDS.some((field: PreferenceField) => field.key === key))) {
+    throw new Error('invalid preference selection');
+  }
+  // Even the full list of unique allowlisted ASCII names fits in 512 UTF-8 bytes.
+  return JSON.stringify(keys);
+}
+
 export interface OverrideField {
   key: string;
   value: string;
@@ -383,6 +405,33 @@ export class DnsSettings {
     return JSON.stringify(values);
   }
 
+  // Never use the effective runtime values here. An absent key means inheritance,
+  // and only undo may restore absence. The worker receives this projection only.
+  preferences(keys: string[], requireAll: boolean = true): string {
+    preferenceSelection(keys);
+    const values = JSON.parse(this.json()) as Record<string, SettingValue>;
+    const selected: Record<string, SettingValue> = {};
+    for (const key of keys) {
+      if (values[key] !== undefined) selected[key] = values[key];
+      else if (requireAll) throw new Error('inherited preference');
+    }
+    return JSON.stringify(selected);
+  }
+
+  withPreferences(keys: string[], patch: string, undo: boolean = false): DnsSettings {
+    preferenceSelection(keys);
+    const selected = JSON.parse(patch) as Record<string, SettingValue>;
+    if (!selected || typeof selected !== 'object' || Array.isArray(selected) || JSON.stringify(selected) !== patch ||
+        Object.keys(selected).some((key: string) => !keys.includes(key))) throw new Error('invalid preference patch');
+    const values = JSON.parse(this.json()) as Record<string, SettingValue>;
+    for (const key of keys) {
+      if (selected[key] !== undefined) values[key] = selected[key];
+      else if (undo) delete values[key];
+      else throw new Error('missing preference');
+    }
+    return DnsSettings.parse(JSON.stringify(values));
+  }
+
   static parse(text: string): DnsSettings {
     const values = JSON.parse(text) as Record<string, SettingValue>;
     if (!values || typeof values !== 'object' || Array.isArray(values) || JSON.stringify(values) !== text) {
@@ -490,5 +539,22 @@ export class DnsSettings {
     replace(text);
     if (read().json() !== text) throw new Error('settings readback failed');
     return next;
+  }
+}
+
+// Bind reviews to the exact saved bytes, not the normalized editor model. A
+// newly created empty object still conflicts with a previously absent file.
+export class PreferenceState {
+  readonly settings: DnsSettings;
+  readonly revision: string;
+
+  constructor(text: string | undefined, digest: (text: string) => string) {
+    this.settings = text === undefined ? new DnsSettings() : DnsSettings.parse(text);
+    this.revision = text === undefined ? '' : digest(text);
+  }
+
+  checked(expected: string): DnsSettings {
+    if (expected !== this.revision) throw new Error('stale settings');
+    return this.settings;
   }
 }
