@@ -268,6 +268,46 @@ def check_live_rule_traffic():
     fixture.app('断开 VPN')
 
 
+def shortcut_disconnect(entry, choice):
+    # The text is a child of a Compose button, not its touch target. Observe
+    # both actual buttons in the same settled dialog, then tap exactly once.
+    deadline = time.monotonic() + 35
+    previous = None
+    while time.monotonic() < deadline:
+        nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+        if not any(fixture.label(n) == '是否断开连接？' for n in nodes):
+            previous = None
+            continue
+        actions = {}
+        for node in nodes:
+            if node.get('clickable') != 'true' or node.get('enabled') != 'true':
+                continue
+            labels = {fixture.label(n) for n in node.iter('node')} & {'取消', '断开连接'}
+            if len(labels) == 1:
+                label = labels.pop()
+                if label in actions:
+                    raise RuntimeError(f'{entry}: ambiguous disconnect action')
+                actions[label] = node
+        if len(actions) != 2:
+            previous = None
+            continue
+        pair = [tuple(map(int, re.findall(r'-?\d+', actions[k].get('bounds')))) for k in ('取消', '断开连接')]
+        if pair != previous:
+            previous = pair
+            continue
+        # Each shortcut is exercised at the restored 360 dpi (48 dp = 108 px).
+        if any(x < 0 or y < 0 or min(r - x, b - y) < 108 for x, y, r, b in pair) or pair[0][2] > pair[1][0]:
+            raise RuntimeError(f'{entry}: clipped or overlapping disconnect actions: {pair}')
+        if entry == 'widget':
+            name = 'cancel' if choice == '取消' else 'confirm'
+            (SYSTEM_CONTROLS / f'widget-dialog-{name}.png').write_bytes(
+                subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
+        fixture.tap(actions[choice])
+        print(f'Shortcut dialog: {entry} / {choice}, one tap, bounds={pair}', flush=True)
+        return
+    raise RuntimeError(f'{entry}: missing stable disconnect actions')
+
+
 def exercise_notification_actions():
     fixture.app('便携终端')
     tap_vpn_action('路由模式')
@@ -276,15 +316,13 @@ def exercise_notification_actions():
     fixture.click('首页')
     fixture.app('VPN 已连接')
     tap_vpn_action('断开')
-    fixture.app('是否断开连接？')
-    fixture.click('取消')
+    shortcut_disconnect('notification', '取消')
     fixture.app('VPN 已连接')
     check_live_rule_traffic()
     print('VPN notification: applied rule in Policy, cancelled disconnect and traced packet echo verified', flush=True)
 
     tap_vpn_action('断开')
-    fixture.app('是否断开连接？')
-    fixture.click('断开连接')
+    shortcut_disconnect('notification', '断开连接')
     fixture.app('VPN 已停止 / 未连接 / 增强模式')
     fixture.app('路由模式 / 未运行', scroll=True)
     deadline = time.monotonic() + 15
@@ -337,15 +375,13 @@ def exercise_live_tile():
     try:
         adb('shell', 'cmd', 'statusbar', 'add-tile', component)
         open_tile('断开', '增强模式 · 规则')
-        fixture.app('是否断开连接？')
-        fixture.click('取消')
+        shortcut_disconnect('tile', '取消')
         fixture.app('VPN 已连接')
         # SystemUI collapses asynchronously. Return through the notification and
         # wait for the connected home surface before expanding the next shade.
         check_vpn_notification('增强模式 · 规则', open_home=True)
         open_tile('断开', '增强模式 · 规则')
-        fixture.app('是否断开连接？')
-        fixture.click('断开连接')
+        shortcut_disconnect('tile', '断开连接')
         fixture.app('VPN 已停止')
         open_tile('连接', '未连接')
         fixture.app('VPN 已连接')
@@ -381,7 +417,8 @@ def launcher_widget(mode=None, *, from_app=True):
         nodes = fixture.tree()
         desktop = [n for n in nodes if launcher(n)]
         if not desktop:
-            status = 'workspace not visible'
+            dialog = any(n.get('package') == fixture.PACKAGE and fixture.label(n) == '是否断开连接？' for n in nodes)
+            status = 'disconnect dialog still visible' if dialog else 'workspace not visible'
             continue
         views = {n.get('content-desc'): n for n in nodes if n.get('content-desc') and
                  (launcher(n) or n.get('package') == fixture.PACKAGE)}
@@ -425,7 +462,7 @@ def launcher_widget(mode=None, *, from_app=True):
             print(f'Launcher3 workspace: {state} / {policy}, page gestures={scans}', flush=True)
             return {'home': home, 'button': button, 'details': details}
         time.sleep(.3)
-    if desktop:
+    if desktop or status == 'disconnect dialog still visible':
         (SYSTEM_CONTROLS / 'widget-timeout.png').write_bytes(
             subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
     raise RuntimeError(f'Missing Launcher3 widget: {state} / {action} / {policy}; {status}, page gestures={scans}')
@@ -459,8 +496,7 @@ def exercise_live_widget():
             (SYSTEM_CONTROLS / 'widget-rule-reconnected.png').write_bytes(
                 subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
         fixture.tap(widget['button'])
-        fixture.app('是否断开连接？')
-        fixture.click(choice)
+        shortcut_disconnect('widget', choice)
 
     def check_live():
         launcher_widget('规则', from_app=False)
