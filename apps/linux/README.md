@@ -28,7 +28,7 @@ For a WebDAV or S3 preference update, select the same set of keys as the existin
 
 For a removable drive or a folder managed by your own storage provider, select **加密文件**. Enter an absolute `.cns` path in an existing directory and a separate backup password. **新建加密备份** creates a new `CNS1` file containing only the applied Clash YAML. It never replaces a file. Use a new name for each backup. Wait for the provider to finish copying the file before opening it on another device. Symbolic links and multiply linked files are not accepted.
 
-If a drive or folder is replaced after previewing a preference import or export, review it again, even if the new folder has the same path and the file contents match. Offline undo does not require the drive.
+If the backup or local settings folder is replaced after previewing a preference import or export, review it again, even if the new folder has the same path and the file contents match. Offline undo does not require the backup drive, but it does require the original settings folder and the saved version.
 
 **打开并审阅** accepts a `.cns` extension in any letter case. It authenticates the backup (up to 8 MiB of YAML) and shows the differences. **确认采用此版本** checks the file again before switching the disconnected session. A changed file, invalid password or cancellation leaves the session unchanged. To open the last confirmed local copy or undo a restore, enter the same path without a password; the original drive need not be connected.
 
