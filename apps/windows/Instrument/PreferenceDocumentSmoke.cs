@@ -161,6 +161,16 @@ public sealed partial class MainWindow
         Check(adopted.Matches(DnsFile) && dns.HasSameValues(adopted) && previousPreferences != null && !runtime.Running &&
             SyncSlot.Hash(file).Equals(sample.GetProperty("vault_sha256").GetString(), StringComparison.OrdinalIgnoreCase), "desktop subset");
         File.Delete(file);
+        await Toggle(mode);
+        Check(PreferenceExport.IsEnabled && SelectedPreferences().Length == 2, "return selection");
+        await TransferPreferences(true, file, passphrase, SelectedPreferences(), Accept);
+        var digest = SyncSlot.Hash(file).ToLowerInvariant();
+        Check(PreferenceReport.Text.Contains("已核对 2 项") && digest != sample.GetProperty("vault_sha256").GetString() &&
+            adopted.Matches(DnsFile) && previousPreferences != null, "export changed adoption or replayed input");
+        if (Environment.GetEnvironmentVariable("CN_PREFERENCE_RETURNS") is string directory)
+            File.Move(file, Path.Combine(directory, $"return-{host}-{digest}.cns"));
+        else File.Delete(file);
+        await Toggle(mode);
         await UndoPreferences(Accept);
         Check(receiver.Matches(DnsFile) && dns.HasSameValues(receiver) && previousPreferences == null, "offline desktop undo");
         await Toggle(dnsChoice);
