@@ -272,12 +272,29 @@ struct PortableSegment<Value: Hashable>: View {
     }
 }
 
-struct PortableTabBar: View {
-    @Binding var selection: Int
+struct PortableTabBar: View, Equatable {
+    let store: ClashNextStore
+    let selection: Int
     let enhanced: Bool
-    let action: (Int) -> Void
+    @Binding var policyPage: PortablePolicyPage
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var scheme
+
+    // Keep a press mounted across traffic samples. Read current capabilities
+    // on activation rather than capturing a former session's destination.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.store === rhs.store && lhs.selection == rhs.selection && lhs.enhanced == rhs.enhanced
+    }
+
+    private func select(_ index: Int) {
+        if index == 5 {
+            guard let entry = PortableCapabilities(store).entry else { return }
+            store.selectedSection = entry
+        } else {
+            if index == 1 { policyPage = .groups }
+            store.selectedCompactTab = index
+        }
+    }
 
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
@@ -308,7 +325,7 @@ struct PortableTabBar: View {
     private func item(_ index: Int, _ title: String, _ icon: PortableIcon) -> some View {
         let selected = selection == index || (selection == 4 && index == 3)
         let palette = InstrumentPalette(isDark: scheme == .dark)
-        return Button { action(index) } label: {
+        return Button { select(index) } label: {
             VStack(spacing: 4) {
                 icon.glyph
                 Text(title).font(InstrumentType.text(.footnote).weight(selected ? .heavy : .medium))
@@ -317,8 +334,10 @@ struct PortableTabBar: View {
             .foregroundStyle(selected ? InstrumentPalette.onSignal : palette.ink(icon.section))
             .padding(.horizontal, 4).frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
             .background { if selected { PortablePlate(shape: InstrumentCut()) } }
+            .contentShape(Rectangle())
         }
         .buttonStyle(PortablePress()).accessibilityLabel(title).accessibilityIdentifier(title)
+        .accessibilityActivationPoint(UnitPoint.center)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
