@@ -70,16 +70,20 @@ jobs:
             fi
           done
           if (( best > 0 )); then
-            # Hosted runners also use mirror+file: URIs. Replace the archive
-            # field, keeping the security stanza, suites and Signed-By intact.
-            archive="https://$mirror/ubuntu/"
-            awk -v archive="$archive" '
-              BEGIN { RS = ""; ORS = "\n\n" }
-              /(^|\n)Suites:[ \t]+noble([ \t]|\n|$)/ { sub(/URIs:[^\n]+/, "URIs: " archive) }
-              { print }
-            ' "$sources" > "$RUNNER_TEMP/ubuntu.sources"
+            # Use an isolated deb822 source for the pinned Ubuntu 24.04 runner.
+            # Its system configuration can point to a mirror list rather than a URL.
+            test "$(lsb_release -sc)" = noble
+            test "$(dpkg --print-architecture)" = amd64
+            keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+            test -s "$keyring"
             sources="$RUNNER_TEMP/ubuntu.sources"
-            grep -Fxq "URIs: $archive" "$sources"
+            ubuntu_source() {
+              printf 'Types: deb\nURIs: https://%s/ubuntu/\nSuites: %s\n' "$1" "$2"
+              printf 'Components: main restricted universe multiverse\nSigned-By: %s\n\n' "$keyring"
+            }
+            ubuntu_source "$mirror" 'noble noble-updates noble-backports' > "$sources"
+            ubuntu_source security.ubuntu.com noble-security >> "$sources"
+            grep -Fxq "URIs: https://$mirror/ubuntu/" "$sources"
             echo "Selected Ubuntu archive: $mirror"
           fi
           grep -E '^(URIs|Suites): ' "$sources"
