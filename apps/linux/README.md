@@ -2,6 +2,8 @@
 
 In 设置 → 本机证书, choose 刷新证书状态 to inspect the local certificate. Creating or revoking requires a separate confirmation; cancel to leave the certificate unchanged. Creation neither installs nor activates it. The creation response and the next status check must both confirm the same new fingerprint, a protected key and a valid identity. If **创建未确认** or a protection warning appears, do not trust the certificate. Check the entire fingerprint before revoking it. If the identity changed, refresh and review it again.
 
+Confirm within 60 seconds. Switching pages or losing window focus invalidates the review. Refresh before trying again; a queued change cannot use an expired approval.
+
 Revoking a certificate here does not remove trust from the system or browsers. Keep the private `clashnext-certificates` directory under `$XDG_STATE_HOME` (default `~/.local/state`) out of backups and sync jobs.
 
 Opening the managed source or field editor rereads the saved profile without changing the active session. A missing or invalid document blocks editing. If the file changes while a draft is open, saving refuses to overwrite it. Discard the draft and reopen the editor to review the replacement.
