@@ -10,7 +10,7 @@ struct CompactPhoneInstrumentView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
-    private struct DisconnectReview: Identifiable {
+    private struct DisconnectReview {
         let id = UUID()
         let target: ConnectionSwitchTarget
     }
@@ -40,6 +40,15 @@ struct CompactPhoneInstrumentView: View {
         store.selectedSection = page.section
     }
 
+    private func requestDisconnect(_ target: ConnectionSwitchTarget) {
+        guard pendingDisconnect == nil, target.phase == .on, store.selectedCompactTab == 0,
+              target == store.connectionTarget else { return }
+        pendingDisconnect = DisconnectReview(target: target)
+        #if DEBUG && targetEnvironment(simulator)
+        print("CN_COMPACT_DISCONNECT_REQUESTED")
+        #endif
+    }
+
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         // Mount exactly one interactive tree. TabView and NavigationStack may
@@ -57,15 +66,29 @@ struct CompactPhoneInstrumentView: View {
                     Task { await store.activateConnectionSwitch(review.target) }
                 }
                 .transition(.identity)
+                #if DEBUG && targetEnvironment(simulator)
+                .onAppear { print("CN_COMPACT_DISCONNECT_PRESENTED") }
+                #endif
             } else {
                 workbench(palette).transition(.identity)
             }
         }
         .onChange(of: store.connectionTarget) { _, latest in
-            if let review = pendingDisconnect, latest != review.target { pendingDisconnect = nil }
+            if let review = pendingDisconnect, latest != review.target {
+                #if DEBUG && targetEnvironment(simulator)
+                print("CN_COMPACT_DISCONNECT_TARGET_CHANGED")
+                #endif
+                pendingDisconnect = nil
+            }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { pendingDisconnect = nil; returnToConnection = false }
+            if phase != .active {
+                #if DEBUG && targetEnvironment(simulator)
+                if pendingDisconnect != nil { print("CN_COMPACT_DISCONNECT_INACTIVE") }
+                #endif
+                pendingDisconnect = nil
+                returnToConnection = false
+            }
         }
         .onChange(of: store.snapshot?.traffic.daily?.date) { _, _ in highlightedPolicy = nil }
         .sheet(isPresented: $subscriptionsOpen) { SubscriptionPlane(store: store) }
@@ -115,7 +138,7 @@ struct CompactPhoneInstrumentView: View {
                         }
                         PortableHome(store: store, width: min(area.size.width, homeWidth),
                                      showPolicy: showPolicy, subscriptions: { subscriptionsOpen = true },
-                                     requestDisconnect: { pendingDisconnect = DisconnectReview(target: $0) },
+                                     requestDisconnect: requestDisconnect,
                                      expanded: $legendExpanded, highlighted: $highlightedPolicy,
                                      dimension: $trafficDimension, restoreFocus: $returnToConnection)
                     }

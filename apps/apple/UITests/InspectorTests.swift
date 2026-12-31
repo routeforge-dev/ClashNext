@@ -830,6 +830,15 @@ final class InspectorTests: XCTestCase {
             return XCTFail("No enabled disconnect switch at \(toggle.frame)")
         }
         XCTAssertEqual(badge.label, endpointBefore)
+        if !wide {
+            let frame = toggle.frame
+            XCTAssertTrue(app.frame.contains(frame))
+            XCTAssertGreaterThanOrEqual(min(frame.width, frame.height), minimumTouchExtent)
+            XCTAssertLessThan(app.staticTexts["home-classification"].firstMatch.frame.maxY, frame.minY)
+            XCTAssertEqual(toggle.label, "断开")
+            XCTAssertEqual(toggle.value as? String, "仅本地端口，已连接")
+            capture("Disconnect-before-touch", app: app)
+        }
         toggle.tap()
         // A regular-width iPad presents a native popover. Exclude its anchor button.
         let confirm = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "断开连接", "toggle-local-runtime")).firstMatch
@@ -845,6 +854,9 @@ final class InspectorTests: XCTestCase {
             XCTAssertFalse(app.buttons["home-settings"].firstMatch.exists)
             XCTAssertFalse(app.buttons["首页"].firstMatch.exists)
             XCTAssertTrue(app.buttons["取消"].firstMatch.isHittable)
+            XCTAssertFalse(app.buttons["home-policy-legend"].firstMatch.exists)
+            XCTAssertTrue(app.staticTexts["是否断开连接？"].firstMatch.exists)
+            print("CN_COMPACT_DISCONNECT_SINGLE_TOUCH_OK")
         }
         capture(wide ? "Wide-disconnect" : "Portable-disconnect", app: app)
         confirm.tap()
