@@ -96,6 +96,7 @@ public sealed partial class MainWindow
         var rows = next?["requests"] as JsonArray;
         next?.Remove("requests");
         sample = next;
+        sampleSession = runtime.SessionId;
         if (!runtime.Running || CaptureReading == false || requestGrant != runtime.SessionId)
         {
             if (requestGrant != null) ClearRequests();

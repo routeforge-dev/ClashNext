@@ -311,6 +311,8 @@ public sealed partial class MainWindow
         }
     }
 
+    private int? observedWarnings;
+
     private void PaintHub()
     {
         UpdateDestinations();
@@ -369,7 +371,7 @@ public sealed partial class MainWindow
         SetReadout(UdpCount, complete ? active!.Count(c => string.Equals((string?)c?["network"], "udp", StringComparison.OrdinalIgnoreCase)).ToString("N0") : Unsampled);
         PaintLiveRows();
         int warnings = (availability.Unavailable > 0 ? 1 : 0) + (exits.Failed > 0 ? 1 : 0) + (exits.Mismatches > 0 ? 1 : 0);
-        SetWing("diag", availability.Observed == 0 && exits.Verified + exits.Stale + exits.Failed == 0 ? Unsampled : warnings.ToString());
+        observedWarnings = availability.Observed == 0 && exits.Verified + exits.Stale + exits.Failed == 0 ? null : warnings;
         HealthReadings.Text = $"01　内核 │ {(runtime.Running ? "运行中" : "未连接")}\n02　节点 │ {summary}\n03　出口 │ {ExitCounts.Text}\n04　规则 │ {HeroRules.Text}";
         EventTimeline.Text = sample?["events"] is JsonArray { Count: > 0 } events ? string.Join("\n", events.OfType<JsonObject>().Reverse().Take(12)
             .Select(item => $"{DateTimeOffset.FromUnixTimeMilliseconds((long)item["unix_ms"]!).ToLocalTime():HH:mm:ss} │ {EventName((string?)item["kind"])}")) : "还没有本次连接的事件。";
