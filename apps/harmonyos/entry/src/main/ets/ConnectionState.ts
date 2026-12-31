@@ -10,6 +10,8 @@ export function fresh(sampled: number, now: number): boolean {
 export interface VpnPublication {
   session: string;
   sampled: number;
+  startedAt?: number;
+  guard?: string;
   launchId?: string;
   phase: string;
   block?: string;
@@ -25,6 +27,40 @@ export function publicationPhase(record: VpnPublication, now: number): string {
   if (!fresh(record.sampled, now)) return '采样已过期';
   if (record.phase === '已连接' || record.phase === '正在连接' || record.phase === '正在断开') return record.phase;
   return '状态未确认';
+}
+
+export interface VpnTakeover {
+  tun_active: boolean;
+  dns_enabled: boolean;
+  kill_switch?: boolean;
+  kill_switch_tripped?: boolean;
+}
+
+// Project only the verdict, never malformed values or the rest of the takeover payload.
+export function kernelGuard(takeover: VpnTakeover): string | undefined {
+  if (takeover.tun_active !== true || takeover.dns_enabled !== true ||
+    typeof takeover.kill_switch !== 'boolean' || typeof takeover.kill_switch_tripped !== 'boolean') return undefined;
+  if (!takeover.kill_switch) return takeover.kill_switch_tripped ? undefined : 'off';
+  return takeover.kill_switch_tripped ? 'blocked' : 'armed';
+}
+
+export const GUARD_BLOCKED = '已阻断';
+export const GUARD_NOTICE = '经过本内核的流量（含直连）已阻断。请先排除故障，再手动重置。';
+
+// A prepared TUN can already return a snapshot. Only the post-start heartbeat
+// has a start time, and an outstanding launch cannot inherit an earlier session.
+export function guardStatus(view: VpnPublication | null, phase: string, action: string, now: number): string {
+  if (!action && (phase === '未连接' || phase === '连接失败')) return '未连接';
+  if (!view || phase !== '已连接' || action === '正在连接' || publicationPhase(view, now) !== '已连接' ||
+    !view.startedAt || !Number.isSafeInteger(view.startedAt) || view.startedAt <= 0 || view.startedAt > view.sampled) {
+    return '无有效采样';
+  }
+  switch (view.guard) {
+    case 'off': return '未开启';
+    case 'armed': return '已开启，尚未阻断';
+    case 'blocked': return GUARD_BLOCKED;
+    default: return '状态未确认';
+  }
 }
 
 export function releasePhase(failed: boolean, released: boolean): string {
@@ -48,6 +84,7 @@ export function vpnReply(action: string, target: string, record: VpnPublication 
 export class CardFrame {
   sampled: number = 0;
   phase: string = EMPTY;
+  blocked: boolean = false;
   policy: string = EMPTY;
   up: string = EMPTY;
   down: string = EMPTY;
@@ -55,6 +92,14 @@ export class CardFrame {
   active?: number;
   rules?: number;
   nodes?: number;
+
+  static forSample(view: VpnPublication, now: number): CardFrame {
+    const frame = new CardFrame();
+    frame.phase = view.phase;
+    frame.sampled = view.sampled;
+    frame.blocked = guardStatus(view, view.phase, '', now) === GUARD_BLOCKED;
+    return frame;
+  }
 }
 
 // The desktop is visible without opening the app. Never publish a profile URL,
@@ -116,18 +161,21 @@ export function cardDisplay(saved: CardFrame | null, now: number, readFailed: bo
     return data;
   }
   if (saved.phase === '已连接') {
-    if (typeof saved.policy !== 'string' || typeof saved.up !== 'string' || typeof saved.down !== 'string') return data;
-    // Older frames used a mode token before the separator. Never rewrite user-supplied group or node names.
-    data.policy = cardLabel(saved.policy).replace(/^(rule|global|direct)(?= \/ |$)/i,
-      (mode: string): string => cardPolicy(mode.toLowerCase(), '', '')) || EMPTY;
-    data.up = rateLabel(saved.up);
-    data.down = rateLabel(saved.down);
+    data.blocked = saved.blocked === true;
+    if (!data.blocked) {
+      if (typeof saved.policy !== 'string' || typeof saved.up !== 'string' || typeof saved.down !== 'string') return data;
+      // Older frames used a mode token before the separator. Never rewrite user-supplied group or node names.
+      data.policy = cardLabel(saved.policy).replace(/^(rule|global|direct)(?= \/ |$)/i,
+        (mode: string): string => cardPolicy(mode.toLowerCase(), '', '')) || EMPTY;
+      data.up = rateLabel(saved.up);
+      data.down = rateLabel(saved.down);
+    }
     data.groupCount = countLabel(saved.groups);
     data.activeCount = countLabel(saved.active);
     data.ruleCount = countLabel(saved.rules);
     data.nodeCount = countLabel(saved.nodes);
   } else if (!terminal && saved.phase !== '正在连接' && saved.phase !== '正在断开') return data;
-  data.phase = saved.phase;
+  data.phase = data.blocked ? '内核已阻断' : saved.phase;
   data.sampled = saved.sampled;
   const date = new Date(saved.sampled);
   const clock = two(date.getHours()) + ':' + two(date.getMinutes());

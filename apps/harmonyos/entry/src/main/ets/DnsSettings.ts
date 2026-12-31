@@ -179,11 +179,13 @@ export function logLevelLabel(value: string): string {
   }
 }
 
-export function vpnObservation(action: string, failed: boolean, live: LiveReadback | null, locked: boolean): string {
+export function vpnObservation(action: string, failed: boolean, live: LiveReadback | null, locked: boolean,
+  blocked: boolean = false): string {
   if (failed) return (live ? '仍有连接采样' : '未确认连接') + '，VPN 请求失败或超时。授权状态未确认。';
   if (action) return `${action}，等待系统确认。`;
   if (!live) return (locked ? '连接状态未确认' : '未连接') + '。授权状态未知，连接时由系统确认。';
-  return '已连接，已收到本次 VPN 采样。' + (live.mtu ? `本次提交的 MTU：${live.mtu}。` : '');
+  const status = blocked ? 'VPN 隧道已连接，内核已阻断流量。' : '已连接，已收到本次 VPN 采样。';
+  return status + (live.mtu ? `本次提交的 MTU：${live.mtu}。` : '');
 }
 
 export function checkedMtu(value: number): number {
