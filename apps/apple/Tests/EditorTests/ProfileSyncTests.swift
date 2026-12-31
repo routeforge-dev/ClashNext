@@ -439,7 +439,7 @@ final class ProfileSyncTests: XCTestCase {
                 XCTAssertTrue(store.preferenceNotice.contains("无法审阅"), invalid)
                 XCTAssertEqual(try Data(contentsOf: file), original)
             }
-            for change in ["account", "settings", "source", "denied", "conflict", "changed-reply", "unexpected-field"] {
+            for change in ["account", "settings", "source", "folder", "denied", "conflict", "changed-reply", "unexpected-field"] {
                 await store.reviewRemotePreferences(request, keys: [.routing], exchange: review)
                 let id = try XCTUnwrap(store.preferenceReview?.id)
                 XCTAssertFalse(store.profileReadyToStart)
@@ -449,6 +449,10 @@ final class ProfileSyncTests: XCTestCase {
                 case "account": newRequest.username += "2"
                 case "settings": try Data("{}".utf8).write(to: file, options: .atomic)
                 case "source": try Self.second.write(to: source, options: .atomic)
+                case "folder":
+                    let old = root.appendingPathComponent("detached-" + provider)
+                    try FileManager.default.moveItem(at: folder, to: old)
+                    try FileManager.default.copyItem(at: old, to: folder)
                 case "denied": response = { _ in Data(#"{"status":"pulled","code":"access_denied"}"#.utf8) }
                 case "conflict": response = { _ in Data(#"{"status":"conflict"}"#.utf8) }
                 case "unexpected-field": response = { _ in Data(#"{"status":"pulled","selected":{"mode":"global","unexpected":false},"applied":false}"#.utf8) }
@@ -485,6 +489,20 @@ final class ProfileSyncTests: XCTestCase {
                 try JSONSerialization.data(withJSONObject: ["status":"preview", "revision":token,
                     "before":["mode":"rule"], "selected":["mode":"global"], "changed":true, "applied":false])
             }
+            let stalePush = try XCTUnwrap(store.preferenceReview)
+            XCTAssertTrue(stalePush.uploading)
+            let parked = root.appendingPathComponent("saved-" + provider)
+            try FileManager.default.moveItem(at: folder, to: parked)
+            try FileManager.default.copyItem(at: parked, to: folder)
+            await store.acceptPreferenceReview(id: stalePush.id, request: request, exchange: forbidden)
+            XCTAssertNil(store.preferenceReview)
+            XCTAssertEqual(try Data(contentsOf: file), adopted)
+            try FileManager.default.removeItem(at: folder)
+            try FileManager.default.moveItem(at: parked, to: folder)
+            await store.reviewRemotePreferences(request, keys: [.routing]) { _ in
+                try JSONSerialization.data(withJSONObject: ["status":"preview", "revision":token,
+                    "before":["mode":"rule"], "selected":["mode":"global"], "changed":true, "applied":false])
+            }
             let push = try XCTUnwrap(store.preferenceReview)
             XCTAssertTrue(push.uploading)
             await store.acceptPreferenceReview(id: push.id, request: request) { _ in
@@ -508,8 +526,96 @@ final class ProfileSyncTests: XCTestCase {
             XCTAssertFalse(store.isSystemTunnelConnected || store.isLocalRuntimeRunning)
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("ClashNext.ProfileSync").path))
             print("CN_APPLE_PREFERENCE_NETWORK_STRICT_PROJECTION_OK \(provider)")
+            print("CN_APPLE_PREFERENCE_NETWORK_FOLDER_RECHECK_OK \(provider)")
             print("CN_APPLE_PREFERENCE_NETWORK_REVIEW_UNDO_OK \(provider)")
         }
+    }
+
+    @MainActor
+    func testPreferenceReviewAndUndoRejectIdenticalReplacementSettingsDirectory() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let directory = root.appendingPathComponent("local")
+        let original = root.appendingPathComponent("original")
+        let settings = directory.appendingPathComponent("settings.json")
+        let store = try await device(directory, local: Self.first)
+        let saved = await store.saveSettings { $0.routingMode = "rule" }
+        XCTAssertTrue(saved)
+        let before = try Data(contentsOf: settings)
+        let fixture = try desktopPreferenceExports()
+        let input = root.appendingPathComponent("import.cns")
+        let bytes = Data(try XCTUnwrap(fixture.samples["Windows"]).vault)
+        try bytes.write(to: input)
+        let choice = ProfileBackup.Selection(action: .restore, url: input, session: store.sessionRevision,
+                                              preferenceKeys: [.aaaa])
+        func substitute() throws {
+            try files.moveItem(at: directory, to: original)
+            try files.copyItem(at: original, to: directory)
+        }
+        func restore() throws {
+            try files.removeItem(at: directory)
+            try files.moveItem(at: original, to: directory)
+        }
+        await store.transferPreferences(choice, password: fixture.test_password)
+        let stale = try XCTUnwrap(store.preferenceReview)
+        try substitute()
+        await store.acceptPreferenceReview(id: stale.id)
+        XCTAssertNil(store.preferenceReview)
+        XCTAssertFalse(store.hasPreferenceUndo)
+        XCTAssertEqual(try Data(contentsOf: settings), before)
+        XCTAssertEqual(try Data(contentsOf: original.appendingPathComponent("settings.json")), before)
+        try restore()
+        await store.transferPreferences(choice, password: fixture.test_password)
+        let fresh = try XCTUnwrap(store.preferenceReview)
+        await store.acceptPreferenceReview(id: fresh.id)
+        let adopted = try Data(contentsOf: settings)
+        XCTAssertNotEqual(adopted, before)
+        try files.removeItem(at: input)
+        await store.reviewPreferenceUndo()
+        let undo = try XCTUnwrap(store.preferenceReview)
+        try substitute()
+        await store.acceptPreferenceReview(id: undo.id)
+        XCTAssertNil(store.preferenceReview)
+        XCTAssertTrue(store.hasPreferenceUndo)
+        await store.reloadSettings()
+        await store.reviewPreferenceUndo()
+        XCTAssertNil(store.preferenceReview)
+        XCTAssertEqual(try Data(contentsOf: settings), adopted)
+        try restore()
+        await store.reviewPreferenceUndo()
+        let retry = try XCTUnwrap(store.preferenceReview)
+        await store.acceptPreferenceReview(id: retry.id)
+        XCTAssertFalse(store.hasPreferenceUndo)
+        XCTAssertNil(store.runtimeSettings.ipv6)
+        XCTAssertEqual(store.runtimeSettings.routingMode, "rule")
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("input.yaml")), Self.first)
+        print("CN_APPLE_PREFERENCE_FOLDER_IMPORT_AND_OFFLINE_UNDO_OK")
+    }
+
+    func testFirstPreferenceSaveBindsMissingFolderToItsOriginalAncestor() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let directory = root.appendingPathComponent("active")
+        let original = root.appendingPathComponent("original")
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("profiles/private/settings.json")
+        let preferences = RuntimePreferences(file: file)
+        var local = try preferences.load()
+        local.fields.ipv6 = false
+        let initial = try preferences.preview(local)
+        XCTAssertFalse(files.fileExists(atPath: file.deletingLastPathComponent().path))
+        try files.moveItem(at: directory, to: original)
+        try files.createDirectory(at: directory, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try preferences.commit(initial))
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: directory.path), [])
+        let fresh = try preferences.preview(local)
+        let saved = try preferences.commit(fresh)
+        XCTAssertEqual(saved.snapshot.fields.ipv6, false)
+        XCTAssertEqual(try preferences.load().fields.ipv6, false)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: original.path), [])
+        print("CN_APPLE_PREFERENCE_FIRST_SAVE_ANCHOR_OK")
     }
 
     func testFirstPreferenceSaveCannotReplaceAnInterveningEmptyObject() throws {

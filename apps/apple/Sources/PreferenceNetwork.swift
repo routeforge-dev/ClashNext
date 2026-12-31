@@ -11,6 +11,7 @@ enum PreferenceNetwork {
         let destination: String
         let revision: String
         let push: Bool
+        let folder: RuntimePreferences.Folder
         let expires: ContinuousClock.Instant
     }
 
@@ -70,7 +71,7 @@ enum PreferenceNetwork {
 
     private static func transfer(_ request: ProfileSyncRequest, keys: [PortablePreference],
                                  snapshot: RuntimePreferences.Snapshot, context: ProfileSync.Context,
-                                 version: Version?, exchange: Exchange) throws -> Response {
+                                 version: Version?, folder: RuntimePreferences.Folder, exchange: Exchange) throws -> Response {
         let requested = Set(keys)
         guard request.ready, request.action != .status, !keys.isEmpty, requested.count == keys.count else {
             throw ProfileSync.Failure.invalid
@@ -96,6 +97,7 @@ enum PreferenceNetwork {
         guard bytes.count <= 65536 else { throw ProfileSync.Failure.invalid }
         try context.checkSource()
         try context.preferences.check(snapshot)
+        guard try context.preferences.folder() == folder else { throw ProfileSync.Failure.stale }
         try Task.checkCancellation()
         let result = try JSONDecoder().decode(Response.self, from: exchange(bytes))
         if result.code == "access_denied" { throw ProfileSync.Failure.accessDenied }
@@ -115,12 +117,15 @@ enum PreferenceNetwork {
         try Task.checkCancellation()
         try context.checkSource()
         try context.preferences.check(snapshot)
+        guard try context.preferences.folder() == folder else { throw ProfileSync.Failure.stale }
         return result
     }
 
     static func review(_ request: ProfileSyncRequest, keys: [PortablePreference], snapshot: RuntimePreferences.Snapshot,
                        context: ProfileSync.Context, exchange: Exchange) async throws -> PreferenceBackup.Review {
-        let result = try transfer(request, keys: keys, snapshot: snapshot, context: context, version: nil, exchange: exchange)
+        let folder = try context.preferences.folder()
+        let result = try transfer(request, keys: keys, snapshot: snapshot, context: context,
+                                  version: nil, folder: folder, exchange: exchange)
         guard result.status == "preview", let revision = result.revision, revision.utf8.count == 64,
               revision.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
               let selected = result.selected?.values, let before = result.before?.values, let changed = result.changed else {
@@ -128,20 +133,20 @@ enum PreferenceNetwork {
         }
         guard changed else { throw PreferenceBackup.Failure.unchanged }
         let version = Version(object: try request.slot(profile: "preferences"), destination: request.destination,
-                              revision: revision, push: request.action == .push,
+                              revision: revision, push: request.action == .push, folder: folder,
                               expires: ContinuousClock.now.advanced(by: .seconds(120)))
         if version.push {
             return .init(ticket: context.ticket, keys: keys, source: .remote(version), previous: before,
                          selected: selected, publication: .upload, temporary: nil)
         }
         return try PreferenceBackup.prepare(keys: keys, selected: selected, snapshot: snapshot, context: context,
-                                            source: .remote(version), temporary: context.ticket.temporaryMode)
+                                            source: .remote(version), folder: folder, temporary: context.ticket.temporaryMode)
     }
 
     static func confirm(_ request: ProfileSyncRequest, review: PreferenceBackup.Review, version: Version,
                         snapshot: RuntimePreferences.Snapshot, context: ProfileSync.Context, exchange: Exchange) async throws {
         let result = try transfer(request, keys: review.keys, snapshot: snapshot, context: context,
-                                  version: version, exchange: exchange)
+                                  version: version, folder: version.folder, exchange: exchange)
         guard result.status == (version.push ? "pushed" : "pulled"), result.selected?.values == review.selected,
               ContinuousClock.now < version.expires else { throw ProfileSync.Failure.remoteChanged }
     }
