@@ -30,7 +30,7 @@ pub(crate) struct Network<T: clap::Args> {
 }
 
 enum Store {
-    File(PathBuf),
+    File { path: PathBuf, directory: [u64; 2] },
     Remote(Box<dyn RemoteVault>),
 }
 
@@ -64,8 +64,9 @@ impl Destination {
                 }
                 let dir = fs::canonicalize(crate::profile_dir(&target)).map_err(|_| "invalid preference directory")?;
                 let path = dir.join(target.file_name().ok_or("invalid target")?);
-                let scope = json!(["file", sha(path.as_os_str().as_encoded_bytes())]);
-                (Store::File(path), scope)
+                let directory = crate::parent_id(&path).map_err(|_| "invalid preference directory")?;
+                let scope = json!(["file", sha(path.as_os_str().as_encoded_bytes()), directory]);
+                (Store::File { path, directory }, scope)
             }
             Self::Webdav(args) => {
                 let scope = json!(["webdav", args.provider.target, args.provider.username]);
@@ -78,11 +79,11 @@ impl Destination {
             }
         };
         let (sealed, tag) = match &store {
-            Store::File(path) if push => match fs::symlink_metadata(path) {
+            Store::File { path, .. } if push => match fs::symlink_metadata(path) {
                 Err(e) if e.kind() == ErrorKind::NotFound => (None, None),
                 _ => return Err(EXISTS.into()),
             },
-            Store::File(path) => (Some(read_document(path, MAX_SEALED as u64)?), None),
+            Store::File { path, .. } => (Some(read_document(path, MAX_SEALED as u64)?), None),
             Store::Remote(client) => match client.get().map_err(|e| e.to_string())? {
                 Some((data, tag)) => (Some(Zeroizing::new(data)), Some(tag)),
                 None => (None, None),
@@ -100,12 +101,19 @@ impl Destination {
 }
 
 impl Snapshot {
+    pub fn check_directory(&self) -> Result<(), String> {
+        if let Store::File { path, directory } = &self.store {
+            if crate::parent_id(path).ok().as_ref() != Some(directory) { return Err(CHANGED.into()); }
+        }
+        Ok(())
+    }
+
     pub fn upload(self, selected: &Preferences, check: impl FnOnce() -> Result<(), String>) -> Result<String, String> {
         let data = Zeroizing::new(selected.encode()?);
         let sealed = cn_sync::encrypt(&data, self.password.as_bytes()).map_err(|e| e.to_string())?;
         check()?;
         match self.store {
-            Store::File(path) => publish_document(&path, &sealed)?,
+            Store::File { path, directory } => publish_document(&path, &sealed, directory)?,
             Store::Remote(client) => {
                 put_reviewed(&*client, &sealed, self.tag).map_err(|error| match error {
                     SyncError::Conflict => CHANGED.into(),
