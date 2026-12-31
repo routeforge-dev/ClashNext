@@ -170,6 +170,32 @@ struct TakeoverSnapshotV2: Codable, Sendable, Equatable {
     let dns_enabled: Bool
     let sniff_enabled: Bool
     let fake_ip_pool: FakeIpPoolSnapshotV2?
+    var kill_switch, kill_switch_tripped: KernelBlockFlag?
+}
+
+extension KernelBlockState {
+    enum Session: Sendable {
+        case disconnected, local(UInt16), tunnel(Date?)
+    }
+
+    static func current(_ snapshot: RuntimeSnapshotV2?, session: Session, at now: Date = .now) -> Self {
+        let start: Date?
+        switch session {
+        case .disconnected: return .disconnected
+        case .local(let port):
+            // The driver's initial sample precedes publication of localConnectedDate.
+            // The store invalidates outstanding reads on every handle change.
+            guard let takeover = snapshot?.takeover, !takeover.tun_active, takeover.proxy_listening,
+                  port != 0, takeover.listen_addr == "127.0.0.1:\(port)" else { return .unconfirmed }
+            start = nil
+        case .tunnel(let connectedSince):
+            guard let connectedSince, snapshot?.takeover.tun_active == true else { return .unconfirmed }
+            start = connectedSince
+        }
+        guard let snapshot, snapshot.routingMode != nil,
+              RuntimeSampleClock.isFresh(snapshot.sampled_unix_ms, at: now, since: start) else { return .unconfirmed }
+        return .init(enabled: snapshot.takeover.kill_switch, tripped: snapshot.takeover.kill_switch_tripped)
+    }
 }
 
 struct TrafficSampleV2: Codable, Sendable, Equatable {

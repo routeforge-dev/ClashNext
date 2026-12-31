@@ -154,6 +154,9 @@ final class MacMenuTests: XCTestCase {
             let panel = app.descendants(matching: .any)["route-status-menu"].firstMatch
             XCTAssertTrue(panel.waitForExistence(timeout: 10), app.debugDescription)
             let mode = panel.staticTexts["menu-active-mode"].firstMatch
+            let block = panel.staticTexts["menu-kernel-block-state"].firstMatch
+            requireText("内核故障阻断：未开启", in: block)
+            XCTAssertFalse(panel.staticTexts["kernel-block-warning"].exists)
             requireText("当前模式 / 规则", in: mode)
             let policy = panel.staticTexts["menu-policy"].firstMatch
             requireText("节点选择 › 自动选择", in: policy)
@@ -262,6 +265,7 @@ final class MacMenuTests: XCTestCase {
             requestDisconnect()
             confirm.click()
             requireText("未连接", in: menuState)
+            requireText("内核故障阻断：未连接", in: block)
             requireText("本地代理已停止", in: endpoint)
             XCTAssertFalse(mode.exists)
             XCTAssertFalse(policy.exists)
@@ -284,6 +288,8 @@ final class MacMenuTests: XCTestCase {
             requireText("当前模式 / 规则", in: mode)
             requireText("节点选择 › 自动选择", in: policy)
             print("Menu policy / \(theme): rules, global, direct, stopped and reconnected verified")
+            requireText("内核故障阻断：未开启", in: block)
+            print("CN_MENU_KERNEL_BLOCK_LIFECYCLE_OK \(theme)")
             requireText("已保存 / 跟随订阅", in: panel.staticTexts["saved-mode-readout"].firstMatch)
             let reopened = try XCTUnwrap(endpoint.value as? String)
             capture(panel.screenshot(), "reconnected-menu-" + theme)
