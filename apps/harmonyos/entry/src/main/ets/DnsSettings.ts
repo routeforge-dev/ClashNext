@@ -542,15 +542,23 @@ export class DnsSettings {
   }
 }
 
-// Bind reviews to the exact saved bytes, not the normalized editor model. A
-// newly created empty object still conflicts with a previously absent file.
+// Bind even a first import to the original folder. An absent file differs from {}.
 export class PreferenceState {
   readonly settings: DnsSettings;
   readonly revision: string;
+  readonly folder: string;
+  readonly missing: boolean;
 
-  constructor(text: string | undefined, digest: (text: string) => string) {
+  constructor(text: string | undefined, digest: (text: string) => string, folder: string) {
+    if (!/^\d+:\d+$/.test(folder)) throw new Error('stale settings');
+    this.folder = folder;
+    this.missing = text === undefined;
     this.settings = text === undefined ? new DnsSettings() : DnsSettings.parse(text);
-    this.revision = text === undefined ? '' : digest(text);
+    this.revision = this.version(text, digest);
+  }
+
+  version(text: string | undefined, digest: (text: string) => string): string {
+    return this.folder + ':' + (text === undefined ? 'absent' : digest(text));
   }
 
   checked(expected: string): DnsSettings {

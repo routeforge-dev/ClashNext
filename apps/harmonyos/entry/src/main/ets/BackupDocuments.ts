@@ -86,6 +86,7 @@ export class BackupDocuments {
 
 export interface PreferenceReview {
   readonly undo: boolean;
+  readonly restoreMissing: boolean;
   readonly before: PreferenceState;
   readonly candidate: DnsSettings;
   readonly after: string;
@@ -96,6 +97,7 @@ export interface PreferenceReview {
 
 interface PreferenceUndo {
   readonly keys: string[];
+  readonly missing: boolean;
   readonly patch: string;
   readonly revision: string;
 }
@@ -127,7 +129,8 @@ export class PreferenceDocuments {
     if (!file) throw new Error('missing preference file');
     const candidate = before.settings.withPreferences(keys, patch);
     if (candidate.json() === before.settings.json()) throw new Error('unchanged preferences');
-    this.pending = { undo: false, before: before, candidate: candidate, after: digest(candidate.json()),
+    this.pending = { undo: false, restoreMissing: false, before: before, candidate: candidate,
+      after: before.version(candidate.json(), digest),
       preview: preview(candidate), selection: JSON.stringify(keys), expires: Date.now() + 120000 };
     this.file = file;
     return this.pending;
@@ -139,7 +142,8 @@ export class PreferenceDocuments {
     const previous = this.previous;
     if (!previous) throw new Error('no previous preferences');
     const candidate = before.checked(previous.revision).withPreferences(previous.keys, previous.patch, true);
-    this.pending = { undo: true, before: before, candidate: candidate, after: digest(candidate.json()),
+    this.pending = { undo: true, restoreMissing: previous.missing, before: before, candidate: candidate,
+      after: before.version(previous.missing ? undefined : candidate.json(), digest),
       preview: preview(candidate), selection: JSON.stringify(previous.keys), expires: Date.now() + 120000 };
     return this.pending;
   }
@@ -156,7 +160,7 @@ export class PreferenceDocuments {
       if (!valid() || this.file !== file) throw new Error('changed preference review');
       const keys = selected().slice();
       const previous: PreferenceUndo | undefined = review.undo ? undefined : {
-        keys: keys, patch: review.before.settings.preferences(keys, false), revision: review.after
+        keys: keys, missing: review.before.missing, patch: review.before.settings.preferences(keys, false), revision: review.after
       };
       if (!save(review)) throw new Error('preference save failed');
       this.previous = previous;

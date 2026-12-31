@@ -1266,6 +1266,14 @@ struct Index {
     return decodeText(readProfile(path, DNS_LIMIT));
   }
 
+  private preferenceState(): PreferenceState {
+    const dir = this.context.filesDir;
+    const folder = core.settingsFolder(dir);
+    const text = this.readDnsText();
+    if (folder !== core.settingsFolder(dir)) throw new Error('stale settings');
+    return new PreferenceState(text, hashText, folder);
+  }
+
   private readDns(): DnsSettings {
     const text = this.readDnsText();
     return text === undefined ? new DnsSettings() : DnsSettings.parse(text);
@@ -1345,6 +1353,7 @@ struct Index {
     let replaced = false;
     try {
       // Serialize the entire comparison and readback on a stable inode, not the replaced JSON file.
+      if (transaction && core.settingsFolder(this.context.filesDir) !== transaction.before.folder) throw new Error('stale settings');
       const lock = fs.openSync(this.context.filesDir + DNS_SETTINGS + '.lock', fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
       let next: SettingsPreview;
       try {
@@ -1355,10 +1364,14 @@ struct Index {
             this.session === this.preferenceContext?.source?.session : this.offline()),
           (): DnsSettings => {
             if (!transaction) return this.readDns();
-            return new PreferenceState(this.readDnsText(), hashText).checked(replaced ? transaction.after : transaction.before.revision);
+            return this.preferenceState().checked(replaced ? transaction.after : transaction.before.revision);
           },
           (text: string): void => {
-            replaceFile(this.context.filesDir + DNS_SETTINGS, text);
+            if (transaction) {
+              core.publishPreferences(this.context.filesDir, transaction.before.folder, encodeText(text), transaction.restoreMissing);
+            } else {
+              replaceFile(this.context.filesDir + DNS_SETTINGS, text);
+            }
             replaced = true;
           }, reviewed);
       } finally {
@@ -2099,7 +2112,7 @@ struct Index {
     this.clearDocument();
     this.fileMessage = '';
     try {
-      const state = new PreferenceState(this.readDnsText(), hashText);
+      const state = this.preferenceState();
       const context: PreferenceContext = { source: this.documentSource(), sourceRevision: this.sourceRevision,
         vpn: this.observedSession, state: state };
       this.preferenceContext = context;
@@ -2176,7 +2189,7 @@ struct Index {
 
   private cloudInput(context: PreferenceContext): CloudInput {
     if (!this.preferenceCurrent(context)) throw new Error('stale session');
-    new PreferenceState(this.readDnsText(), hashText).checked(context.state.revision);
+    this.preferenceState().checked(context.state.revision);
     return { target: this.preferenceTarget, auth: this.syncAuth, keys: this.preferenceKeys, state: context.state,
       source: context.sourceRevision || revisionOf(this.preferenceSource(true)), session: this.preferenceSession, vpn: context.vpn };
   }
@@ -2250,7 +2263,7 @@ struct Index {
       const current = (): boolean => this.preferenceCurrent(context) && JSON.stringify(this.preferenceKeys) === selection;
       if (!current()) throw new Error('stale preferences');
       const state = context.state;
-      new PreferenceState(this.readDnsText(), hashText).checked(state.revision);
+      this.preferenceState().checked(state.revision);
       if (create) {
         const data = encodeText(state.settings.preferences(keys));
         const task = new taskpool.Task(backupWorker, false, data, key, encodeText(selection));
@@ -2264,7 +2277,7 @@ struct Index {
         if (!this.documentCurrent(context.source, context.vpn) || this.sourceRevision !== context.sourceRevision) {
           throw new Error('stale source');
         }
-        new PreferenceState(this.readDnsText(), hashText).checked(state.revision);
+        this.preferenceState().checked(state.revision);
         const written = await taskpool.execute(new taskpool.Task(writeBackupWorker, selected, vault)) as string;
         if (expected !== written) throw new Error('changed file');
         this.fileMessage = `已新建并回读加密偏好文件，共 ${keys.length} 项。`;
@@ -2275,7 +2288,7 @@ struct Index {
         const patch = await taskpool.execute(task) as ArrayBuffer;
         try {
           if (!current()) throw new Error('stale preferences');
-          new PreferenceState(this.readDnsText(), hashText).checked(state.revision);
+          this.preferenceState().checked(state.revision);
           this.showPreferenceReview(this.preferenceDocuments.review(state, keys, decodeText(patch), file.identity,
             (value: DnsSettings): SettingsPreview => this.previewDns(value, true), hashText));
         } finally { new Uint8Array(patch).fill(0); }

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { BackupDocuments, PreferenceDocuments } from '../entry/src/main/ets/BackupDocuments.ts';
 import { DnsSettings, preferenceSelection, PreferenceState } from '../entry/src/main/ets/DnsSettings.ts';
@@ -80,21 +81,71 @@ test('CN36 N-API rejects invalid lengths and device-specific profile exports', (
 
 function preferenceReceiver(local, yaml) {
   const hash = text => digest(bytes(text));
-  const state = () => new PreferenceState(readFileSync(local, 'utf8'), hash);
+  const dir = dirname(local);
+  const state = () => new PreferenceState(existsSync(local) ? readFileSync(local, 'utf8') : undefined,
+    hash, core.settingsFolder(dir));
   const preview = value => value.preview(yaml, bytes, (source, settings) => core.settingsProfile(source, settings));
   const current = () => true;
   const save = pending => {
     let replaced = false;
     pending.before.settings.save(pending.candidate, preview, current,
       () => state().checked(replaced ? pending.after : pending.before.revision), text => {
-        writeFileSync(local + '.new', text, { flag: 'wx' });
-        renameSync(local + '.new', local);
+        core.publishPreferences(dir, pending.before.folder, bytes(text), pending.restoreMissing);
         replaced = true;
       }, pending.preview);
     return true;
   };
   return { hash, state, preview, current, save };
 }
+
+test('CN36 N-API settings folder: first save, exact copy, stale undo, restored directory and no redirected write', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'cn-preference-dir-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, 'settings');
+  const old = join(root, 'old');
+  mkdirSync(dir);
+  const path = join(dir, 'dns-settings.json');
+  const { hash, state, preview, current, save } = preferenceReceiver(path, bytes("rules: ['MATCH,REJECT']\n"));
+  const id = core.settingsFolder(dir);
+  const stat = lstatSync(dir, { bigint: true });
+  assert.equal(id, `${stat.dev}:${stat.ino}`);
+  const docs = new PreferenceDocuments();
+  const keys = () => ['mode'];
+  const begin = () => docs.review(state(), keys(), '{"mode":"global"}', 'file', preview, hash);
+  const apply = pending => docs.confirm(pending, keys, current, async () => 'file', save);
+  const swap = () => { renameSync(dir, old); cpSync(old, dir, { recursive: true }); };
+  const restore = () => { rmSync(dir, { recursive: true }); renameSync(old, dir); };
+  for (const prior of [undefined, '{"ipv6":false}']) {
+    if (prior !== undefined) writeFileSync(path, prior);
+    const stale = begin();
+    swap();
+    await assert.rejects(apply(stale), /stale settings/);
+    assert.throws(() => core.publishPreferences(dir, id, bytes('{"mode":"global"}'), false), /stale settings/);
+    assert.deepEqual(readdirSync(dir), prior === undefined ? [] : ['dns-settings.json']);
+    if (prior !== undefined) assert.equal(readFileSync(path, 'utf8'), prior);
+    restore();
+    await apply(begin());
+    const result = readFileSync(path, 'utf8');
+    assert.equal(JSON.parse(result).mode, 'global');
+    const undo = docs.undo(state(), preview, hash);
+    swap();
+    await assert.rejects(apply(undo), /stale settings/);
+    assert.throws(() => docs.undo(state(), preview, hash), /stale settings/);
+    assert.equal(readFileSync(path, 'utf8'), result);
+    assert.ok(docs.canUndo());
+    restore();
+    await apply(docs.undo(state(), preview, hash));
+    assert.equal(docs.canUndo(), false);
+    if (prior === undefined) assert.equal(existsSync(path), false);
+    else assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), JSON.parse(prior));
+  }
+  renameSync(dir, old);
+  symlinkSync(old, dir);
+  assert.throws(() => core.settingsFolder(dir), /stale settings/);
+  assert.throws(() => core.publishPreferences(dir, id, bytes('{}'), true), /stale settings/);
+  assert.throws(() => core.publishPreferences(old, id, bytes('{"mode":"global"}'), true), /Invalid preference/);
+  assert.equal(readFileSync(path, 'utf8'), '{"ipv6":false}');
+});
 
 const desktopPrefs = JSON.parse(readFileSync(new URL('../../../fixtures/client-contract/backup/preferences.json', import.meta.url), 'utf8'));
 for (const [host, peer] of [['Windows', 'Linux'], ['Linux', 'Windows']]) {

@@ -14,6 +14,9 @@ export const profileBackup: (restore: boolean, input: ArrayBuffer, password: Arr
 export const preferencesBackup: (restore: boolean, input: ArrayBuffer, selection: ArrayBuffer, password: ArrayBuffer) => ArrayBuffer;
 /** Borrow a regular file descriptor for a single read; no path is opened. */
 export const documentIdentity: (fd: number) => string;
+/** Private application settings only. Never pass a document URI or provider path. */
+export const settingsFolder: (directory: string) => string;
+export const publishPreferences: (directory: string, identity: string, settings: ArrayBuffer, restoreMissing: boolean) => void;
 /** Local certificate metadata only. Blocking, taskpool only. */
 export const manageCa: (directory: string, request: ArrayBuffer) => string;
 /** Empty expected creates only; an update requires the opened document's SHA-256. */
