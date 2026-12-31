@@ -187,6 +187,50 @@ fn preference_review_binds_the_resolved_global_directory_even_for_identical_valu
 }
 
 #[test]
+fn preference_review_rejects_identical_replacements_of_source_or_global_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    inputs(dir);
+    for (parent, name) in [("profiles", "source.yaml"), ("defaults", "global.json")] {
+        fs::create_dir(dir.join(parent)).unwrap();
+        fs::copy(dir.join(name), dir.join(parent).join(name)).unwrap();
+    }
+    let run = |direction: &str, revision: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cn"));
+        command.current_dir(dir).args(["sync", "preferences", direction, "--select", "dns.ipv6",
+            "--profile", "profiles/source.yaml", "--global-settings-file", "defaults/global.json",
+            "--settings-file", if direction == "push" { "left.json" } else { "right.json" }])
+            .env("CN_SYNC_PASSWORD", PASSWORD);
+        if let Some(token) = revision { command.args(["--expect-revision", token]); } else { command.arg("--preview"); }
+        command.args(["file", "--target", "prefs.cns"]).output().unwrap()
+    };
+    let preview = |direction| {
+        let output = run(direction, None);
+        assert!(output.status.success());
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let vault = dir.join("prefs.cns");
+    for (direction, folder, file) in [("push", "profiles", "source.yaml"), ("pull", "defaults", "global.json")] {
+        let before = preview(direction);
+        let original = fs::read(&vault).ok();
+        let prior = dir.join(format!("old-{folder}"));
+        fs::rename(dir.join(folder), &prior).unwrap();
+        fs::create_dir(dir.join(folder)).unwrap();
+        fs::copy(prior.join(file), dir.join(folder).join(file)).unwrap();
+        let error = run(direction, before["revision"].as_str());
+        assert!(!error.status.success() && error.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&error.stderr).contains("review changed"));
+        assert_eq!(fs::read(&vault).ok(), original);
+        assert_eq!(fs::read_to_string(dir.join("right.json")).unwrap(), RIGHT);
+        let fresh = preview(direction);
+        assert!(run(direction, fresh["revision"].as_str()).status.success());
+    }
+    let saved: Value = serde_json::from_slice(&fs::read(dir.join("right.json")).unwrap()).unwrap();
+    assert_eq!(saved, json!({"mode":"rule", "mixed-port":7201, "allow-lan":false, "dns.ipv6":false}));
+    unchanged(dir);
+}
+
+#[test]
 fn preference_review_rejects_replaced_media_and_settings_at_the_same_path() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
