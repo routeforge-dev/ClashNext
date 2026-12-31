@@ -2242,6 +2242,97 @@ pub(crate) fn run_groups(args: GroupsArgs) -> Result<Option<Value>, String> {
     })?
 }
 
+const NODE_FIELDS: [(&str, TitleInk); 13] = [
+    ("NODE", TitleInk::Nodes), ("PROTO", TitleInk::Policies), ("HEALTH", TitleInk::Nodes),
+    ("HS_RTT", TitleInk::Nodes), ("PROBE_RTT", TitleInk::Nodes), ("EWMA_RTT", TitleInk::Nodes),
+    ("OK/FAIL", TitleInk::Diagnostics), ("LAST_ERR", TitleInk::Diagnostics), ("AGE", TitleInk::Diagnostics),
+    ("SUCCESS_EWMA", TitleInk::Trace), ("DISCONNECTS", TitleInk::Trace),
+    ("EXIT_STATUS", TitleInk::Trace), ("EXIT_IP / ASN", TitleInk::Trace),
+];
+
+fn node_cells(s: &str) -> usize {
+    #[cfg(not(target_os = "ios"))]
+    { ratatui::text::Span::raw(s).width() }
+    #[cfg(target_os = "ios")]
+    { s.chars().count() }
+}
+
+struct NodeLayout {
+    // Width of each cell including its trailing gutter. Zero means unpadded.
+    widths: [usize; NODE_FIELDS.len()],
+    columns: Option<usize>,
+    detail_col: usize,
+}
+
+impl NodeLayout {
+    fn new(names: usize, columns: Option<usize>) -> Self {
+        let mut widths = [names.clamp(18, 48) + 1, 11, 9, 10, 11, 10, 10, 19, 10, 14, 13, 13, 0];
+        if let Some(cols) = columns {
+            // Reserve the final cell to avoid terminals that immediately wrap there.
+            let tail = NODE_FIELDS.last().unwrap().0.len();
+            if widths.iter().sum::<usize>() + tail >= cols {
+                widths = [widths[0], 11, 9, 8, 10, 9, 9, 11, 8, 13, 12, 12, 0];
+            }
+        }
+        Self { widths, columns, detail_col: widths.iter().sum() }
+    }
+
+    fn table(&self) -> bool {
+        self.columns.is_none_or(|cols| self.detail_col + NODE_FIELDS.last().unwrap().0.len() < cols)
+    }
+
+    fn header(&self, buf: &mut String, theme: &CliTheme) {
+        use std::fmt::Write;
+        if !self.table() { return; }
+        for ((label, role), width) in NODE_FIELDS.into_iter().zip(self.widths) {
+            write!(buf, "{:<width$}", theme.label(role, label)).unwrap();
+        }
+        buf.push('\n');
+    }
+
+    fn row(&self, buf: &mut String, theme: &CliTheme, values: [&str; NODE_FIELDS.len()]) {
+        use std::fmt::Write;
+        let cells = values.map(node_cells);
+        if let Some(cols) = self.columns {
+            // A long name, error or IPv6/ASN must not shift the following columns.
+            // Preserve every reading in labeled lines rather than clipping identifiers.
+            if !self.table() || self.detail_col + cells[12] >= cols
+                || self.widths.iter().zip(cells).any(|(&width, used)| width != 0 && used >= width) {
+                let mut used = 0;
+                for (i, ((label, role), value)) in NODE_FIELDS.into_iter().zip(values).enumerate() {
+                    let size = label.len() + 1 + cells[i];
+                    if used > 0 {
+                        if i == 1 || used + 3 + size >= cols {
+                            buf.push_str("\n  ");
+                            used = 2;
+                        } else {
+                            buf.push_str(" │ ");
+                            used += 3;
+                        }
+                    }
+                    write!(buf, "{}=", theme.label(role, label)).unwrap();
+                    used += label.len() + 1;
+                    if used + cells[i] >= cols {
+                        buf.push_str("\n  ");
+                        used = 2;
+                    }
+                    buf.push_str(value);
+                    used += cells[i];
+                }
+                buf.push('\n');
+                return;
+            }
+        }
+        for (i, (value, width)) in values.into_iter().zip(self.widths).enumerate() {
+            buf.push_str(value);
+            // Preserve the original two-space separator in redirected output.
+            if self.columns.is_none() && i == 11 { buf.push_str("  "); }
+            else if width > 0 { buf.extend(std::iter::repeat_n(' ', width.saturating_sub(cells[i]).max(1))); }
+        }
+        buf.push('\n');
+    }
+}
+
 pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
     let client = LiveClient::from_args(&args.controller)?;
     let snap = block_on_cli(client.snapshot())??;
@@ -2261,31 +2352,17 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
     let protocol = terminal_formatter(cn_client::series::protocol_label);
     let metric = terminal_formatter(metric_label);
     let nodes = snap["nodes"].as_object();
-    let width = |s: &str| {
-        #[cfg(not(target_os = "ios"))]
-        { ratatui::text::Span::raw(s).width() }
-        #[cfg(target_os = "ios")]
-        { s.chars().count() }
-    };
-    // Keep full names but bound the padding a single long profile name adds to every row.
-    let name_cols = nodes.into_iter().flat_map(|m| m.keys()).map(|s| width(s)).max().unwrap_or(0).clamp(18, 48);
+    let names = nodes.into_iter().flat_map(|m| m.keys()).map(|s| node_cells(s)).max().unwrap_or(0);
+    #[cfg(not(target_os = "ios"))]
+    let columns = io::stdout().is_terminal().then(|| crossterm::terminal::size().ok())
+        .flatten().map(|(width, _)| usize::from(width)).filter(|&cols| cols > 0);
+    #[cfg(target_os = "ios")]
+    let columns = None;
+    let layout = NodeLayout::new(names, columns);
     let mut buf = String::new();
-    buf.push_str(&format!(
-        "{:<name_cols$} {:<10} {:<8} {:<9} {:<10} {:<9} {:<9} {:<18} {:<9} {}\n",
-        theme.label(TitleInk::Nodes, "NODE"),
-        theme.label(TitleInk::Policies, "PROTO"),
-        theme.label(TitleInk::Nodes, "HEALTH"),
-        theme.label(TitleInk::Nodes, "HS_RTT"),
-        theme.label(TitleInk::Nodes, "PROBE_RTT"),
-        theme.label(TitleInk::Nodes, "EWMA_RTT"),
-        theme.label(TitleInk::Diagnostics, "OK/FAIL"),
-        theme.label(TitleInk::Diagnostics, "LAST_ERR"),
-        theme.label(TitleInk::Diagnostics, "AGE"),
-        theme.label(TitleInk::Trace, "SUCCESS_EWMA  DISCONNECTS  EXIT_STATUS  EXIT_IP / ASN")
-    ));
-
-    // Rust format widths count Unicode scalars rather than terminal cells.
-    let pad = |value: &str, cells: usize| value.chars().count() + cells.saturating_sub(width(value));
+    if nodes.is_none_or(|m| m.is_empty()) && columns.is_some() {
+        buf.push_str(&format!("{}  未配置节点\n", theme.label(TitleInk::Nodes, "NODE")));
+    } else { layout.header(&mut buf, &theme); }
     if let Some(nodes_map) = nodes {
         for (name, n) in nodes_map {
             let proto = protocol(n["protocol"].as_str().unwrap_or("-"));
@@ -2314,11 +2391,8 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
             let age = sample_age(sampled_ms, n["last_sample_unix_ms"].as_u64(), "-");
             let exit_desc = theme.node_exit_detail(name, &exit);
 
-            buf.push_str(&format!(
-                "{name:<nw$} {proto:<10} {health:<hw$} {hs:<9} {probe:<pw$} {ewma:<9} {ok_fail:<ow$} {last_err:<18} {age:<9} {success:<sw$} {drops:<dw$} {verification}  {exit_desc}\n",
-                nw = pad(name, name_cols), hw = pad(health, 8), pw = pad(&probe, 10), ow = pad(&ok_fail, 9),
-                sw = pad(&success, 13), dw = pad(&drops, 12),
-            ));
+            layout.row(&mut buf, &theme, [name, proto, health, &hs, &probe, &ewma, &ok_fail,
+                last_err, &age, &success, &drops, verification, &exit_desc]);
         }
     }
 
@@ -3075,6 +3149,29 @@ mod node_exit_tests {
         json!({"exit_observation": {
             "observed_unix_ms": 7, "exit_ip": "192.0.2.1", "country_code": " fr ", "asn": "AS123"
         }})
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn node_layout_keeps_wide_names_and_long_verified_exits_in_their_own_fields() {
+        let theme = CliTheme { palette: None };
+        let name = "s1-alpha-节点节点节点节点节点";
+        let detail = "2001:db8:1:2:3:4:5:6 [JP] AS2516 KDDI";
+        for cols in [48, 80, 120, 160, 200] {
+            let layout = NodeLayout::new(node_cells(name), Some(cols));
+            let mut output = String::new();
+            layout.header(&mut output, &theme);
+            layout.row(&mut output, &theme, [name, "SOCKS5", "DOWN", "0ms", "超时", "2ms", "4/1",
+                "timed_out", "未采样", "100.0%", "0", "已核验", detail]);
+            assert!(output.lines().all(|s| node_cells(s) < cols), "{output}");
+            assert!(output.contains(name) && output.contains(detail));
+            if cols < 200 {
+                assert!(output.contains("PROBE_RTT=超时") && output.contains("EXIT_STATUS=已核验"));
+            } else {
+                let (header, row) = output.trim_end().split_once('\n').unwrap();
+                assert_eq!(node_cells(row.split_once(detail).unwrap().0), header.find("EXIT_IP").unwrap());
+            }
+        }
     }
 
     #[test]
