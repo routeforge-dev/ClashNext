@@ -72,6 +72,8 @@ In 局域网访问, choose 仅本机 and confirm 保存覆写 to keep the proxy 
 
 设置 → 接管偏好 remembers a choice independently of the active session. Restarting the window or service never enables system proxy or TUN. Activate them separately and confirm in the window. System proxy requires an actual `127.0.0.1` listener.
 
+诊断 and 设置 → 接管方式 show the current runtime’s fault guard. **故障阻断关闭** means off, **故障阻断待命** means armed, and **内核已阻断** means even DIRECT is blocked by this runtime, although the local port can still be listening. Resolve the fault before resetting it at the controller. **阻断状态未确认** is not an all-clear. During enhanced mode this reading belongs to the TUN worker, not the separate window listener. None of these states supplies system-wide protection after disconnect or exit.
+
 ## Routing preferences
 
 The window, tray menu and 快捷控制 share one application-wide `mode` in `${XDG_CONFIG_HOME:-$HOME/.config}/clashnext/dns-overrides.json`. Outside enhanced mode, the three mode switches save and apply the choice. During 增强模式 they switch temporarily; use 保存规则, 保存全局 or 保存直连 in 策略 or the tray to persist a choice. 跟随订阅 removes only `mode` and reapplies the active profile’s own mode. The source profile and unrelated preferences are not changed. A separate running headless service reads saved changes on restart.

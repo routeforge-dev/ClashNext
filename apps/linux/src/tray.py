@@ -422,6 +422,7 @@ def expired():
     set_text(state, '状态未确认')
     mark(state, 'alert')
     set_markup(connection, '正在等待主窗口回读。下方为上次读数。')
+    set_text(scope_note, '正在等待接管与阻断状态回读。')
     controls.set_sensitive(False)
     set_label(status, 'ClashNext / 等待主窗口回读')
     for entry in (flow_status, takeover_status, saved_status, service_status):
@@ -441,15 +442,17 @@ def update(data):
     core_action = 'disconnect' if data['running'] else 'connect'
     mark(panel, 'dark', data['dark'])
     name, scope = data['state'], data['scope']
-    set_text(state, name + '  │  ' + scope)
-    mark(state, 'alert', name == '连接失败' or scope in ('系统代理未确认', '增强模式退出未确认'))
+    blocked = data['blocked']
+    reading_name = data['guard'] if blocked else name
+    set_text(state, reading_name + '  │  ' + scope)
+    mark(state, 'alert', blocked or name == '连接失败' or scope in ('系统代理未确认', '增强模式退出未确认'))
     address, sep, note = data['listener'].partition(' · ')
     if sep and ':' in address:
         set_markup(connection, '<span font_family="monospace">' + GLib.markup_escape_text(address) + '</span>'
                    + sep + GLib.markup_escape_text(note))
     else:
         set_markup(connection, GLib.markup_escape_text(data['listener']))
-    set_label(status, 'ClashNext / ' + name + ' / ' + scope + ' / ' + mode_names[data['mode']])
+    set_label(status, 'ClashNext / ' + reading_name + ' / ' + scope + ' / ' + mode_names[data['mode']])
     set_label(service_status, 'systemd / ' + data['service'])
     start.set_sensitive(data['can_start_service'])
     stop.set_sensitive(data['can_stop_service'])
@@ -482,17 +485,17 @@ def update(data):
             for widget in (entry, keys[key]):
                 widget.set_visible(offered)
                 widget.set_sensitive(data[key])
-    set_text(scope_note, '偏好：' + data['preference'] + '（不自动启用）\n' + scopes[scope])
+    set_text(scope_note, '偏好：' + data['preference'] + '（不自动启用） │ ' + data['guard'] + '\n' + scopes[scope])
     set_text(takeover_note, data['takeover_note'])
     takeover_note.set_visible(bool(data['takeover_note']))
-    set_label(takeover_status, data['takeover_note'] or scope)
+    set_label(takeover_status, (data['takeover_note'] or scope) + ' / ' + data['guard'])
     verb = verbs[name]
     set_label(core_item, '启停窗口本地核心 / ' + verb)
     core_item.set_sensitive(data['can_toggle'])
     set_text(pill_labels['core'], verb)
     keys['core'].get_accessible().set_name(verb)
     keys['core'].set_sensitive(data['can_toggle'])
-    keys['core'].get_accessible().set_description(name + '，' + scope)
+    keys['core'].get_accessible().set_description(reading_name + '，' + scope)
     return False
 
 
