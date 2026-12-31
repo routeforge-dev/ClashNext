@@ -961,6 +961,7 @@ pub fn run(
     settings: dns::Settings,
     config: dns::Config,
     pins: Pins,
+    recovered: std::io::Result<system_proxy::Release>,
 ) -> iced::Result {
     let size = Size::new(1160.0, 760.0);
     iced::application("ClashNext", Dashboard::update, Dashboard::view)
@@ -979,7 +980,7 @@ pub fn run(
         .subscription(|_| subscriptions())
         .run_with(move || {
             let proxy_backend = system_proxy::Backend::detect(&system_proxy::SystemRunner);
-            let (proxy, proxy_note) = startup_proxy(proxy_backend);
+            let (proxy, proxy_note) = startup_proxy(proxy_backend, recovered);
             let mut state = Dashboard {
                 sample: runtime.snapshot_v2_typed(false),
                 requests: requests::State::default(),
@@ -1446,7 +1447,8 @@ impl Dashboard {
     }
 
     fn can_start(&self) -> bool {
-        self.handoff.idle() && !self.pins.blocked() && self.pin_confirm.is_none() && self.pending_selection.is_none()
+        self.handoff.idle() && self.proxy != ProxyLease::Unconfirmed
+            && !self.pins.blocked() && self.pin_confirm.is_none() && self.pending_selection.is_none()
             && self.dns_draft.is_none() && start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting || self.service_starting)
     }
 
@@ -3940,10 +3942,8 @@ impl Dashboard {
     }
 }
 
-/// Recover a lease left by a crash, then describe the backend for the settings page.
-fn startup_proxy(backend: system_proxy::Backend) -> (ProxyLease, String) {
-    let recovered = system_proxy::default_journal()
-        .and_then(|journal| system_proxy::release(&system_proxy::SystemRunner, &journal));
+/// Report the recovery performed before binding the listener. Do not try it a second time here.
+fn startup_proxy(backend: system_proxy::Backend, recovered: std::io::Result<system_proxy::Release>) -> (ProxyLease, String) {
     let note = match recovered {
         Ok(system_proxy::Release::Restored) => "上次未正常退出，已恢复原来的系统代理设置。".into(),
         Ok(system_proxy::Release::Skipped) => {
