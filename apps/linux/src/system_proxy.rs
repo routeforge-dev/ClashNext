@@ -5,6 +5,7 @@
 //! the recorded values only when the current values are still the ones this
 //! lease installed. A journal left by a crash is restored on next start.
 
+use cn_client::runtime_config::{lock_settings, SettingsLock};
 use serde_json::{json, Value};
 use std::{
     env, fs,
@@ -393,18 +394,48 @@ fn private_file(path: &Path) -> io::Result<fs::File> {
 // Never log the proxy settings captured at confirmation.
 pub(super) struct DesktopSnapshot(Values);
 
-/// Installs the loopback proxy. Fails if a journal already exists: run
-/// [`release`] first so a previous lease is never overwritten.
-pub fn acquire(
-    runner: &impl CommandRunner,
-    backend: Backend,
-    port: u16,
-    journal: &Path,
-) -> io::Result<()> {
-    acquire_checked(runner, backend, port, journal, None)
+// Journal updates use rename. Lock the stable sibling instead, from approval
+// through the final restore or worker receipt, not just around each write.
+fn lock_journal(path: &Path) -> io::Result<SettingsLock> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(path.parent().ok_or_else(invalid)?)?;
+    lock_settings(path, None).map_err(|_| io::Error::other("无法锁定接管记录，请检查其他窗口或目录权限"))
 }
 
-pub(super) fn acquire_checked(
+pub(super) struct Reservation {
+    journal: PathBuf,
+    lease: Option<(Backend, u16)>,
+    _lock: SettingsLock,
+}
+
+impl Reservation {
+    pub(super) fn claim(journal: PathBuf) -> io::Result<Self> {
+        let lock = lock_journal(&journal)?;
+        if journal.try_exists()? {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "请先恢复上次的系统代理设置"));
+        }
+        Ok(Self { journal, lease: None, _lock: lock })
+    }
+
+    pub(super) fn install(&mut self, runner: &impl CommandRunner, backend: Backend, port: u16,
+                          confirmed: Option<&DesktopSnapshot>) -> io::Result<()> {
+        acquire_checked(runner, backend, port, &self.journal, confirmed)?;
+        self.lease = Some((backend, port));
+        Ok(())
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.journal.try_exists().unwrap_or(true)
+    }
+
+    pub(super) fn restore(&mut self, runner: &impl CommandRunner) -> io::Result<Release> {
+        let result = release_current(runner, &self.journal, self.lease)?;
+        self.lease = None;
+        Ok(result)
+    }
+}
+
+fn acquire_checked(
     runner: &impl CommandRunner,
     backend: Backend,
     port: u16,
@@ -454,17 +485,19 @@ pub(super) fn acquire_checked(
     if result.is_err() {
         // Use the same ownership checks as crash recovery, including after a
         // successful command whose settings were not actually applied.
-        let _ = release(runner, journal);
+        let _ = release_current(runner, journal, None);
     }
     result
 }
 
-/// Restores the recorded settings. Idempotent; also used for crash recovery.
+/// Recover an abandoned journal only. A live window restores via its reservation.
 pub fn release(runner: &impl CommandRunner, journal: &Path) -> io::Result<Release> {
+    if !journal.try_exists()? { return Ok(Release::Clean); }
+    let _lock = lock_journal(journal)?;
     release_current(runner, journal, None)
 }
 
-pub(super) fn release_current(
+fn release_current(
     runner: &impl CommandRunner,
     journal: &Path,
     lease: Option<(Backend, u16)>,
@@ -616,6 +649,36 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&dir);
         (dir.join("state/system-proxy.json"), Dir(dir))
+    }
+
+    // Most cases below exercise recovery after the installing process has exited.
+    fn acquire(runner: &impl CommandRunner, backend: Backend, port: u16, path: &Path) -> io::Result<()> {
+        Reservation::claim(path.to_owned())?.install(runner, backend, port, None)
+    }
+
+    #[test]
+    fn live_window_excludes_recovery_and_other_takeovers_until_exit() {
+        let (path, _guard) = journal();
+        let fake = Fake::gnome();
+        let mut owner = Reservation::claim(path.clone()).unwrap();
+        // Enhanced mode has no proxy journal but still reserves the handoff.
+        assert!(Reservation::claim(path.clone()).is_err());
+        owner.install(&fake, Backend::Gnome, 7890, None).unwrap();
+        let installed = fs::read(&path).unwrap();
+        let writes = fake.writes();
+        assert!(release(&fake, &path).is_err());
+        assert!(acquire(&fake, Backend::Gnome, 7891, &path).is_err());
+        assert_eq!(fake.writes(), writes);
+        assert_eq!(fs::read(&path).unwrap(), installed);
+        assert!(Backend::Gnome.verify_listener(&fake, 7890).is_ok());
+        drop(owner);
+        assert_eq!(release(&fake, &path).unwrap(), Release::Restored);
+        assert_eq!(fake.get("org.gnome.system.proxy.mode").as_deref(), Some("'none'"));
+        let mut next = Reservation::claim(path.clone()).unwrap();
+        next.install(&fake, Backend::Gnome, 7891, None).unwrap();
+        assert_eq!(next.restore(&fake).unwrap(), Release::Restored);
+        assert!(!path.exists());
+        assert!(Reservation::claim(path).is_err());
     }
 
     #[test]
