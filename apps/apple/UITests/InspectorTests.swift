@@ -1180,8 +1180,35 @@ final class InspectorTests: XCTestCase {
             try tapEnabled("runtime-overrides", in: app)
             XCTAssertTrue(app.textFields["override-mixed-port"].firstMatch.waitForExistence(timeout: 10))
         }
-        func save() throws {
+        let selected = app.buttons.matching(NSPredicate(format: "selected == true AND enabled == true"))
+        func selectOverride(_ id: String) throws {
+            let button = app.buttons[id].firstMatch
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(
+                format: "exists == true AND enabled == true AND hittable == true"), object: button)
+            guard XCTWaiter.wait(for: [ready], timeout: 12) == .completed else {
+                XCTFail("Override is not actionable: \(id)")
+                throw NSError(domain: "InspectorTests", code: 1)
+            }
+            XCTAssertTrue(app.frame.contains(button.frame))
+            XCTAssertGreaterThanOrEqual(button.frame.height, minimumTouchExtent)
+            button.tap()
+            XCTAssertTrue(button.isSelected, id)
+        }
+        func save(local: Bool) throws {
             try tapEnabled("overrides-preview", in: app)
+            let lan = app.descendants(matching: .any)["override-preview-局域网访问"].firstMatch
+            let log = app.descendants(matching: .any)["override-preview-日志级别"].firstMatch
+            XCTAssertTrue(lan.waitForExistence(timeout: 10))
+            let access = try XCTUnwrap(lan.value as? String)
+            let level = try XCTUnwrap(log.value as? String)
+            if local {
+                XCTAssertEqual(access, "本机 / 仅本机")
+                XCTAssertEqual(level, "本机 / 警告")
+                capture("Local-pinned-preview", app: app)
+            } else {
+                XCTAssertTrue(access.hasPrefix("继承 / "))
+                XCTAssertTrue(level.hasPrefix("继承 / "))
+            }
             try tapEnabled("overrides-save", in: app)
             let message = app.staticTexts["overrides-message"].firstMatch
             XCTAssertTrue(message.waitForExistence(timeout: 10))
@@ -1189,25 +1216,25 @@ final class InspectorTests: XCTestCase {
         }
         try open()
         XCTAssertFalse(app.buttons["override-allow-lan-开启"].firstMatch.exists)
-        try tapEnabled("override-allow-lan-仅本机", in: app)
-        try tapEnabled("override-log-level-警告", in: app)
+        try selectOverride("override-allow-lan-仅本机")
+        try selectOverride("override-log-level-警告")
+        XCTAssertTrue(app.buttons["override-allow-lan-仅本机"].firstMatch.isSelected)
         XCTAssertEqual(app.buttons["override-log-level-警告"].firstMatch.label, "日志级别，警告")
         capture("Local-log-level", app: app)
-        try save()
+        try save(local: true)
         app.terminate()
         try open()
         XCTAssertTrue(app.buttons["override-log-level-警告"].firstMatch.isSelected)
         XCTAssertTrue(app.buttons["override-allow-lan-仅本机"].firstMatch.isSelected)
-        try tapEnabled("override-allow-lan-跟随订阅", in: app)
-        XCTAssertTrue(app.buttons["override-allow-lan-跟随订阅"].firstMatch.isSelected)
+        capture("Local-restarted", app: app)
+        try selectOverride("override-allow-lan-跟随订阅")
         XCTAssertTrue(app.buttons["override-log-level-警告"].firstMatch.isSelected)
         try tapEnabled("overrides-inherit", in: app)
-        try save()
+        try save(local: false)
         // A reload that leaves the saved draft on screen is indistinguishable
         // from a no-op. Change both fields without saving and require a fresh read.
-        try tapEnabled("override-log-level-警告", in: app)
-        try tapEnabled("override-allow-lan-仅本机", in: app)
-        let selected = app.buttons.matching(NSPredicate(format: "selected == true AND enabled == true"))
+        try selectOverride("override-log-level-警告")
+        try selectOverride("override-allow-lan-仅本机")
         XCTAssertTrue(selected["override-log-level-警告"].waitForExistence(timeout: 12))
         XCTAssertTrue(selected["override-allow-lan-仅本机"].waitForExistence(timeout: 12))
         try tapEnabled("overrides-reload", in: app)
@@ -1219,6 +1246,7 @@ final class InspectorTests: XCTestCase {
         XCTAssertFalse(selected["override-log-level-警告"].exists)
         XCTAssertFalse(selected["override-allow-lan-仅本机"].exists)
         capture("Local-inherited", app: app)
+        print("CN_OVERRIDE_SELECTION_PREVIEW_RESTART_INHERIT_OK")
     }
 
     @MainActor
