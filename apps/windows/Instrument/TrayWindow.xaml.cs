@@ -55,6 +55,7 @@ public sealed partial class TrayWindow : Window
     private void HideTray()
     {
         confirmation?.Hide();
+        owner.DismissTrayRecovery(Surface.XamlRoot);
         DismissButton.Focus(FocusState.Programmatic);
         restoringOrigin = true;
         AppWindow.Hide();
@@ -98,6 +99,9 @@ public sealed partial class TrayWindow : Window
         RuntimeButton.IsEnabled = enabled;
         AutomationProperties.SetName(RuntimeButton, action is "断开连接" ? "断开" : (string)action);
         AutomationProperties.SetItemStatus(RuntimeButton, phase);
+        RecoverProxy.Visibility = owner.RecoveryVisibility;
+        RecoverProxy.IsEnabled = owner.CanRecoverProxy;
+        ProxyButton.Visibility = RecoverProxy.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
         ProxyButton.Content = owner.QuickTakeoverTitle;
         ProxyButton.IsEnabled = owner.CanToggleProxy;
         TunButton.Content = owner.TunTitle;
@@ -226,6 +230,7 @@ public sealed partial class TrayWindow : Window
     private async void ExitClick(object sender, RoutedEventArgs args) { OpenConsole(); await owner.Quit(); }
     internal void OpenConsole() { HideTray(); owner.AppWindow.Show(); owner.Activate(); }
     private void Toggle(object sender, RoutedEventArgs args) => owner.ToggleFromTray(sender, args);
+    private void ReviewProxyRecovery(object sender, RoutedEventArgs args) => owner.ReviewProxyRecovery(sender, args);
     private void SystemToggle(object sender, RoutedEventArgs args) { OpenConsole(); owner.ToggleSystem(sender, args); }
     private void TunToggle(object sender, RoutedEventArgs args) { OpenConsole(); owner.ToggleTun(sender, args); }
 
@@ -253,6 +258,9 @@ public sealed partial class MainWindow
         tray.Traffic(UpRate.Text, DownRate.Text, SeriesBrush("steel"), SeriesBrush("teal"), day,
             DayUp.Text, DayDown.Text, daily != null && daily.Total.Bytes > 0 ? daily.Total.Up / daily.Total.Bytes : null);
     }
+
+    internal Visibility RecoveryVisibility => RecoverProxy.Visibility;
+    internal bool CanRecoverProxy => RecoverProxy.IsEnabled;
 
     internal void PaintTray()
     {
