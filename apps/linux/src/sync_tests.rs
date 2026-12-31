@@ -444,6 +444,59 @@ async fn linux_preferences_preserve_manual_pins_recheck_ciphertext_and_undo_offl
 }
 
 #[tokio::test]
+async fn linux_preferences_desktop_files_reject_swaps_and_undo_only_aaaa_without_media() {
+    use preferences::{Plan, Reply};
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!("../../../fixtures/client-contract/backup/preferences.json")).unwrap();
+    let windows: Vec<u8> = serde_json::from_value(fixture["samples"]["Windows"]["vault"].take()).unwrap();
+    let linux: Vec<u8> = serde_json::from_value(fixture["samples"]["Linux"]["vault"].take()).unwrap();
+    for (host, bytes, peer) in [("Windows", &windows, &linux), ("Linux", &linux, &windows)] {
+        let sample = &fixture["samples"][host];
+        let aaaa = sample["selected"]["dns.ipv6"].as_bool().unwrap();
+        assert_eq!(sample["selected"]["ipv6"], !aaaa);
+        assert_eq!(sample["vault_sha256"], cn_sync::backend::verify_vault_envelope(bytes).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let baseline = push(transaction(root, B, Operation::Push), &Object(LocalVaultStore::new(root.join("remote.cns"))));
+        let file = root.join("desktop.cns");
+        let settings = root.join("dns-overrides.json");
+        let original = serde_json::json!({"mode":"direct", "mixed-port": 8234, "ipv6": aaaa});
+        fs::write(&settings, original.to_string()).unwrap();
+        let current = || {
+            let mut s = session(root, B);
+            s.settings = dns::Settings::read(&settings).unwrap();
+            s
+        };
+        let mut form = Fields::default();
+        form.provider = Provider::File;
+        form.change(0, file.to_str().unwrap().into());
+        form.change(7, fixture["test_password"].as_str().unwrap().into());
+        let review = || Plan::review(current(), vec!["dns.ipv6".into()], &form, Operation::Pull, None).unwrap();
+        fs::write(&file, bytes).unwrap();
+        let stale = review();
+        fs::write(&file, peer).unwrap();
+        assert!(stale.prepare(&form).is_err());
+        assert_eq!(fs::read_to_string(&settings).unwrap(), original.to_string());
+        fs::write(&file, bytes).unwrap();
+        let fresh = review();
+        let Reply::Prepared(stage) = fresh.prepare(&form).unwrap() else { panic!() };
+        let applied = fresh.commit(&stage).unwrap();
+        let mut expected = original.clone();
+        expected["dns.ipv6"] = aaaa.into();
+        let read = || serde_json::from_slice::<serde_json::Value>(&fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(read(), expected);
+        assert_eq!(applied.config.port, 8234);
+        assert_eq!(&fs::read(&file).unwrap(), bytes);
+        let history = fresh.history(&applied.settings);
+        fs::remove_file(file).unwrap();
+        let undo = Plan::review(current(), vec![], &Fields::default(), Operation::Undo, Some(&history)).unwrap();
+        let Reply::Prepared(stage) = undo.prepare(&Fields::default()).unwrap() else { panic!() };
+        let restored = undo.commit(&stage).unwrap();
+        assert_eq!(read(), original);
+        assert!(restored.settings.local("dns.ipv6").is_none());
+        assert!(transaction(root, B, Operation::Inspect).before == baseline);
+    }
+}
+#[tokio::test]
 async fn linux_preferences_https_rechecks_writes_and_undo_never_contacts_storage() {
     use cn_client::runtime_config::portable::Preferences;
     use cn_ir::model::RoutingMode;
