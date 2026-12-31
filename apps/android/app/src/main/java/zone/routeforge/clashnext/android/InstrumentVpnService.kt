@@ -253,6 +253,10 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
     }
 }
 
+// The VPN samples every second, loopback every half second. Five missed VPN intervals
+// invalidate the reading, not the session or its command/authorization state.
+internal const val SNAPSHOT_LIFETIME_MS = 5_000L
+
 // Process-local handoff: profile bytes never enter Intent extras, saved state, logs or disk.
 internal object Tunnel {
     val state = MutableStateFlow(VpnState())
@@ -261,6 +265,30 @@ internal object Tunnel {
     // Returning to Offline does not make a pre-connection review valid again.
     @Volatile var generation = 0L
         private set
+    private val timer = Handler(Looper.getMainLooper())
+    private var expiresAt = 0L
+    private val timeout = object : Runnable {
+        override fun run() {
+            synchronized(Tunnel) {
+                val now = SystemClock.elapsedRealtime()
+                expireSnapshot(now)
+                if (expiresAt > now) timer.postDelayed(this, expiresAt - now)
+            }
+        }
+    }
+
+    // Handler deadlines use uptime. Also check elapsed time on resume after device sleep.
+    @Synchronized fun expireSnapshot(now: Long = SystemClock.elapsedRealtime()) {
+        if (expiresAt == 0L || now < expiresAt) return
+        clearDeadline()
+        state.value = state.value.copy(snapshot = null, observed = null, historyNote = "")
+    }
+
+    private fun clearDeadline() {
+        expiresAt = 0L
+        timer.removeCallbacks(timeout)
+    }
+
     @Synchronized fun begin(profile: Profile, local: Boolean = false): Session? {
         if (session != null) return null
         generation++
@@ -270,6 +298,7 @@ internal object Tunnel {
         if (s !== session || s.stopping) return
         if (state.value.phase == Phase.Starting) s.stopPrompt = ConnectionPrompt.Cancelled
         s.stopping = true
+        clearDeadline()
         state.value = VpnState(Phase.Stopping, sessionId = s.id)
     }
     @Synchronized fun stopFromShortcut(expected: Phase, sessionId: String?) {
@@ -302,7 +331,7 @@ internal object Tunnel {
         return true
     }
     @Synchronized fun publish(s: Session, snapshot: JSONObject, trace: String?, note: String,
-                              command: Command? = null) {
+                              command: Command? = null, readStartedAt: Long? = null) {
         if (s !== session || s.stopping) return
         val previous = state.value.capture
         val change = command as? Command.Capture
@@ -333,6 +362,20 @@ internal object Tunnel {
             change != null || probeChange != null -> ""
             else -> note
         }
+        // Both continuous readers timestamp before JNI. A slow read (or VPN establishment)
+        // cannot make an old sample new again. One timer follows the latest accepted sample.
+        if (readStartedAt != null) {
+            val now = SystemClock.elapsedRealtime()
+            val deadline = readStartedAt + SNAPSHOT_LIFETIME_MS
+            val sampleTime = snapshot.countValue("sampled_unix_ms")
+            if (deadline <= now || (sampleTime != null && System.currentTimeMillis() - sampleTime !in 0L until SNAPSHOT_LIFETIME_MS)) {
+                clearDeadline()
+                state.value = VpnState(Phase.Live, note = feedback, capture = capture, probes = probes, sessionId = s.id)
+                return
+            }
+            if (expiresAt == 0L) timer.postDelayed(timeout, deadline - now)
+            expiresAt = deadline
+        }
         state.value = VpnState(Phase.Live, snapshot, trace, feedback, capture, probes, sessionId = s.id,
             historyNote = s.historyNote(snapshot))
     }
@@ -347,6 +390,7 @@ internal object Tunnel {
     }
     @Synchronized fun finish(s: Session, note: String) {
         if (s !== session) return
+        clearDeadline()
         session = null
         state.value = if (s.stopPrompt != null) VpnState(prompt = s.stopPrompt) else VpnState(note = note)
     }
@@ -360,6 +404,7 @@ internal fun connectionNotice(context: Context, status: ConnectionStatus): Notif
     val offline = status.phase == Phase.Offline
     val text = when {
         status.failed -> "连接失败，请打开应用查看原因。"
+        status.blocked -> "内核已阻断（含直连），排障后请手动重置。"
         status.phase == Phase.Live && status.scope == null -> status.summary
         status.phase == Phase.Live -> "${status.label} / ${status.summary}"
         else -> status.label
@@ -454,6 +499,7 @@ class InstrumentVpnService : VpnService() {
             val mtu = runtime.vpnMtu
             val handle = s.adoptHandle(NativeProfile.open(this, runtime.bytes, mtu, runtime.selections.data), runtime)
             s.bindHistory(noBackupFilesDir)
+            val firstRead = SystemClock.elapsedRealtime()
             val first = snapshot(handle)
             s.verifyStartup(runtime, first)
             val builder = Builder().setSession("ClashNext").setMtu(mtu).setBlocking(false)
@@ -463,7 +509,7 @@ class InstrumentVpnService : VpnService() {
             if (s.stopping) return
             checkNotNull(builder.establish()).use { tun ->
                 if (s.stopping) return
-                Tunnel.publish(s, first, null, "")
+                Tunnel.publish(s, first, null, "", readStartedAt = firstRead)
                 pump(s, handle, tun.fileDescriptor, underlay, mtu)
             }
         } catch (failure: Exception) {
@@ -476,6 +522,8 @@ class InstrumentVpnService : VpnService() {
         }
         catch (_: LinkageError) { note = "无法加载代理内核。" }
         finally {
+            // A failed pump is no longer live even while native cleanup drains an active borrow.
+            if (Tunnel.state.value.phase == Phase.Live) Tunnel.stop(s)
             underlay.stop()
             s.closeHandle()
             main.post { finishConnection(s, note) }
@@ -510,7 +558,7 @@ class InstrumentVpnService : VpnService() {
             val now = SystemClock.elapsedRealtime()
             underlay.refresh(now)
             if (now >= nextSample) {
-                Tunnel.publish(s, snapshot(h), trace, note, cmd)
+                Tunnel.publish(s, snapshot(h), trace, note, cmd, readStartedAt = now)
                 if (cmd is Command.Capture || cmd is Command.Probes) note = ""
                 nextSample = now + 1000
             }
