@@ -379,7 +379,7 @@ struct ConnectionSwitch: View {
         }
         .buttonStyle(SignalPill(primary: true, hub: placement == .hub, busy: phase == .connecting || phase == .stopping))
         .disabled(!enabled)
-        .accessibilityValue("\(method.title)，\(phase.label)")
+        .accessibilityValue("\(method.title)，\(store.connectionReadout)")
         .accessibilityIdentifier(method == .localPort ? "toggle-local-runtime" : "connection-switch")
 
         let question = Text("是否断开连接？")
@@ -1828,6 +1828,26 @@ struct ProfileDiffPlaneView: View {
     }
 }
 
+// Separate from transient operation banners: dismissing an error must not
+// hide an active block, and a block must not replace the disconnect action.
+struct KernelBlockNotice: View {
+    let store: ClashNextStore
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if store.kernelBlock == .blocked {
+            let palette = InstrumentPalette(isDark: scheme == .dark)
+            let source = store.isSystemTunnelConnected ? "系统隧道 / " : ""
+            Text(source + KernelBlockState.warning)
+                .font(InstrumentType.text(.footnote).bold()).foregroundStyle(palette.inkPrimary)
+                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 6).padding(.horizontal, 10).background(palette.plane)
+                .overlay(alignment: .leading) { palette.signal.frame(width: 4) }
+                .accessibilityIdentifier("kernel-block-warning")
+        }
+    }
+}
+
 @MainActor
 struct DoctorDiagnosticsPlaneView: View {
     let store: ClashNextStore
@@ -1837,6 +1857,12 @@ struct DoctorDiagnosticsPlaneView: View {
         VStack(alignment: .leading, spacing: 16) {
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "RUNTIME DIAGNOSTICS", section: .diagnostics, title: "运行诊断")
+                Text(store.kernelBlockSummary).font(InstrumentType.text(.subheadline).bold())
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("kernel-block-state")
+                KernelBlockNotice(store: store)
+                Text(KernelBlockState.scope).font(InstrumentType.text(.footnote)).foregroundStyle(InstrumentSecondaryInk())
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("kernel-block-scope")
+                InstrumentRule()
                 Text("已编译的 CNRB 规则使用只读内存映射。清理缓存会释放运行时的动态缓存条目。")
                     .font(InstrumentType.text(.subheadline)).foregroundStyle(InstrumentSecondaryInk())
                 if let summary = store.lastMemoryTrimSummary {
@@ -2295,7 +2321,7 @@ struct TakeoverSettingsPlane: View {
         let selected = draft ?? current
         let palette = InstrumentPalette(isDark: scheme == .dark)
         VStack(alignment: .leading, spacing: 3) {
-            Text("接管方式 │ \(store.connectionPhase.label) · \(current.title)").font(InstrumentType.text(.subheadline).bold())
+            Text("接管方式 │ \(store.connectionReadout) · \(current.title)").font(InstrumentType.text(.subheadline).bold())
                 .padding(.leading, 8).overlay(alignment: .leading) { palette.inkPrimary.frame(width: 3) }.padding(.vertical, 8)
             ForEach(TakeoverMethod.allCases) { method in
                 Button { draft = method == current ? nil : method } label: {

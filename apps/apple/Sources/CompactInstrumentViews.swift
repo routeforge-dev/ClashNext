@@ -264,7 +264,7 @@ struct MacRouteStatusMenu: View {
                 Image("RouteStatus").renderingMode(.template).accessibilityHidden(true)
                 Text("ClashNext").font(InstrumentType.fixed(18, weight: .bold))
                 Spacer()
-                Text(phase.label).font(InstrumentType.text(.caption).bold()).fixedSize(horizontal: false, vertical: true)
+                Text(store.connectionReadout).font(InstrumentType.text(.caption).bold()).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("menu-connection-state")
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .overlay(Rectangle().strokeBorder(InstrumentPalette.commandInk.opacity(0.65)))
@@ -290,6 +290,9 @@ struct MacRouteStatusMenu: View {
                     Text.endpoint(store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : nil, missing: "本地代理已停止")
                         .accessibilityIdentifier("menu-local-endpoint")
                     Text(store.systemTunnelStatusLabel).font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
+                    Text(store.kernelBlockSummary).font(InstrumentType.text(.caption)).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("menu-kernel-block-state")
+                    KernelBlockNotice(store: store)
                     if store.isLocalRuntimeRunning || store.isSystemTunnelConnected {
                         Text("当前模式 / \(store.activeMode?.title ?? "未采样")")
                             .font(InstrumentType.text(.body).bold()).foregroundStyle(palette.ink(.policies))

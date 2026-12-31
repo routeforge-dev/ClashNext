@@ -54,6 +54,7 @@ struct TunnelStatusView: View {
     @Environment(\.widgetRenderingMode) private var renderingMode
 
     private var phase: TunnelPhase { entry.phase ?? .disconnected }
+    private var statusTitle: String { entry.statusTitle ?? phase.title }
     private var fullColor: Bool { renderingMode == .fullColor }
     private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
     private var ink: Color { fullColor ? palette.inkPrimary : .primary }
@@ -113,14 +114,14 @@ struct TunnelStatusView: View {
                         .fill(phase == .connected ? (fullColor ? palette.signal : ink) : Color.clear)
                         .overlay(Rectangle().strokeBorder(ink, lineWidth: 1.5))
                         .frame(width: 12, height: 12)
-                    Text(phase.title).font(InstrumentType.text(.headline))
+                    Text(statusTitle).font(InstrumentType.text(.headline))
                 }
             }
-            Text(phase.title).font(InstrumentType.text(.headline)).lineLimit(2).minimumScaleFactor(0.8)
+            Text(statusTitle).font(InstrumentType.text(.headline)).lineLimit(2).minimumScaleFactor(0.8)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("ClashNext 系统隧道")
-        .accessibilityValue(entry.phase?.title ?? "")
+        .accessibilityValue(entry.statusTitle ?? "")
         .redacted(reason: entry.phase == nil ? .placeholder : [])
     }
 
@@ -170,19 +171,20 @@ struct TunnelStatusView: View {
     #if os(iOS)
     private var accessory: some View {
         HStack(spacing: 6) {
-            Image(systemName: phase == .connected ? "network.badge.shield.half.filled" : "network")
+            let symbol = phase == .connected ? "network.badge.shield.half.filled" : "network"
+            Image(systemName: entry.isKernelBlocked ? "exclamationmark.triangle" : symbol)
             ViewThatFits {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("ClashNext").font(InstrumentType.text(.caption2))
-                    Text(phase.title).font(InstrumentType.text(.headline))
+                    Text(statusTitle).font(InstrumentType.text(.headline))
                 }
-                Text(phase.title).font(InstrumentType.text(.headline)).lineLimit(1).minimumScaleFactor(0.8)
+                Text(statusTitle).font(InstrumentType.text(.headline)).lineLimit(1).minimumScaleFactor(0.8)
             }
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("ClashNext 系统隧道")
-        .accessibilityValue(entry.phase?.title ?? "")
+        .accessibilityValue(entry.statusTitle ?? "")
         .redacted(reason: entry.phase == nil ? .placeholder : [])
         .widgetAccentable()
     }
@@ -192,10 +194,10 @@ struct TunnelStatusView: View {
 #if os(iOS)
 @available(iOS 18.0, *)
 struct TunnelControlValueProvider: ControlValueProvider {
-    var previewValue: TunnelObservation { .init(phase: .disconnected) }
+    var previewValue: TunnelEntry { .init(date: .now, observation: .init(phase: .disconnected)) }
 
-    func currentValue() async throws -> TunnelObservation {
-        await TunnelControl.shared.observation()
+    func currentValue() async throws -> TunnelEntry {
+        await TunnelControl.shared.widgetEntry()
     }
 }
 
@@ -206,10 +208,15 @@ struct TunnelControlWidget: ControlWidget {
     static let kind = "zone.routeforge.clashnext.control"
 
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: Self.kind, provider: TunnelControlValueProvider()) { observation in
+        StaticControlConfiguration(kind: Self.kind, provider: TunnelControlValueProvider()) { entry in
+            let observation = entry.observation ?? TunnelObservation(phase: .unavailable)
             let phase = observation.phase
-            let status = observation.controlStatus
-            let symbol = phase == .notConfigured ? "lock.shield" : phase == .connected ? "checkmark.shield.fill" : "network"
+            let status = entry.isKernelBlocked ? "内核已阻断" : observation.controlStatus
+            let symbol = switch phase {
+            case .notConfigured: "lock.shield"
+            case .connected: entry.isKernelBlocked ? "exclamationmark.triangle" : "checkmark.shield.fill"
+            default: "network"
+            }
             ControlWidgetToggle(isOn: phase.isActive, action: SetConnectionIntent(observation: observation)) {
                 Label("ClashNext", systemImage: symbol)
             } valueLabel: { _ in

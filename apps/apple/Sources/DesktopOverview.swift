@@ -206,7 +206,7 @@ struct DesktopOverview: View {
     private var east: some View {
         let nodes = store.snapshot?.nodes.values
         let health = nodes.map { RoutingAvailability($0) }
-        let alerts = health.map { $0.unavailable + (store.errorBanner == nil ? 0 : 1) }
+        let alerts = health.map { $0.unavailable + (store.errorBanner == nil ? 0 : 1) + (store.kernelBlock == .blocked ? 1 : 0) }
         let mismatches = store.snapshot.flatMap { NodeExitCounts($0.nodes.values, at: $0.sampled_unix_ms).mismatches }.map(String.init)
         return VStack(alignment: .leading, spacing: 8) {
             wing(.nodes, "可用节点", health?.ratio, 0, east: true, spokenValue: health?.summary)
@@ -242,7 +242,7 @@ struct DesktopOverview: View {
             ConnectionSwitch(store: store, placement: .hub)
             if case .failed(let reason) = store.connectionPhase { Text(reason).font(InstrumentType.text(.callout)).multilineTextAlignment(.center) }
             InstrumentActionRow {
-                Text(store.connectionPhase.label).bold().accessibilityIdentifier("connection-state")
+                Text(store.connectionReadout).bold().accessibilityIdentifier("connection-state")
                 QuickTakeoverMenu(store: store, compact: true)
                     #if os(macOS)
                     .menuStyle(.borderlessButton)
@@ -254,6 +254,7 @@ struct DesktopOverview: View {
                         .accessibilityLabel("本地监听地址 " + endpoint).accessibilityIdentifier("local-runtime-active-badge")
                 }
             }
+            KernelBlockNotice(store: store)
             if store.currentProfile == nil && store.connectionPhase == .off {
                 Button("先导入配置才能连接") { store.selectedSection = .profiles }
                     .buttonStyle(.plain).foregroundStyle(palette.ink(.profiles)).underline()
@@ -272,7 +273,7 @@ struct DesktopOverview: View {
                         WorkbenchSection.profiles.icon(compact ? 24 : 32)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(store.currentProfile?.sourceName ?? "导入配置").bold()
-                            Text("内核 \(store.snapshot?.engine ?? "未采样") │ \(store.connectionPhase.label)").font(InstrumentType.fixed(11))
+                            Text("内核 \(store.snapshot?.engine ?? "未采样") │ \(store.connectionReadout)").font(InstrumentType.fixed(11))
                         }.multilineTextAlignment(.leading)
                     }.padding(.horizontal, 16).padding(.vertical, 12)
                 }.buttonStyle(HubStyle(destination: .profiles)).frame(maxWidth: available * (single ? 1 : stacked ? 0.6 : 0.3), alignment: .leading)
