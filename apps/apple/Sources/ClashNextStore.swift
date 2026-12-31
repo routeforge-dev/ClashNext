@@ -828,7 +828,7 @@ final class ClashNextStore {
                 return
             }
             // No suspension between the final ticket check and the locked local replacement.
-            let saved = try context.preferences.commit(preview)
+            let saved = try context.preferences.commit(preview, restoringAbsence: review.restoringAbsence)
             savedSettings = saved.snapshot
             if review.keys.contains(.routing) {
                 nextConnectionMode = review.temporary
@@ -837,7 +837,7 @@ final class ClashNextStore {
             }
             preferenceUndo = review.reverting ? nil : PreferenceBackup.Undo(session: sessionRevision,
                 revision: saved.snapshot.revision, folder: saved.folder, keys: review.keys,
-                previous: review.previous, temporary: review.ticket.temporaryMode)
+                previous: review.previous, wasPresent: snapshot.wasPresent, temporary: review.ticket.temporaryMode)
             preferenceNotice = review.reverting ? "已撤销导入。仍未连接。" : "已保存所选偏好，下次连接生效。"
             settingsFeedback = preferenceNotice
         } catch {
