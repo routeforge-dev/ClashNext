@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using ClashNext.Windows;
@@ -125,6 +126,46 @@ public sealed partial class MainWindow
         Check(local.Matches(DnsFile) && dns.HasSameValues(local) && SelectedMode == "rule" && previousPreferences == null &&
             !runtime.Running && SyncSlot.Hash(fixture) == source && records.Count == Directory.GetFiles(slot, "*", SearchOption.AllDirectories).Length &&
             records.All(pair => SyncSlot.Hash(pair.Key) == pair.Value), "offline undo or baseline");
+        // Read the independently exported vault via the real CLI. The opposite
+        // device also produced a valid vault; swapping it must invalidate review.
+        var exports = Path.GetFullPath("../../../fixtures/client-contract/backup/preferences.json", Path.GetDirectoryName(fixture)!);
+        using var documents = JsonDocument.Parse(await File.ReadAllBytesAsync(exports));
+        var samples = documents.RootElement.GetProperty("samples");
+        var passphrase = documents.RootElement.GetProperty("test_password").GetString()!;
+        var dnsChoice = choices.Single(c => (string)c.Tag == "dns.ipv6");
+        await Toggle(mode);
+        await Toggle(dnsChoice);
+        var onlyDns = SelectedPreferences();
+        Check(onlyDns.SequenceEqual(new[] { "dns.ipv6" }), "DNS-only selection");
+        var host = theme == "light" ? "Linux" : "Windows";
+        byte[] Export(string system) => samples.GetProperty(system).GetProperty("vault").EnumerateArray().Select(b => b.GetByte()).ToArray();
+        var sample = samples.GetProperty(host);
+        var selectedFields = sample.GetProperty("selected");
+        var aaaa = selectedFields.GetProperty("dns.ipv6").GetBoolean();
+        Check(aaaa != selectedFields.GetProperty("ipv6").GetBoolean(), "independent IPv6 values");
+        var receiver = local.WithMode("direct").Edit("ipv6", aaaa ? "true" : "false");
+        await File.WriteAllBytesAsync(DnsFile, receiver.Encode());
+        LoadDns();
+        PaintControls();
+        var bytes = Export(host);
+        await File.WriteAllBytesAsync(file, bytes);
+        await TransferPreferences(false, file, passphrase, onlyDns, async () =>
+        {
+            await File.WriteAllBytesAsync(file, Export(host == "Linux" ? "Windows" : "Linux"));
+            return true;
+        });
+        Check(receiver.Matches(DnsFile) && previousPreferences == null && PreferenceReport.Text.Contains("未能确认"), "desktop swap");
+        await File.WriteAllBytesAsync(file, bytes);
+        await TransferPreferences(false, file, passphrase, onlyDns, Accept);
+        var adopted = receiver.Edit("dns.ipv6", aaaa ? "true" : "false");
+        Check(adopted.Matches(DnsFile) && dns.HasSameValues(adopted) && previousPreferences != null && !runtime.Running &&
+            SyncSlot.Hash(file).Equals(sample.GetProperty("vault_sha256").GetString(), StringComparison.OrdinalIgnoreCase), "desktop subset");
+        File.Delete(file);
+        await UndoPreferences(Accept);
+        Check(receiver.Matches(DnsFile) && dns.HasSameValues(receiver) && previousPreferences == null, "offline desktop undo");
+        await Toggle(dnsChoice);
+        await Toggle(mode);
+        Console.WriteLine($"preference-replay/{theme}: {host} swap rejected, DNS only and offline undo passed");
         await ExerciseRemotePreferences(theme, commit, output, sender, local, mode, v6);
         Check(SyncSlot.Hash(fixture) == source && records.Count == Directory.GetFiles(slot, "*", SearchOption.AllDirectories).Length &&
             records.All(pair => SyncSlot.Hash(pair.Key) == pair.Value), "preference sync changed profile or checkpoint");
