@@ -133,8 +133,21 @@ impl Dashboard {
         if self.takeover_scope() == "仅本地端口" {
             controls = controls.push(caption("仅手动填写此地址的应用经过 ClashNext。").size(12));
         }
-        if self.proxy == ProxyLease::Unconfirmed || !self.handoff.idle() { controls = controls.push(caption(&self.proxy_note)); }
-        if !self.mode_note.is_empty() { controls = controls.push(caption(self.mode_note)); }
+        if self.proxy == ProxyLease::Unconfirmed || !self.handoff.idle() {
+            // Give recovery priority over an earlier mode edit. The mode receipt
+            // remains available on the policy page and in the tray.
+            let mut notice = column![Page::Diagnostics.tint(title(self.proxy_note.as_str(), 14))]
+                .align_x(Center).spacing(6);
+            if self.can_return_local() {
+                let retry = if self.proxy == ProxyLease::Unconfirmed { "重试恢复" }
+                    else if matches!(self.handoff, crate::dashboard::TunHandoff::Unconfirmed) { "核对退出" }
+                    else { "仅本地端口" };
+                notice = notice.push(action(retry, Tone::Primary, Some(Message::LocalOnly)));
+            }
+            controls = controls.push(container(notice).padding([8, 12]).center_x(Length::Fill).style(ui::board));
+        } else if !self.mode_note.is_empty() {
+            controls = controls.push(caption(self.mode_note));
+        }
         if self.pins.blocked() { controls = controls.push(row![caption(crate::pins::INVALID),
             action("处理手选", Tone::Primary, jump(Page::Routing))].spacing(8)); }
         container(controls).center_x(Length::Fill).into()
