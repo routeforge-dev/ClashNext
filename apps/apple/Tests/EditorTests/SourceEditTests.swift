@@ -213,7 +213,9 @@ final class SourceEditTests: XCTestCase {
         let file = root.appendingPathComponent("settings.json")
         let store = ClashNextStore(preferencesFile: file)
         await store.importProfileFile(at: source)
+        XCTAssertEqual(store.kernelBlock, .disconnected)
         await store.startLocalRuntime()
+        XCTAssertEqual(store.kernelBlock, .off)
         XCTAssertEqual(store.activeMode, .direct)
         XCTAssertEqual(store.activeMode?.title, "直连")
         XCTAssertEqual(store.savedModeLabel, "跟随订阅")
@@ -227,7 +229,9 @@ final class SourceEditTests: XCTestCase {
         XCTAssertEqual(store.activeMode?.upperLabel, "GLOBAL")
         XCTAssertEqual(store.runtimeSettings.routingMode, "rule")
         XCTAssertEqual(store.savedModeLabel, "规则")
+        XCTAssertEqual(store.kernelBlock, .off)
         await store.stopLocalRuntime()
+        XCTAssertEqual(store.kernelBlock, .disconnected)
         XCTAssertNil(store.activeMode)
         XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file)), ["mode": "rule"])
 
@@ -278,6 +282,62 @@ final class SourceEditTests: XCTestCase {
         await store.stopLocalRuntime()
     }
 
+    func testKernelBlockRequiresTwoBooleansEvenWhilePortIsListening() throws {
+        continueAfterFailure = false
+        let source = Data("mode: direct\nrules: ['MATCH,REJECT']\n".utf8)
+        let choices = try PolicySelections.payload([:])
+        var port: UInt16 = 0
+        var handle: OpaquePointer? = source.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            choices.withUnsafeBytes { (pins: UnsafeRawBufferPointer) in
+                cn_runtime_open_with_selections(ProfileFormat.clash.rawValue, raw.bindMemory(to: UInt8.self).baseAddress,
+                    raw.count, nil, 0, 0, 0, &port, pins.bindMemory(to: UInt8.self).baseAddress, pins.count)
+            }
+        }
+        defer { _ = cn_runtime_close(&handle) }
+        let listener = try XCTUnwrap(handle)
+        let raw = try XCTUnwrap(cn_runtime_snapshot_json(listener))
+        defer { cn_json_free(raw) }
+        let data = Data(bytes: raw, count: strlen(raw))
+        let initial = try JSONDecoder().decode(RuntimeSnapshotV2.self, from: data)
+        let now = Date(timeIntervalSince1970: Double(initial.sampled_unix_ms) / 1000)
+        let session = KernelBlockState.Session.local(port)
+        XCTAssertEqual(KernelBlockState.current(initial, session: session, at: now), .off)
+        XCTAssertEqual(KernelBlockState.current(nil, session: session, at: now), .unconfirmed)
+        XCTAssertEqual(KernelBlockState.current(initial, session: .disconnected, at: now), .disconnected)
+        XCTAssertEqual(KernelBlockState.current(initial, session: .local(port == 1 ? 2 : 1), at: now), .unconfirmed)
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var takeover = try XCTUnwrap(fields["takeover"] as? [String: Any])
+        let cases: [(Any?, Any?, KernelBlockState)] = [
+            (false, false, .off), (true, false, .armed), (true, true, .blocked), (false, true, .unconfirmed),
+            (nil, nil, .unconfirmed), (nil, false, .unconfirmed), (true, nil, .unconfirmed),
+            (NSNull(), true, .unconfirmed), (false, NSNull(), .unconfirmed),
+            (0, false, .unconfirmed), (true, 1, .unconfirmed), ("true", true, .unconfirmed),
+            (false, "false", .unconfirmed), ([true], true, .unconfirmed), (true, ["flag": true], .unconfirmed)
+        ]
+        for (enabled, tripped, expected) in cases {
+            takeover["kill_switch"] = enabled
+            takeover["kill_switch_tripped"] = tripped
+            fields["takeover"] = takeover
+            let bytes = try JSONSerialization.data(withJSONObject: fields)
+            let snapshot = try JSONDecoder().decode(RuntimeSnapshotV2.self, from: bytes)
+            XCTAssertEqual(snapshot.routingMode, .direct)
+            XCTAssertTrue(snapshot.takeover.proxy_listening)
+            let state = KernelBlockState.current(snapshot, session: session, at: now)
+            XCTAssertEqual(state, expected)
+            XCTAssertEqual(ConnectionPhase.on.readout(state), expected == .blocked ? "内核已阻断" : "已连接")
+            if expected == .blocked {
+                XCTAssertEqual(KernelBlockState.current(snapshot, session: session, at: now.addingTimeInterval(30)), .unconfirmed)
+                XCTAssertEqual(KernelBlockState.current(snapshot, session: .disconnected, at: now), .disconnected)
+                for phase in [ConnectionPhase.off, .connecting, .stopping, .failed("故障")] {
+                    XCTAssertEqual(phase.readout(state), phase.label)
+                }
+            }
+        }
+        XCTAssertEqual(KernelBlockState.armed.summary, "内核故障阻断：已开启，尚未阻断")
+        XCTAssertEqual(KernelBlockState.unconfirmed.summary, "内核故障阻断：状态未确认")
+        print("CN_KERNEL_BLOCK_LOCAL_STRICT_FLAGS_OK")
+    }
+
     func testRoutingModeRejectsInvalidLiveSnapshots() throws {
         let source = Data(SampleProfiles.primaryClashYAML.utf8)
         var handle = source.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
@@ -292,7 +352,10 @@ final class SourceEditTests: XCTestCase {
         for (key, badValue) in [("mode", "unknown"), ("origin", "offline_profile"), ("status", "error")] {
             let original = fields.updateValue(badValue, forKey: key)
             let invalid = try JSONSerialization.data(withJSONObject: fields)
-            XCTAssertNil(try JSONDecoder().decode(RuntimeSnapshotV2.self, from: invalid).routingMode)
+            let snapshot = try JSONDecoder().decode(RuntimeSnapshotV2.self, from: invalid)
+            XCTAssertNil(snapshot.routingMode)
+            let start = Date(timeIntervalSince1970: Double(snapshot.sampled_unix_ms) / 1000 - 1)
+            XCTAssertEqual(KernelBlockState.current(snapshot, session: .tunnel(start)), .unconfirmed)
             fields[key] = original
         }
     }
@@ -519,6 +582,61 @@ final class SourceEditTests: XCTestCase {
         try Data([2]).write(to: baseline)
         XCTAssertThrowsError(try review.publish { XCTFail("A stale review reached publication") })
         XCTAssertEqual(try Data(contentsOf: baseline), Data([2]))
+    }
+
+    func testKernelBlockTunnelReplyAndShortcutsRequireTheSameFreshSession() throws {
+        continueAfterFailure = false
+        let source = Data(SampleProfiles.primaryClashYAML.utf8)
+        var handle = source.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            cn_tun_open(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, nil, 0, 1500, 1)
+        }
+        defer { _ = cn_tun_close(&handle) }
+        var capture = TunnelRequestCapture()
+        XCTAssertTrue(capture.observe(["observer": UUID().uuidString], handle: handle))
+        let data = try XCTUnwrap(capture.snapshot(handle))
+        let initial = try XCTUnwrap(RuntimeSnapshotV2.tunnelReply(data))
+        let now = Date(timeIntervalSince1970: Double(initial.sampled_unix_ms) / 1000)
+        let start = now.addingTimeInterval(-60)
+        let live = TunnelObservation(phase: .connected, connectedSince: start)
+        XCTAssertEqual(KernelBlockState.current(initial, session: .tunnel(start), at: now), .off)
+        var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var fields = try XCTUnwrap(envelope["snapshot"] as? [String: Any])
+        var takeover = try XCTUnwrap(fields["takeover"] as? [String: Any])
+        let cases: [(Any?, Any?, KernelBlockState)] = [
+            (false, false, .off), (true, false, .armed), (true, true, .blocked), (false, true, .unconfirmed),
+            (true, nil, .unconfirmed), (1, true, .unconfirmed), (true, "true", .unconfirmed)
+        ]
+        for (enabled, tripped, expected) in cases {
+            takeover["kill_switch"] = enabled
+            takeover["kill_switch_tripped"] = tripped
+            fields["takeover"] = takeover
+            envelope["snapshot"] = fields
+            let reply = try XCTUnwrap(RuntimeSnapshotV2.tunnelReply(JSONSerialization.data(withJSONObject: envelope)))
+            XCTAssertEqual(reply.captureTicket, initial.captureTicket)
+            XCTAssertEqual(KernelBlockState.current(reply, session: .tunnel(start), at: now), expected)
+            let projection = try XCTUnwrap(TunnelReadout.project(JSONSerialization.data(withJSONObject: fields)))
+            let sample = try JSONDecoder().decode(TunnelReadout.self, from: JSONEncoder().encode(projection))
+            XCTAssertEqual(sample.kernelBlock, expected)
+            XCTAssertEqual(sample.down_bps, initial.traffic.down_bps)
+            let entry = TunnelEntry(date: now, before: live, after: live, sample: sample)
+            XCTAssertEqual(entry.observation?.disconnectID, live.disconnectID)
+            if expected == .blocked {
+                XCTAssertEqual(entry.statusTitle, "内核已阻断")
+                XCTAssertTrue(entry.shortcutStatus.contains("直连"))
+                XCTAssertTrue(entry.shortcutStatus.contains("手动重置"))
+                XCTAssertEqual(KernelBlockState.current(reply, session: .tunnel(nil), at: now), .unconfirmed)
+                XCTAssertEqual(KernelBlockState.current(reply, session: .tunnel(now.addingTimeInterval(1)), at: now), .unconfirmed)
+                let changed = TunnelObservation(phase: .connected, connectedSince: start.addingTimeInterval(1))
+                let replacement = TunnelEntry(date: now, before: live, after: changed, sample: sample)
+                XCTAssertEqual(replacement.shortcutStatus, "已连接")
+                let expired = try XCTUnwrap(entry.timeline.entries.last)
+                XCTAssertEqual(expired.statusTitle, "已连接")
+                XCTAssertEqual(expired.observation?.disconnectID, live.disconnectID)
+            } else {
+                XCTAssertEqual(entry.shortcutStatus, "已连接")
+            }
+        }
+        print("CN_KERNEL_BLOCK_TUNNEL_READOUT_OK")
     }
 
     func testWidgetUsesOnlyLiveTunnelModeAndRatesWithoutRequestData() throws {

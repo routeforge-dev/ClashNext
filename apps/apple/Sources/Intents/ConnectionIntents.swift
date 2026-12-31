@@ -16,6 +16,12 @@ protocol TunnelControlIntent: ForegroundContinuableIntent {}
 #endif
 
 extension TunnelControlIntent {
+    func actionStatus(_ action: TunnelAction?) async throws -> String {
+        let phase = try await runTunnelAction(action)
+        guard phase == .connected else { return phase.title }
+        return await TunnelControl.shared.widgetEntry().shortcutStatus
+    }
+
     func runTunnelAction(_ action: TunnelAction?, displayedID: String? = nil) async throws -> TunnelPhase {
         defer { TunnelControl.reloadSurfaces() }
         do {
@@ -40,8 +46,8 @@ struct ConnectIntent: TunnelControlIntent {
     static let description = IntentDescription("使用已授权的 ClashNext VPN 配置启动系统隧道。")
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let phase = try await runTunnelAction(.connect)
-        return .result(value: phase.title, dialog: "ClashNext \(phase.title)")
+        let status = try await actionStatus(.connect)
+        return .result(value: status, dialog: "ClashNext \(status)")
     }
 }
 
@@ -76,8 +82,8 @@ struct ToggleConnectionIntent: TunnelControlIntent {
     static let description = IntentDescription("已连接时断开，未连接时连接 ClashNext 系统隧道。")
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let phase = try await runTunnelAction(nil)
-        return .result(value: phase.title, dialog: "ClashNext \(phase.title)")
+        let status = try await actionStatus(nil)
+        return .result(value: status, dialog: "ClashNext \(status)")
     }
 }
 
@@ -86,8 +92,8 @@ struct ConnectionStatusIntent: AppIntent {
     static let description = IntentDescription("返回 ClashNext 系统隧道的当前状态，例如已连接、未连接或正在连接。")
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let phase = await TunnelControl.shared.phase()
-        return .result(value: phase.title, dialog: "ClashNext \(phase.title)")
+        let status = await TunnelControl.shared.widgetEntry().shortcutStatus
+        return .result(value: status, dialog: "ClashNext \(status)")
     }
 }
 
