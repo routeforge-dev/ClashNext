@@ -129,6 +129,49 @@ fn preference_file_transfers_only_chosen_pins_and_rechecks_both_sides() {
 }
 
 #[test]
+fn preference_desktop_exports_reject_cross_device_swap_and_keep_unselected_ipv6() {
+    let fixture: Value = serde_json::from_str(include_str!("../../../fixtures/client-contract/backup/preferences.json")).unwrap();
+    let password = fixture["test_password"].as_str().unwrap();
+    let samples = &fixture["samples"];
+    let bytes = |host: &str| samples[host]["vault"].as_array().unwrap().iter()
+        .map(|byte| u8::try_from(byte.as_u64().unwrap()).unwrap()).collect::<Vec<_>>();
+    let windows = bytes("Windows");
+    let linux = bytes("Linux");
+    for (host, vault, other) in [("Windows", &windows, &linux), ("Linux", &linux, &windows)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        inputs(dir);
+        let path = dir.join("received.cns");
+        fs::write(&path, vault).unwrap();
+        let sample = &samples[host];
+        let values = &sample["selected"];
+        let local = json!({"mixed-port": 7201, "ipv6": !values["ipv6"].as_bool().unwrap(), "allow-lan": false});
+        let settings = dir.join("right.json");
+        fs::write(&settings, local.to_string()).unwrap();
+        let read = |keys: &str, token: Option<&str>, ok| invoke(dir, "pull", "right.json", keys, token,
+            &["file", "--target", "received.cns"], password, "demo", ok);
+        let all = read("mode,ipv6,dns.ipv6", None, true);
+        assert_eq!(all["selected"], *values);
+        assert_eq!(all["vault_sha256"], sample["vault_sha256"]);
+        let review = read("mode,dns.ipv6", None, true);
+        let token = Some(review["revision"].as_str().unwrap());
+        fs::write(&path, other).unwrap();
+        assert!(read("mode,dns.ipv6", token, false).as_str().unwrap().contains("review changed"));
+        assert_eq!(fs::read_to_string(&settings).unwrap(), local.to_string());
+        fs::write(&path, vault).unwrap();
+        let fresh = read("mode,dns.ipv6", None, true);
+        let saved = read("mode,dns.ipv6", fresh["revision"].as_str(), true);
+        assert_eq!(saved["status"], "saved");
+        let mut expected = local;
+        expected["mode"] = values["mode"].clone();
+        expected["dns.ipv6"] = values["dns.ipv6"].clone();
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(settings).unwrap()).unwrap(), expected);
+        assert_eq!(&fs::read(path).unwrap(), vault);
+        unchanged(dir);
+    }
+}
+
+#[test]
 fn preference_first_import_keeps_false_and_refuses_a_new_local_file_after_preview() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
