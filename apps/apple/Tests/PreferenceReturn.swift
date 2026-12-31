@@ -83,7 +83,8 @@ final class MacPreferenceTests: XCTestCase {
             let review = try XCTUnwrap(fresh)
             try await review.recheck(context, snapshot: start, request: nil, exchange: PreferenceNetwork.exchange)
             guard case .local(let preview) = review.publication else { return XCTFail("Expected local import") }
-            let saved = try prefs.commit(preview).snapshot
+            let receipt = try prefs.commit(preview)
+            let saved = receipt.snapshot
             var expected = start.fields
             expected.ipv6 = aaaa
             XCTAssertEqual(try prefs.load().fields, expected)
@@ -92,8 +93,18 @@ final class MacPreferenceTests: XCTestCase {
             let outbound = try await PreferenceBackup.transfer(output, password: fixtures.test_password, snapshot: saved, context: context)
             XCTAssertNil(outbound)
             try collectReturn(output, host: host, original: data)
-            let history = PreferenceBackup.Undo(session: ticket.session, revision: saved.revision, keys: review.keys,
-                previous: review.previous, temporary: nil)
+            let history = PreferenceBackup.Undo(session: ticket.session, revision: saved.revision, folder: receipt.folder,
+                keys: review.keys, previous: review.previous, temporary: nil)
+            let archived = root.appendingPathComponent("detached-" + host)
+            try files.moveItem(at: dir, to: archived)
+            try files.copyItem(at: archived, to: dir)
+            do {
+                _ = try await PreferenceBackup.undo(history, snapshot: saved, context: context)
+                XCTFail("An identical replacement folder reused offline undo")
+            } catch RuntimePreferences.Failure.conflict {}
+            XCTAssertEqual(try Data(contentsOf: prefs.file), try Data(contentsOf: archived.appendingPathComponent("settings.json")))
+            try files.removeItem(at: dir)
+            try files.moveItem(at: archived, to: dir)
             let undo = try await PreferenceBackup.undo(history, snapshot: saved, context: context)
             try await undo.recheck(context, snapshot: saved, request: nil, exchange: PreferenceNetwork.exchange)
             guard case .local(let restored) = undo.publication else { return XCTFail("Expected local undo") }
@@ -102,6 +113,7 @@ final class MacPreferenceTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: profile), yaml)
             XCTAssertFalse(files.fileExists(atPath: dir.appendingPathComponent("ClashNext.ProfileSync").path))
             print("CN_MAC_PREFERENCE_DESKTOP_REPLAY_OK \(host)")
+            print("CN_MAC_PREFERENCE_FOLDER_UNDO_OK \(host)")
         }
     }
 }
