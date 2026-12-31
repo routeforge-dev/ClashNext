@@ -493,6 +493,17 @@ async fn linux_preferences_desktop_files_reject_swaps_and_undo_only_aaaa_without
         assert_eq!(&fs::read(&file).unwrap(), bytes);
         check_baseline();
         let history = fresh.history(&applied.settings);
+        fs::remove_file(&file).unwrap();
+        let outgoing = Plan::review(current(), vec!["mode".into(), "dns.ipv6".into()], &form, Operation::Push, None).unwrap();
+        assert!(matches!(outgoing.prepare(&form), Ok(Reply::Uploaded)));
+        let raw = fs::read(&file).unwrap();
+        let digest = cn_sync::backend::verify_vault_envelope(&raw).unwrap();
+        assert_ne!(digest, sample["vault_sha256"].as_str().unwrap());
+        assert_eq!(read(), expected);
+        if let Some(directory) = std::env::var_os("CN_PREFERENCE_RETURNS") {
+            let target = Path::new(&directory).join(format!("return-{host}-{digest}.cns"));
+            fs::write(target, raw).unwrap();
+        }
         fs::remove_file(file).unwrap();
         let undo = Plan::review(current(), vec![], &Fields::default(), Operation::Undo, Some(&history)).unwrap();
         let Reply::Prepared(stage) = undo.prepare(&Fields::default()).unwrap() else { panic!() };
