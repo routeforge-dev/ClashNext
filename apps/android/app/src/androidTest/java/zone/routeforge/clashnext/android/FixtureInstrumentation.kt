@@ -1520,10 +1520,37 @@ class FixtureInstrumentation : Instrumentation() {
                 owner.startReview()
                 return checkNotNull(owner.review)
             }
+            suspend fun closeBeforeWrite(expected: CertificateStatus) {
+                val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val proceed = java.util.concurrent.CountDownLatch(1)
+                var hold = false
+                val queued = LocalCertificates(now = { elapsed }) {
+                    if (hold) {
+                        entered.complete(Unit)
+                        check(proceed.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                    }
+                    root
+                }
+                queued.refresh()
+                check(queued.status == expected)
+                val approved = review(queued)
+                hold = true
+                val pending = launch { queued.confirm(approved) }
+                try {
+                    kotlinx.coroutines.withTimeout(10_000L) { entered.await() }
+                    queued.close()
+                } finally { proceed.countDown() }
+                pending.join()
+                check(queued.status == null && queued.review == null && !queued.busy)
+                val independent = manager()
+                independent.refresh()
+                check(independent.status == expected)
+            }
             val owner = manager()
             val other = manager()
             owner.refresh()
             check(owner.status == CertificateStatus.Empty)
+            closeBeforeWrite(CertificateStatus.Empty)
             val expired = review(owner)
             elapsed += 60_000L
             owner.confirm(expired)
@@ -1542,6 +1569,7 @@ class FixtureInstrumentation : Instrumentation() {
             check(first.protectedKey && first.validIdentity && first.digest.matches(Regex("[0-9a-f]{64}")))
             other.refresh()
             check(other.status == first)
+            closeBeforeWrite(first)
             val expiredRevoke = review(owner)
             elapsed += 60_000L
             owner.confirm(expiredRevoke)
@@ -1558,6 +1586,7 @@ class FixtureInstrumentation : Instrumentation() {
             check(revoke.before.fingerprint == first.digest)
             owner.confirm(revoke)
             check(owner.status == CertificateStatus.Revoked(first.digest))
+            closeBeforeWrite(CertificateStatus.Revoked(first.digest))
             owner.confirm(review(owner))
             val replacement = owner.status as CertificateStatus.Ready
             check(replacement.digest != first.digest)
@@ -1600,7 +1629,7 @@ class FixtureInstrumentation : Instrumentation() {
         } finally {
             check(root.deleteRecursively())
         }
-        android.util.Log.i("ClashNextVPN", "local certificate: isolated create, cancel, revoke, rotation, 32 protection pairs, stale review, 59999/60000 ms expiry and redaction verified")
+        android.util.Log.i("ClashNextVPN", "local certificate: isolated create, cancel, revoke, rotation, 32 protection pairs, stale review, 59999/60000 ms expiry and redaction verified; closed before native create, revoke and rotation preserved identity")
     }
 
     private fun exerciseManagedStorage() {
