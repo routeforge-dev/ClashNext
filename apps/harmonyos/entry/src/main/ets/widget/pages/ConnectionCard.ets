@@ -97,6 +97,10 @@ struct ConnectionCard {
           this.status() === '断开失败' ? '请检查系统 VPN' : '请在首页查看原因并重试')
           .fontColor($r('app.color.ink')).minFontSize('10vp').maxFontSize(13).layoutWeight(1).maxLines(2)
       }.width('100%').layoutWeight(1).backgroundColor($r('app.color.surface'))
+    } else if (this.status() === '内核已阻断') {
+      Text('含直连。排除故障后请手动重置。').fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.command')).backgroundColor($r('app.color.accent')).padding(3)
+        .minFontSize('10vp').maxFontSize(13).width('100%').layoutWeight(1).maxLines(2)
     } else if (this.status() === '已连接') {
       Text() {
         Span('运行策略 ').fontColor($r('app.color.policies_text')).fontWeight(FontWeight.Bold)
@@ -140,7 +144,8 @@ struct ConnectionCard {
   }
 
   private reading(value: string): string {
-    return this.status() === '已连接' && !this.refresh.timedOut ? value : '未采样';
+    const status = this.status();
+    return (status === '已连接' || status === '内核已阻断') && !this.refresh.timedOut ? value : '未采样';
   }
 
   @Builder
