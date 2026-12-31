@@ -700,6 +700,15 @@ struct RulesDiffSummaryV2: Codable, Sendable, Equatable {
     let order_changed: Bool
     let added_lines: [String]
     let removed_lines: [String]
+
+    var changeReading: String {
+        let change: String
+        if equal { change = "未变" }
+        else if !order_changed { change = "内容改变" }
+        else if added_lines.isEmpty && removed_lines.isEmpty { change = "顺序改变" }
+        else { change = "内容和顺序改变" }
+        return "规则 \(old_count) → \(new_count) · \(change)"
+    }
 }
 
 struct TargetRouteChangeV2: Codable, Sendable, Equatable, Identifiable {
@@ -750,6 +759,10 @@ struct ProfileDiffV2: Codable, Sendable, Equatable {
     let evaluated_targets: Int
     let target_changes: [TargetRouteChangeV2]
     let error: ContractErrorV2?
+
+    var sampleReading: String {
+        evaluated_targets > 0 ? "预计样本路由变化 \(target_changes.count)/\(evaluated_targets)" : "未比较样本路由"
+    }
 }
 
 // MARK: - Redacted Diagnostics Export Document
