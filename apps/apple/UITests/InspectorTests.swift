@@ -417,24 +417,9 @@ final class InspectorTests: XCTestCase {
         try selectTab("请求", in: app)
         XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))
         try selectTab("配置", in: app)
-        // The compact header is outside the scroll view. During a tab change AX
-        // can briefly expose a zero-sized window; querying hittability then fails.
         let tools = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@ AND enabled == true",
             "更多", "工具与设置")).firstMatch
-        let deadline = Date().addingTimeInterval(10)
-        var readyToTap = false
-        repeat {
-            if tools.exists {
-                let frame = tools.frame
-                if frame.minX.isFinite && frame.minY.isFinite && min(frame.width, frame.height) >= minimumTouchExtent
-                    && app.frame.contains(frame) && tools.isHittable {
-                    readyToTap = true
-                    break
-                }
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
-        } while Date() < deadline
-        guard readyToTap else {
+        guard readyForTouch(tools, in: app) else {
             capture("Profile-tools-unavailable", app: app)
             return XCTFail("No interactive tools button in the compact profile header")
         }
@@ -530,6 +515,24 @@ final class InspectorTests: XCTestCase {
         // 7. Verify Policy Groups plane renders live groups from Contract v2 snapshot.
         try selectTab("策略", in: app)
         XCTAssertTrue(app.staticTexts["节点选择"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    // XCUITest may expose the right label while the window and all descendants
+    // still have CGRect.null. isHittable on that snapshot raises an XCTest error.
+    // Require a real on-screen target before asking for a hit test. Never tap here.
+    @MainActor
+    private func readyForTouch(_ button: XCUIElement, in app: XCUIApplication, timeout: TimeInterval = 10) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if button.exists {
+                let frame = button.frame
+                if frame.minX.isFinite && frame.minY.isFinite && frame.maxX.isFinite && frame.maxY.isFinite
+                    && min(frame.width, frame.height) >= minimumTouchExtent && app.frame.contains(frame)
+                    && button.isEnabled && button.isHittable { return true }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        } while Date() < deadline
+        return false
     }
 
     @MainActor
@@ -844,15 +847,16 @@ final class InspectorTests: XCTestCase {
             XCTAssertTrue(badge.waitForExistence(timeout: 10))
         }
         let endpointBefore = badge.label
-        let canDisconnect = XCTNSPredicateExpectation(predicate: NSPredicate(
-            format: "enabled == true AND hittable == true AND (label == '断开' OR label == '断开连接')"), object: toggle)
-        guard XCTWaiter.wait(for: [canDisconnect], timeout: 10) == .completed else {
+        let disconnect = app.buttons.matching(NSPredicate(format:
+            "identifier == 'toggle-local-runtime' AND enabled == true AND (label == '断开' OR label == '断开连接')")).firstMatch
+        guard readyForTouch(disconnect, in: app) else {
             capture("Disconnect-not-ready", app: app)
             return XCTFail("No enabled disconnect switch at \(toggle.frame)")
         }
         XCTAssertEqual(badge.label, endpointBefore)
+        XCTAssertEqual(app.buttons.matching(identifier: "toggle-local-runtime").count, 1)
         if !wide {
-            let frame = toggle.frame
+            let frame = disconnect.frame
             XCTAssertTrue(app.frame.contains(frame))
             XCTAssertGreaterThanOrEqual(min(frame.width, frame.height), minimumTouchExtent)
             XCTAssertLessThan(app.staticTexts["home-classification"].firstMatch.frame.maxY, frame.minY)
@@ -860,7 +864,7 @@ final class InspectorTests: XCTestCase {
             XCTAssertEqual(toggle.value as? String, "仅本地端口，已连接")
             capture("Disconnect-before-touch", app: app)
         }
-        toggle.tap()
+        disconnect.tap()
         // A regular-width iPad presents a native popover. Exclude its anchor button.
         let confirm = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "断开连接", "toggle-local-runtime")).firstMatch
         let presented = XCTNSPredicateExpectation(predicate: NSPredicate(
@@ -883,9 +887,13 @@ final class InspectorTests: XCTestCase {
         confirm.tap()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 10))
         XCTAssertTrue(badge.waitForNonExistence(timeout: 10))
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '连接' AND enabled == true AND hittable == true"), object: toggle)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
-        toggle.tap()
+        let connect = app.buttons.matching(NSPredicate(format:
+            "identifier == 'toggle-local-runtime' AND enabled == true AND label == '连接'")).firstMatch
+        guard readyForTouch(connect, in: app) else {
+            capture("Reconnect-not-ready", app: app)
+            return XCTFail("No enabled reconnect switch at \(toggle.frame)")
+        }
+        connect.tap()
         XCTAssertTrue(badge.waitForExistence(timeout: 10))
         XCTAssertTrue(badge.label.hasPrefix("本地监听地址 127.0.0.1:"))
         let endpoint = badge.label
@@ -896,6 +904,7 @@ final class InspectorTests: XCTestCase {
         }
         XCTAssertEqual(toggle.label, "断开")
         capture("Portable-reconnected", app: app)
+        print("CN_SWITCH_GEOMETRY_SINGLE_DISCONNECT_RECONNECT_OK")
     }
 
     @MainActor
@@ -1183,9 +1192,7 @@ final class InspectorTests: XCTestCase {
         let selected = app.buttons.matching(NSPredicate(format: "selected == true AND enabled == true"))
         func selectOverride(_ id: String) throws {
             let button = app.buttons[id].firstMatch
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(
-                format: "exists == true AND enabled == true AND hittable == true"), object: button)
-            guard XCTWaiter.wait(for: [ready], timeout: 12) == .completed else {
+            guard readyForTouch(button, in: app, timeout: 12) else {
                 XCTFail("Override is not actionable: \(id)")
                 throw NSError(domain: "InspectorTests", code: 1)
             }
