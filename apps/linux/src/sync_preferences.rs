@@ -15,6 +15,7 @@ const MISSING: &str = "所选项目没有已保存的值。请取消选择跟随
 const CHANGED: &str = "偏好备份已变化，请重新审阅。没有覆盖本机或远端。";
 const STALE_UNDO: &str = "本机设置已变化，不能撤销先前的导入。";
 pub(super) const UNCONFIRMED: &str = "推送结果未确认，远端可能已写入。请重新预览导出，核对差异后再操作。";
+pub(super) const WRITTEN_STALE: &str = "已写入审阅时的偏好，但无法确认本机仍为该版本。请重新读取并核对差异。";
 
 #[derive(Default)]
 pub(super) struct Form {
@@ -153,6 +154,7 @@ impl Plan {
                     cn_sync::backend::put_reviewed(&*remote, &encoded, condition)
                         .map_err(|error| if matches!(error, SyncError::Unauthorized) { DENIED } else { UNCONFIRMED })?;
                 }
+                session.check().map_err(|_| WRITTEN_STALE)?;
                 return Ok(Reply::Uploaded);
             }
         }
@@ -284,8 +286,11 @@ impl Dashboard {
                             Ok("")
                         }
                         Reply::Uploaded => {
-                            self.sync.preferences.review = None;
+                            let plan = self.sync.preferences.review.take().ok_or(WRITTEN_STALE)?;
                             self.sync.fields.clear_auth();
+                            if !plan.session.matches(&self.source, &self.runtime, &self.pins, &self.settings) {
+                                return Err(WRITTEN_STALE);
+                            }
                             Ok(if network { "已推送并回读所选偏好，未修改配置和同步基线。" }
                                 else { "已导出选中的偏好，未修改配置和同步基线。" })
                         }
@@ -310,7 +315,7 @@ impl Dashboard {
                 });
                 self.sync.note = result.unwrap_or_else(|note| {
                     self.sync.preferences.review = None;
-                    if network { self.sync.fields.clear_auth(); }
+                    if network || note == WRITTEN_STALE { self.sync.fields.clear_auth(); }
                     if note == DENIED { "存储服务拒绝访问。请重新授权，若刚才推送，请先预览导出以核对远端。" }
                     else { note }
                 });
