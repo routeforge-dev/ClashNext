@@ -1099,12 +1099,20 @@ struct LocalModuleEditor: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let review {
                         Text(review.title).font(InstrumentType.text(.headline))
+                            .accessibilityIdentifier("modules-review-title")
+                        if let removal = review.removal {
+                            Text(verbatim: removal).font(InstrumentType.text(.subheadline).monospacedDigit())
+                                .accessibilityIdentifier("module-removal-summary")
+                            Text("确认后将从本机模块库移除此项及其参数。当前配置不会改变。")
+                        }
                         if review.remoteIndex != nil {
                             Text("确认时将再次下载并核对内容。若来源、内容、参数、模块库或配置变化，请重新预览。")
                             Text("不授权脚本或 MITM。冲突仅统计已开启的模块。")
                                 .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                         }
-                        Text(review.render ? "仅生成离线候选，比较后仍需确认替换。" : "原文与参数将以明文保存在应用私有目录，不切换当前配置。")
+                        if review.removal == nil {
+                            Text(review.render ? "仅生成离线候选，比较后仍需确认替换。" : "原文与参数将以明文保存在应用私有目录，不切换当前配置。")
+                        }
                         entries(review.report, editable: false, highlight: review.remoteIndex)
                     } else if editing {
                         editor
@@ -1125,12 +1133,14 @@ struct LocalModuleEditor: View {
             if !message.isEmpty { Text(message).font(InstrumentType.text(.subheadline)).accessibilityIdentifier("modules-message") }
             InstrumentActionRow {
                 if let review {
-                    Button(review.remoteIndex != nil ? "再次下载并保存" : review.render ? "确认生成并比较" : "确认保存") {
+                    let save = review.remoteIndex != nil ? "再次下载并保存" : review.render ? "确认生成并比较" : "确认保存"
+                    Button(review.removal == nil ? save : "确认移除", role: review.removal == nil ? nil : .destructive) {
                         Task { await confirm(review) }
                     }
                     .buttonStyle(InstrumentButtonStyle(treatment: .primary))
                     .accessibilityIdentifier("modules-confirm")
                     Button("返回") { self.review = nil; message = "" }
+                        .accessibilityIdentifier("modules-back")
                 } else if editing {
                     Button(remote ? "下载并预览" : "预览并校验") {
                         if remote {
@@ -1174,6 +1184,7 @@ struct LocalModuleEditor: View {
         InstrumentRule()
         HStack {
             Text(verbatim: entry.summary).font(InstrumentType.text(.subheadline).monospacedDigit().bold())
+                .accessibilityIdentifier("module-summary-\(entry.index)")
             Spacer()
             Text(entry.enabled ? "已开启" : "已关闭").font(InstrumentType.text(.subheadline).bold())
                 .accessibilityIdentifier("module-state-\(entry.index)")
@@ -1191,17 +1202,24 @@ struct LocalModuleEditor: View {
 
     private func actions(_ entry: LocalModules.Entry, count: Int) -> some View {
         let index = entry.index
-        return InstrumentActionRow {
-            Button(entry.enabled ? "关闭" : "开启") { preview(.enable(index, !entry.enabled)) }
-                .accessibilityIdentifier("module-toggle-\(index)")
-            Button("替换") { edit(index) }.accessibilityIdentifier("module-update-\(index)")
-            Button("远程更新") { edit(index, remote: true) }.accessibilityIdentifier("module-remote-update-\(index)")
-            Button("上移", systemImage: "arrow.up") { preview(.move(index, index - 1)) }
-                .labelStyle(.iconOnly).disabled(index == 0).help("上移")
-            Button("下移", systemImage: "arrow.down") { preview(.move(index, index + 1)) }
-                .labelStyle(.iconOnly).disabled(index + 1 == count).help("下移")
-            Button(role: .destructive) { preview(.remove(index)) } label: { Label("移除", systemImage: "trash") }
-                .labelStyle(.iconOnly).help("移除").accessibilityIdentifier("module-remove-\(index)")
+        return VStack(alignment: .leading, spacing: 8) {
+            InstrumentActionRow {
+                Button(entry.enabled ? "关闭" : "开启") { preview(.enable(index, !entry.enabled)) }
+                    .accessibilityIdentifier("module-toggle-\(index)")
+                Button("替换") { edit(index) }.accessibilityIdentifier("module-update-\(index)")
+                Button("远程更新") { edit(index, remote: true) }.accessibilityIdentifier("module-remote-update-\(index)")
+            }
+            InstrumentActionRow {
+                // Opening a review is not the destructive action. Keep the labelled target
+                // away from the trailing scroll indicator and reserve that role for confirmation.
+                Button("移除…", systemImage: "trash") { preview(.remove(index)) }
+                    .accessibilityLabel("移除第 \(index + 1) 项")
+                    .accessibilityIdentifier("module-remove-\(index)")
+                Button("上移", systemImage: "arrow.up") { preview(.move(index, index - 1)) }
+                    .labelStyle(.iconOnly).disabled(index == 0).help("上移")
+                Button("下移", systemImage: "arrow.down") { preview(.move(index, index + 1)) }
+                    .labelStyle(.iconOnly).disabled(index + 1 == count).help("下移")
+            }
         }.buttonStyle(InstrumentButtonStyle())
     }
 
