@@ -22,6 +22,9 @@ const FAMILIES: [(&str, &str, &str); 2] = [
     ("-6", "2001:2:0:1::2/128", "2001:db8::1"),
 ];
 pub const VERSION: &[u8; 4] = b"CNT4";
+// Unlike legacy X (close without a reply), Z requires a post-release receipt.
+pub(super) const RELEASE: u8 = b'Z';
+pub(super) const RELEASED: &[u8] = b"released";
 pub const QUERY_LIMIT: usize = 2048;
 pub const REPORT_LIMIT: usize = 256 * 1024;
 pub const SETTINGS_LIMIT: usize = 1024 * 1024;
@@ -361,8 +364,36 @@ fn start_query(mut socket: UnixStream, runtime: Arc<ProxyRuntime>)
     rx
 }
 
+// After a lost control socket a fresh, socket-activated worker can only check
+// for residue. It has no authority to remove another instance's resources.
+fn confirm_release(control: &mut UnixStream) -> io::Result<()> {
+    for family in ["-4", "-6", "-dns"] {
+        if journal(family)?.try_exists()? { return Err(io::Error::other("pending cleanup")); }
+    }
+    if rows(&["-j", "link", "show"])?.iter().any(|link| link["ifname"] == DEVICE) {
+        return Err(io::Error::other("TUN still present"));
+    }
+    for (family, _, _) in FAMILIES {
+        if rows(&["-N", "-j", family, "rule", "show"])?.iter().any(|rule| table(rule, TABLE))
+            || rows(&["-N", "-j", family, "route", "show", "table", "all"])?.iter().any(|route| table(route, TABLE))
+        {
+            return Err(io::Error::other("TUN routing slot still in use"));
+        }
+    }
+    let tables: serde_json::Value = serde_json::from_slice(&nft_output(&["-j", "-a", "list", "tables", "inet"])?)?;
+    let entries = tables["nftables"].as_array().ok_or_else(|| io::Error::other("invalid table list"))?;
+    if entries.iter().any(|entry| entry["table"]["name"].as_str()
+        .and_then(|name| name.strip_prefix("cnxt_"))
+        .is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit()))) {
+        return Err(io::Error::other("DNS lease still present"));
+    }
+    write_frame(control, RELEASED, SNAPSHOT_LIMIT)
+}
+
+enum Stop { Close, ConfirmRelease }
+
 fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream,
-        runtime: Arc<ProxyRuntime>) -> io::Result<()> {
+        runtime: Arc<ProxyRuntime>) -> io::Result<Stop> {
     let mtu = usize::from(routes.mtu);
     let mut input = vec![0u8; mtu + 1];
     let mut output = vec![0u8; mtu];
@@ -392,7 +423,7 @@ fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream
             return Err(error);
         }
         let faults = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
-        if fds[0].revents & faults != 0 { return Ok(()); }
+        if fds[0].revents & faults != 0 { return Ok(Stop::Close); }
         if fds[1].revents & faults != 0 { return Err(io::Error::other("TUN device lost")); }
         if last_poll.elapsed() > Duration::from_secs(15) {
             return Err(io::Error::other("desktop disconnected"));
@@ -405,9 +436,13 @@ fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream
         if fds[0].revents & libc::POLLIN != 0 {
             last_poll = Instant::now();
             let mut command = [0u8];
-            if control.read(&mut command)? == 0 { return Ok(()); }
+            if control.read(&mut command)? == 0 { return Ok(Stop::Close); }
             match command[0] {
-                b'X' => return Ok(()),
+                b'X' => return Ok(Stop::Close),
+                RELEASE => {
+                    runtime.voluntary_disconnect();
+                    return Ok(Stop::ConfirmRelease);
+                }
                 b'S' => (),
                 b'+' | b'-' => runtime.set_private_request_capture(command[0] == b'+'),
                 b'Q' => query = Some(start_query(control.try_clone()?, runtime.clone())),
@@ -536,6 +571,10 @@ pub fn serve() -> io::Result<()> {
         let mut format = [0u8];
         socket.read_exact(&mut format)?;
         let kind = match format[0] {
+            RELEASE => {
+                stage = "network";
+                return confirm_release(&mut socket);
+            }
             0 => "clash", 1 => "surge", 2 => "singbox",
             _ => return Err(io::Error::other("format")),
         };
@@ -572,7 +611,14 @@ pub fn serve() -> io::Result<()> {
         routes.verify()?;
         stage = "session";
         send_snapshot(&mut socket, &runtime)?;
-        pump(routes, engine, &mut socket, runtime)
+        if let Stop::ConfirmRelease = pump(routes, engine, &mut socket, runtime)? {
+            // The reply authorizes a new takeover. Finish the old packet and
+            // DNS tasks as well as dropping the adapter before issuing it.
+            drop(_entered);
+            drop(executor);
+            confirm_release(&mut socket)?;
+        }
+        Ok(())
     })();
     // Do not send parser errors, profile data or peer details to the journal.
     result.map_err(|_| {

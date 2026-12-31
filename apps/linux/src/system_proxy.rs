@@ -161,6 +161,20 @@ impl Backend {
         values.into_iter().map(Some).collect()
     }
 
+    // One edited protocol does not release the others. Never restore over
+    // external edits or discard the journal while a live endpoint remains.
+    fn still_redirects(self, current: &Values, installed: &Values) -> bool {
+        if current.last() != installed.last() { return false; }
+        let width = if self == Self::Gnome { 2 } else { 1 };
+        current[..self.len() - 1].chunks_exact(width)
+            .zip(installed.chunks_exact(width))
+            .any(|(endpoint, ours)| endpoint == ours)
+    }
+
+    pub(super) fn snapshot(self, runner: &impl CommandRunner) -> io::Result<DesktopSnapshot> {
+        self.read(runner).map(DesktopSnapshot)
+    }
+
     fn read(self, runner: &impl CommandRunner) -> io::Result<Values> {
         match self {
             Self::Gnome => GNOME_KEYS
@@ -376,6 +390,9 @@ fn private_file(path: &Path) -> io::Result<fs::File> {
     fs::File::create(path)
 }
 
+// Never log the proxy settings captured at confirmation.
+pub(super) struct DesktopSnapshot(Values);
+
 /// Installs the loopback proxy. Fails if a journal already exists: run
 /// [`release`] first so a previous lease is never overwritten.
 pub fn acquire(
@@ -383,6 +400,16 @@ pub fn acquire(
     backend: Backend,
     port: u16,
     journal: &Path,
+) -> io::Result<()> {
+    acquire_checked(runner, backend, port, journal, None)
+}
+
+pub(super) fn acquire_checked(
+    runner: &impl CommandRunner,
+    backend: Backend,
+    port: u16,
+    journal: &Path,
+    confirmed: Option<&DesktopSnapshot>,
 ) -> io::Result<()> {
     if !backend.is_supported() {
         return Err(unsupported());
@@ -399,9 +426,13 @@ pub fn acquire(
             "a system proxy lease is already recorded",
         ));
     }
+    let before = backend.read(runner)?;
+    if confirmed.is_some_and(|snapshot| snapshot.0 != before) {
+        return Err(io::Error::other("等待增强模式退出期间桌面代理已更改，请重新确认"));
+    }
     let mut state = Journal {
         backend,
-        before: backend.read(runner)?,
+        before,
         installed: backend.installed(port),
         active: false,
         restoring: false,
@@ -430,9 +461,24 @@ pub fn acquire(
 
 /// Restores the recorded settings. Idempotent; also used for crash recovery.
 pub fn release(runner: &impl CommandRunner, journal: &Path) -> io::Result<Release> {
+    release_current(runner, journal, None)
+}
+
+pub(super) fn release_current(
+    runner: &impl CommandRunner,
+    journal: &Path,
+    lease: Option<(Backend, u16)>,
+) -> io::Result<Release> {
     let Some(mut state) = Journal::load(journal)? else {
-        return Ok(Release::Clean);
+        let Some((backend, port)) = lease else { return Ok(Release::Clean); };
+        if backend.still_redirects(&backend.read(runner)?, &backend.installed(port)) {
+            return Err(io::Error::other("恢复记录丢失，桌面代理仍指向本地端口"));
+        }
+        return Ok(Release::Skipped);
     };
+    if lease.is_some_and(|(backend, port)| backend != state.backend || backend.installed(port) != state.installed) {
+        return Err(io::Error::other("系统代理恢复记录已更改，请检查桌面设置"));
+    }
     let current = state.backend.read(runner)?;
     if state.restoring {
         if current.iter().enumerate().any(|(i, value)| {
@@ -443,6 +489,9 @@ pub fn release(runner: &impl CommandRunner, journal: &Path) -> io::Result<Releas
     } else if state.active {
         if current != state.installed {
             // Changed by the user or another app during the lease: leave it.
+            if state.backend.still_redirects(&current, &state.installed) {
+                return Err(io::Error::other("桌面代理已更改，部分协议仍指向本地端口"));
+            }
             fs::remove_file(journal)?;
             return Ok(Release::Skipped);
         }
@@ -632,13 +681,50 @@ mod tests {
         let fake = Fake::gnome();
         acquire(&fake, Backend::Gnome, 7890, &path).unwrap();
         fake.set("org.gnome.system.proxy.http.host", "'corp.proxy.example'");
+        let writes = fake.writes();
+        assert!(release(&fake, &path).is_err());
+        assert!(path.exists());
+        assert_eq!(fake.writes(), writes);
+        assert_eq!(fake.get("org.gnome.system.proxy.https.port").as_deref(), Some("7890"));
+        fake.set("org.gnome.system.proxy.https.host", "'corp.proxy.example'");
+        fake.set("org.gnome.system.proxy.socks.port", "1080");
         assert_eq!(release(&fake, &path).unwrap(), Release::Skipped);
+        assert_eq!(fake.writes(), writes);
         assert_eq!(
             fake.get("org.gnome.system.proxy.http.host").unwrap(),
             "'corp.proxy.example'"
         );
         assert_eq!(fake.get("org.gnome.system.proxy.mode").unwrap(), "'manual'");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn lost_journal_is_not_a_release_while_any_protocol_targets_the_listener() {
+        let (path, _guard) = journal();
+        let fake = Fake::kde();
+        let lease = Some((Backend::Kde5, 7891));
+        acquire(&fake, Backend::Kde5, 7891, &path).unwrap();
+        assert!(release_current(&fake, &path, Some((Backend::Kde5, 7892))).is_err());
+        assert!(path.exists());
+        fs::remove_file(&path).unwrap();
+        let writes = fake.writes();
+        fake.set("httpProxy", "http://corp.proxy.example 443");
+        assert!(release_current(&fake, &path, lease).is_err());
+        fake.set("ProxyType", "0");
+        assert_eq!(release_current(&fake, &path, lease).unwrap(), Release::Skipped);
+        assert_eq!(fake.writes(), writes);
+    }
+
+    #[test]
+    fn delayed_handoff_never_installs_over_a_new_desktop_proxy() {
+        let (path, _guard) = journal();
+        let fake = Fake::gnome();
+        let confirmed = Backend::Gnome.snapshot(&fake).unwrap();
+        fake.set("org.gnome.system.proxy.mode", "'auto'");
+        assert!(acquire_checked(&fake, Backend::Gnome, 7890, &path, Some(&confirmed)).is_err());
+        assert!(!path.exists());
+        assert_eq!(fake.writes(), 0);
+        assert_eq!(fake.get("org.gnome.system.proxy.mode").as_deref(), Some("'auto'"));
     }
 
     #[test]
