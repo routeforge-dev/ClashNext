@@ -209,7 +209,10 @@ private val applicationTypography = Typography().run {
         onSurfaceVariant = Color(0xFF5E5A60), outline = Color(0xFF8E8A86),
         outlineVariant = Color(0xFFCFCCC0), surfaceVariant = Color(0xFFECEAE2), error = CommandInk,
     )
-    MaterialTheme(colorScheme = scheme, typography = applicationTypography, shapes = Shapes(square, square, square, square, square), content = content)
+    MaterialTheme(colorScheme = scheme, typography = applicationTypography, shapes = Shapes(square, square, square, square, square)) {
+        // Shortcut activities host dialogs directly, outside the main screen's Surface.
+        CompositionLocalProvider(LocalContentColor provides scheme.onSurface, content = content)
+    }
 }
 
 @Composable private fun SectionTitle(title: String, label: String, ink: TitleInk = TitleInk.Requests) {
