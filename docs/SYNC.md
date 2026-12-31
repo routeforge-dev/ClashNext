@@ -112,6 +112,15 @@ An identical snapshot is not uploaded twice. This manual exchange does not
 update a profile checkpoint or store a plaintext copy
 of the remote preferences.
 
+On Windows, disconnect first. In **配置文件 → 选择偏好**, select the keys to
+transfer, then choose **通过 WebDAV / S3 同步偏好**. Supply an independent
+WebDAV URL or S3 key, not the one used for the profile. Check the destination
+and each change before confirming. The client reads the encrypted object back
+after a push. If access expires, re-enter the credentials and review again;
+an identical object is not written twice. **撤销导入** restores the previous
+selected values offline if local settings have not changed since the import.
+Use **返回配置同步** for profile actions. Switching modes clears credentials.
+
 ## Data and conflicts
 
 WebDAV and S3 store profiles and selected preferences in separate encrypted
