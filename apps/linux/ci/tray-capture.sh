@@ -301,9 +301,20 @@ xdotool key Escape
 sleep .4
 expect_menu '已连接 / 系统代理 / 全局' '已把系统代理指向'
 [[ $(proxy_mode) == "'manual'" ]]
+# A partial external change must neither orphan the HTTPS/SOCKS redirects
+# nor authorize writing over the new HTTP setting. Use the real tray entry.
+"${proxy_env[@]}" gsettings set org.gnome.system.proxy.http host "'external.invalid'"
+menu_click '仅本地端口'
+expect_menu '已连接 / 系统代理未确认 / 全局' '部分协议仍指向本地端口'
+[[ $(proxy_mode) == "'manual'" && -f $proxy_journal ]]
+[[ $("${proxy_env[@]}" gsettings get org.gnome.system.proxy.http host) == "'external.invalid'" ]]
+[[ $("${proxy_env[@]}" gsettings get org.gnome.system.proxy.https host) == "'127.0.0.1'" ]]
+import -window "$window" "$out/proxy-unconfirmed.png"
+"${proxy_env[@]}" gsettings set org.gnome.system.proxy.http host "'127.0.0.1'"
 disconnect
 expect_menu '未连接 / 未接管 / 全局' '已恢复原来的系统代理设置'
 [[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
+echo 'LXQt proxy handoff: partial external change kept the listener and recovery journal until explicit disconnect.'
 echo 'LXQt tray request, keyboard cancel, GNOME readback and dashboard disconnect passed.'
 xdotool key alt+6
 sleep .4

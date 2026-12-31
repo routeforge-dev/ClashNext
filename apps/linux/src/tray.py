@@ -405,6 +405,8 @@ scopes = {
     '增强模式': '增强模式（TUN）接管当前用户的 IPv4、IPv6 和直发 DNS；不含系统服务代查。',
     '系统代理未确认': '请检查桌面设置，选择仅本地端口重试恢复。',
     '等待增强模式回读': '尚未确认接管。选择仅本地端口可取消。',
+    '正在退出增强模式': '等待服务确认已回收路由和 DNS。',
+    '增强模式退出未确认': '请检查增强模式服务，选择仅本地端口重新核对。',
     '未接管': '本地端口未在监听，当前未接管。',
 }
 
@@ -440,7 +442,7 @@ def update(data):
     mark(panel, 'dark', data['dark'])
     name, scope = data['state'], data['scope']
     set_text(state, name + '  │  ' + scope)
-    mark(state, 'alert', name == '连接失败' or scope == '系统代理未确认')
+    mark(state, 'alert', name == '连接失败' or scope in ('系统代理未确认', '增强模式退出未确认'))
     address, sep, note = data['listener'].partition(' · ')
     if sep and ':' in address:
         set_markup(connection, '<span font_family="monospace">' + GLib.markup_escape_text(address) + '</span>'

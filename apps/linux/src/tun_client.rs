@@ -1,4 +1,4 @@
-use crate::tun_service::{peer_uid, read_frame, write_frame, QUERY_LIMIT, REPORT_LIMIT, SELECT_LIMIT, SETTINGS_LIMIT, SNAPSHOT_LIMIT, VERSION};
+use crate::tun_service::{peer_uid, read_frame, write_frame, QUERY_LIMIT, RELEASE, RELEASED, REPORT_LIMIT, SELECT_LIMIT, SETTINGS_LIMIT, SNAPSHOT_LIMIT, VERSION};
 use tokio::sync::oneshot;
 use cn_client::{RuntimeSnapshotV2, TakeoverMode};
 use cn_ir::model::RoutingMode;
@@ -47,6 +47,7 @@ fn publish(latest: &mut Option<Sample>, snapshot: RuntimeSnapshotV2, requested: 
 struct Inbox {
     latest: Option<Sample>,
     waiting: Option<bool>,
+    release: Option<oneshot::Sender<()>>,
 }
 
 impl Inbox {
@@ -75,7 +76,40 @@ pub struct Session {
     tx: mpsc::SyncSender<Command>,
     latest: Arc<Mutex<Inbox>>,
     failure: mpsc::Receiver<&'static str>,
-    socket: UnixStream,
+    socket: Option<UnixStream>,
+}
+
+fn open_control() -> io::Result<UnixStream> {
+    if !installed() { return Err(io::ErrorKind::PermissionDenied.into()); }
+    let socket = UnixStream::connect(SOCKET)?;
+    if peer_uid(&socket)? != 0 { return Err(io::ErrorKind::PermissionDenied.into()); }
+    socket.set_read_timeout(Some(Duration::from_secs(8)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(5)))?;
+    Ok(socket)
+}
+
+fn release_receipt(socket: &mut UnixStream) -> io::Result<()> {
+    socket.write_all(&[RELEASE])?;
+    if read_frame(socket, RELEASED.len())? != RELEASED {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
+// A manual local-only request after a lost session starts a read-only check.
+// It never resends the profile, creates routes or revives a failed handoff.
+pub(super) fn check_release() -> oneshot::Receiver<()> {
+    let (tx, rx) = oneshot::channel();
+    let _ = std::thread::Builder::new().name("cn-tun-check".into()).spawn(move || -> io::Result<()> {
+        let mut socket = open_control()?;
+        let mut version = [0; 4];
+        socket.read_exact(&mut version)?;
+        if &version != VERSION { return Err(io::ErrorKind::InvalidData.into()); }
+        release_receipt(&mut socket)?;
+        let _ = tx.send(());
+        Ok(())
+    });
+    rx
 }
 
 pub fn route_note(key: &str) -> &'static str {
@@ -118,11 +152,11 @@ impl Session {
     pub fn connect(config: &crate::dns::Config, mode: RoutingMode,
                    groups: Vec<(String, String)>) -> io::Result<Self> {
         if let Some(note) = config.tun_blocker { return Err(io::Error::other(note)); }
-        if !installed() { return Err(io::ErrorKind::PermissionDenied.into()); }
-        let socket = UnixStream::connect(SOCKET)?;
-        if peer_uid(&socket)? != 0 { return Err(io::ErrorKind::PermissionDenied.into()); }
-        socket.set_read_timeout(Some(Duration::from_secs(8)))?;
-        socket.set_write_timeout(Some(Duration::from_secs(5)))?;
+        Self::start(open_control()?, config, mode, groups)
+    }
+
+    fn start(socket: UnixStream, config: &crate::dns::Config, mode: RoutingMode,
+             groups: Vec<(String, String)>) -> io::Result<Self> {
         let mut io = socket.try_clone()?;
         let tag = match config.format { "clash" => 0, "surge" => 1, "singbox" => 2, _ => return Err(io::Error::other("format")) };
         let bytes = config.bytes.clone();
@@ -166,7 +200,14 @@ impl Session {
                     first = false;
                     note = "增强模式服务连接中断，请检查服务和路由。";
                     updates.lock().unwrap().receive(value, capture.take(), requested.take(), selection.take())?;
-                    match rx.recv_timeout(Duration::from_millis(500)) {
+                    let command = rx.recv_timeout(Duration::from_millis(500));
+                    let release = updates.lock().unwrap().release.take();
+                    if let Some(reply) = release {
+                        release_receipt(&mut io)?;
+                        let _ = reply.send(());
+                        break;
+                    }
+                    match command {
                         Ok(Command::Capture(enabled)) => {
                             capture = Some(enabled);
                             io.write_all(if enabled { b"+" } else { b"-" })?;
@@ -195,7 +236,16 @@ impl Session {
             if result.is_err() { let _ = failed.send(note); }
             let _ = io.shutdown(std::net::Shutdown::Both);
         })?;
-        Ok(Self { tx, latest, failure, socket })
+        Ok(Self { tx, latest, failure, socket: Some(socket) })
+    }
+
+    // Consume the session, including its snapshot inbox. Dropping tx wakes
+    // the IO thread, which alone owns framing and finishes any in-flight read.
+    pub(super) fn release(mut self) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        self.latest.lock().unwrap().release = Some(tx);
+        self.socket.take();
+        rx
     }
 
     pub fn sample(&self) -> Result<Option<Sample>, &'static str> {
@@ -220,12 +270,54 @@ impl Session {
 }
 
 impl Drop for Session {
-    fn drop(&mut self) { let _ = self.socket.shutdown(std::net::Shutdown::Both); }
+    fn drop(&mut self) {
+        if let Some(socket) = &self.socket { let _ = socket.shutdown(std::net::Shutdown::Both); }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn retiring_during_handshake_ignores_late_readiness_and_queued_commands() {
+        use cn_dataplane::runtime::ProxyRuntime;
+        use cn_dns::configured::SharedDns;
+        let (config, ir) = crate::dns::Settings::default().compose("clash", crate::profile::DEFAULT).unwrap();
+        let dns = SharedDns::from_config(&ir.dns).unwrap();
+        let runtime = ProxyRuntime::from_profile_with_dns(&ir, dns).unwrap();
+        let (client, mut worker) = UnixStream::pair().unwrap();
+        worker.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let session = Session::start(client, &config, runtime.routing_mode(), vec![]).unwrap();
+        worker.write_all(VERSION).unwrap();
+        let mut tag = [0];
+        worker.read_exact(&mut tag).unwrap();
+        read_frame(&mut worker, cn_client::MAX_PROFILE_BYTES).unwrap();
+        read_frame(&mut worker, SETTINGS_LIMIT).unwrap();
+        assert!(session.send(Command::Capture(true)));
+        let mut receipt = session.release();
+        let ready = serde_json::to_vec(&runtime.snapshot_v2_typed(true)).unwrap();
+        write_frame(&mut worker, &ready, SNAPSHOT_LIMIT).unwrap();
+        let mut command = [0];
+        worker.read_exact(&mut command).unwrap();
+        assert_eq!(command, [RELEASE]);
+        assert_eq!(receipt.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        write_frame(&mut worker, RELEASED, SNAPSHOT_LIMIT).unwrap();
+        receipt.await.unwrap();
+    }
+
+    #[test]
+    fn release_needs_a_distinct_worker_receipt_not_a_poll_error_or_eof() {
+        for frame in [b"{}".as_slice(), b"!session", b"", RELEASED] {
+            let (mut client, mut worker) = UnixStream::pair().unwrap();
+            if !frame.is_empty() { write_frame(&mut worker, frame, SNAPSHOT_LIMIT).unwrap(); }
+            worker.shutdown(std::net::Shutdown::Write).unwrap();
+            assert_eq!(release_receipt(&mut client).is_ok(), frame == RELEASED);
+            let mut command = [0];
+            worker.read_exact(&mut command).unwrap();
+            assert_eq!(command, [RELEASE]);
+        }
+    }
 
     #[test]
     fn framing_rejects_truncation_and_out_of_range_lengths() {
