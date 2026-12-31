@@ -182,6 +182,7 @@ public sealed partial class MainWindow
             runtime.Running ? "仅本地端口" :
             (SystemProxyTakeover ? "下次连接 / 系统代理" : "下次连接 / 仅本地端口");
         QuickTakeover.Content = QuickTakeoverTitle;
+        QuickTakeover.Visibility = Show(RecoverProxy.Visibility != Visibility.Visible);
         QuickTakeover.IsEnabled = CanToggleProxy;
         QuickTun.Content = TunTitle;
         QuickTun.IsEnabled = CanToggleTun;

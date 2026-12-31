@@ -125,6 +125,8 @@
                 </Button>
                 <TextBlock x:Name="CoreState" FontSize="13" Foreground="{ThemeResource InkBrush}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                 <TextBlock x:Name="Status" Style="{StaticResource Caption}" HorizontalAlignment="Center" TextAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                <Button x:Name="RecoverProxy" Content="恢复系统代理…" Click="ReviewProxyRecovery" Style="{StaticResource CutButton}"
+                        HorizontalAlignment="Center" MinHeight="44" Width="240" Visibility="Collapsed"/>
               </StackPanel>
               <StackPanel x:Name="East" Grid.Column="2" VerticalAlignment="Center" Spacing="8" AutomationProperties.Name="节点、订阅与诊断"/>
             </Grid>
