@@ -304,6 +304,9 @@ cp "$proxy_journal" "$work/live-owner.json"
   expect_menu '未连接 / 系统代理未确认 / 全局' '无法锁定接管记录' light
   read -r retry_x retry_y <<< "$recovery_point"
   xdotool mousemove --window "$window" "$retry_x" "$retry_y" click 1
+  # The rejected retry keeps the button in place. Compare its resting fill,
+  # not the darker hover fill under the pointer left by the click.
+  xdotool mousemove --window "$window" 125 50
   expect_menu '未连接 / 系统代理未确认 / 全局' '恢复系统代理失败' light
   cp "$out/proxy-unconfirmed-light.png" "$out/proxy-other-owner-light.png"
   cmp "$proxy_journal" "$work/live-owner.json"
