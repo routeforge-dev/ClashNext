@@ -28,10 +28,14 @@ struct DNSDiagnosticsPlane: View {
             InstrumentActionRow {
                 ForEach(DNSQuery.Kind.allCases, id: \.self) { kind in
                     let selected = lookup.type == kind
-                    Button(kind == .reverse ? "Fake-IP 反查" : kind.rawValue) { lookup.type = kind }
-                        .buttonStyle(InstrumentButtonStyle(selected: selected))
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityIdentifier("dns-kind-\(kind.rawValue)")
+                    Button { lookup.type = kind } label: {
+                        Text(kind == .reverse ? "Fake-IP 反查" : kind.rawValue)
+                            .frame(minHeight: 36).contentShape(Rectangle())
+                    }
+                    .buttonStyle(InstrumentButtonStyle(selected: selected))
+                    .accessibilityActivationPoint(UnitPoint.center)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("dns-kind-\(kind.rawValue)")
                 }
             }
             .accessibilityElement(children: .contain)

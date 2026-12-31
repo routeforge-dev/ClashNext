@@ -507,11 +507,40 @@ final class InspectorTests: XCTestCase {
 
         // 6. The live Fake-IP pool has no entry for this address. Changing type clears the result.
         let reverse = app.buttons["dns-kind-reverse"].firstMatch
-        XCTAssertTrue(reverse.waitForExistence(timeout: 10))
-        reverse.tap()
         let name = app.textFields["dns-query-name"].firstMatch
+        guard reverse.waitForExistence(timeout: 10), name.exists else {
+            return XCTFail("Missing DNS query controls after tracing")
+        }
+        // XCTest's automatic scroll can leave the last button against the tab
+        // strip and consume its tap. Reveal the whole row and field together.
+        let top = back.frame.maxY + 12
+        let bottom = app.buttons["配置"].firstMatch.frame.minY - 12
+        let height = bottom - top
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        for _ in 0..<4 {
+            let area = reverse.frame.union(name.frame)
+            if area.minY >= top && area.maxY <= bottom { break }
+            let shift = min(height * 0.6, max(-height * 0.6, area.midY - (top + bottom) / 2))
+            let start = origin.withOffset(CGVector(dx: app.frame.midX, dy: top + height * (shift > 0 ? 0.8 : 0.2)))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -shift)),
+                        withVelocity: .slow, thenHoldForDuration: 0.25)
+        }
+        guard reverse.frame.minY >= top, name.frame.maxY <= bottom,
+              readyForTouch(reverse, in: app), readyForTouch(name, in: app) else {
+            capture("DNS-target-clipped", app: app)
+            return XCTFail("Reverse selection or input is outside the tools viewport")
+        }
+        reverse.tap()
+        guard reverse.isSelected, !app.buttons["dns-kind-A"].firstMatch.isSelected,
+              name.placeholderValue == "Fake-IP 地址" else {
+            capture("DNS-type-mismatch", app: app)
+            return XCTFail("A single tap did not select Fake-IP reverse lookup")
+        }
         name.tap()
-        name.typeText("198.18.0.254\n")
+        let address = "198.18.0.254"
+        name.typeText(address + "\n")
+        XCTAssertEqual(name.value as? String, address)
+        XCTAssertTrue(reverse.isSelected)
         let status = app.staticTexts["dns-query-status"].firstMatch
         XCTAssertTrue(status.waitForExistence(timeout: 10))
         XCTAssertEqual(status.label, "未找到 Fake-IP 映射")
@@ -519,9 +548,14 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(pool.waitForExistence(timeout: 5))
         XCTAssertEqual(pool.label, "来源，Fake-IP 地址池")
         capture("DNS-reverse", app: app)
-        app.buttons["dns-kind-AAAA"].firstMatch.tap()
+        let aaaa = app.buttons["dns-kind-AAAA"].firstMatch
+        XCTAssertTrue(readyForTouch(aaaa, in: app))
+        aaaa.tap()
+        XCTAssertTrue(aaaa.isSelected && !reverse.isSelected)
+        XCTAssertEqual(name.placeholderValue, "域名")
         XCTAssertTrue(pool.waitForNonExistence(timeout: 5))
         XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+        print("CN_DNS_REVERSE_SINGLE_TOUCH_POOL_AND_CLEAR_OK")
 
         // 7. Verify Policy Groups plane renders live groups from Contract v2 snapshot.
         try selectTab("策略", in: app)
