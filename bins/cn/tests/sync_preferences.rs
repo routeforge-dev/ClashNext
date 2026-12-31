@@ -191,16 +191,32 @@ async fn preference_webdav_and_s3_bind_account_ciphertext_and_etag_without_blind
             let mut requests = vec![("GET", 404, 0), ("GET", 404, 0)];
             if !s3 { requests.push(("PROPFIND", 207, 0)); }
             requests.extend([
-                ("PUT", 201, 1), ("GET", 200, 1), // create, unchanged push preview
+                ("PUT", 201, 1), ("GET", 200, 1), // create and read back
+                ("GET", 200, 1), // unchanged push preview
                 ("GET", 200, 1), ("GET", 200, 1), // no-op confirmation, refused partial update
                 ("GET", 200, 1), ("GET", 200, 1), // pull preview, changed account
                 ("GET", 403, 1), ("GET", 200, 2), // denied, changed strong version
                 ("GET", 200, 2), ("GET", 200, 2), // preview again and adopt
                 ("GET", 200, 2), ("GET", 200, 2), ("PUT", 412, 2), ("GET", 200, 3), // concurrent update
-                ("GET", 200, 3), ("GET", 200, 3), ("PUT", 200, 4),
+                ("GET", 200, 3), ("GET", 200, 3), ("PUT", 200, 4), ("GET", 200, 4),
+                ("GET", 200, 4), ("GET", 200, 4), ("PUT", 200, 5), ("GET", 403, 5), // saved, cannot verify
+                ("GET", 200, 5), ("GET", 200, 5), // reauthorize: no second write
+                ("GET", 200, 5), ("GET", 200, 5), ("PUT", 200, 6), ("GET", 200, 7), // changed tag
+                ("GET", 200, 7), ("GET", 200, 7), ("PUT", 200, 8), ("reseal", 200, 8), // same plaintext, other bytes
+                ("GET", 200, 8), ("GET", 200, 8), ("committed", 412, 9), ("GET", 200, 9), // lost acknowledgement
+                ("GET", 200, 9), ("GET", 200, 9), ("PUT", 200, 9), // reused revision
             ]);
             let mut stored = Vec::new();
-            for (method, code, version) in requests {
+            for (step, code, version) in requests {
+                let method = match step {
+                    "reseal" => {
+                        let plain = cn_sync::decrypt(&stored, PASSWORD.as_bytes()).unwrap();
+                        stored = cn_sync::encrypt(&plain, PASSWORD.as_bytes()).unwrap();
+                        "GET"
+                    }
+                    "committed" => "PUT",
+                    method => method,
+                };
                 let mut stream = BufReader::new(tls.accept(server.accept().await.unwrap().0).await.unwrap());
                 let mut head = String::new();
                 while !head.ends_with("\r\n\r\n") { assert_ne!(stream.read_line(&mut head).await.unwrap(), 0); }
@@ -208,15 +224,19 @@ async fn preference_webdav_and_s3_bind_account_ciphertext_and_etag_without_blind
                 assert!(head.starts_with(&format!("{method} {path} HTTP/1.1\r\n")));
                 assert!(head.contains(if s3 { "Authorization: AWS4-HMAC-SHA256 " } else { "Authorization: Basic " }));
                 if method == "PUT" {
-                    let condition = match version { 1 => "If-None-Match: *", 2 => "If-Match: \"v2\"", _ => "If-Match: \"v3\"" };
-                    assert!(head.contains(condition));
+                    let condition = if version == 1 { "If-None-Match: *".to_owned() } else {
+                        let expected = if version == 2 || (version == 9 && code == 200) { version } else { version - 1 };
+                        format!("If-Match: \"v{expected}\"")
+                    };
+                    assert!(head.lines().any(|line| line == condition));
                     let len = head.lines().find_map(|s| s.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
                     let mut body = vec![0; len];
                     stream.read_exact(&mut body).await.unwrap();
                     let bytes = cn_sync::decrypt(&body, PASSWORD.as_bytes()).unwrap();
                     let selected = Preferences::decode(&bytes).unwrap();
-                    assert_eq!(selected.values(), &json!({"mode":if version == 1 { "global" } else { "rule" },"dns.ipv6":false}));
-                    if code != 412 { stored = body; }
+                    let global = matches!(version, 1 | 5 | 8) || (version == 9 && code == 200);
+                    assert_eq!(selected.values(), &json!({"mode":if global { "global" } else { "rule" },"dns.ipv6":false}));
+                    if code != 412 || step == "committed" { stored = body; }
                 }
                 let body = if method == "GET" && code == 200 { stored.as_slice() } else { &[] };
                 let mut response = format!("HTTP/1.1 {code} Reply\r\nETag: \"v{version}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
@@ -251,6 +271,19 @@ async fn preference_webdav_and_s3_bind_account_ciphertext_and_etag_without_blind
         assert!(push("right.json", update["revision"].as_str(), false).as_str().unwrap().contains("object changed"));
         let retry = push("right.json", None, true);
         assert_eq!(push("right.json", retry["revision"].as_str(), true)["status"], "pushed");
+        let send = |file: &str, ok| {
+            let review = push(file, None, true);
+            assert_eq!(review["changed"], true);
+            push(file, review["revision"].as_str(), ok)
+        };
+        assert!(send("left.json", false).as_str().unwrap().contains("unauthorized sync request"));
+        let recovered = push("left.json", None, true);
+        assert_eq!(recovered["changed"], false);
+        assert_eq!(push("left.json", recovered["revision"].as_str(), true)["status"], "unchanged");
+        assert!(send("right.json", false).as_str().unwrap().contains("object changed"));
+        assert!(send("left.json", false).as_str().unwrap().contains("object changed"));
+        assert_eq!(send("right.json", true)["status"], "pushed");
+        assert!(send("left.json", false).as_str().unwrap().contains("strong ETag"));
         task.await.unwrap();
         unchanged(dir);
     }
