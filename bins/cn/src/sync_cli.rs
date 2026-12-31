@@ -65,13 +65,17 @@ fn read_document(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>>, String> 
     Ok(input)
 }
 
-fn publish_document(path: &Path, data: &[u8]) -> Result<(), String> {
+fn publish_document(path: &Path, data: &[u8], directory: [u64; 2]) -> Result<(), String> {
+    let check = || crate::parent_id(path).ok() == Some(directory);
+    if !check() { return Err("backup directory changed; select it again".into()); }
     let mut pending = tempfile::Builder::new().prefix(".cn-document-")
         .tempfile_in(super::profile_dir(path)).map_err(|_| "cannot stage backup output")?;
     pending.write_all(data).and_then(|_| pending.as_file().sync_all())
         .map_err(|_| "cannot write backup output")?;
+    if !check() { return Err("backup directory changed; select it again".into()); }
     pending.persist_noclobber(path)
         .map_err(|_| "choose a new output file; existing files cannot be replaced")?;
+    if !check() { return Err("backup written but directory changed; check the destination".into()); }
     Ok(())
 }
 
@@ -86,11 +90,12 @@ pub(crate) fn document(cmd: Document) -> Result<Value, String> {
         return Err("expected a .cns target and .yaml or .yml profile".into());
     }
     let key = Zeroizing::new(secret("CN_SYNC_PASSWORD")?);
+    let directory = crate::parent_id(if restore { &profile } else { &target }).map_err(|_| "invalid backup directory")?;
     let fingerprint = |bytes: &[u8]| hex::encode(digest(&SHA256, bytes).as_ref());
     let (status, profile_sha256, vault_sha256) = if restore {
         let vault = read_document(&target, super::MAX_PROFILE_BYTES + cn_sync::MIN_VAULT_LEN as u64)?;
         let data = profile::decrypt_backup(&vault, key.as_bytes()).map_err(|e| e.to_string())?;
-        publish_document(&profile, &data)?;
+        publish_document(&profile, &data, directory)?;
         ("pulled", fingerprint(&data), fingerprint(&vault))
     } else {
         let data = read_document(&profile, super::MAX_PROFILE_BYTES)?;
@@ -99,7 +104,7 @@ pub(crate) fn document(cmd: Document) -> Result<Value, String> {
             return Err("reviewed profile changed".into());
         }
         let vault = profile::encrypt_backup(&data, key.as_bytes()).map_err(|e| e.to_string())?;
-        publish_document(&target, &vault)?;
+        publish_document(&target, &vault, directory)?;
         ("pushed", sha, fingerprint(&vault))
     };
     Ok(json!({"status":status, "profile_sha256":profile_sha256, "vault_sha256":vault_sha256}))

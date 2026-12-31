@@ -187,6 +187,53 @@ fn preference_review_binds_the_resolved_global_directory_even_for_identical_valu
 }
 
 #[test]
+fn preference_review_rejects_replaced_media_and_settings_at_the_same_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    inputs(dir);
+    let media = dir.join("media");
+    let local = dir.join("device");
+    fs::create_dir(&media).unwrap();
+    fs::create_dir(&local).unwrap();
+    let dest = ["file", "--target", "media/pins.cns"];
+    let push = |token: Option<&str>, ok| invoke(dir, "push", "left.json", "mode", token, &dest, PASSWORD, "demo", ok);
+    let pull = |token: Option<&str>, ok| invoke(dir, "pull", "device/right.json", "mode", token, &dest, PASSWORD, "demo", ok);
+    let old = push(None, true);
+    fs::rename(&media, dir.join("first")).unwrap();
+    fs::create_dir(&media).unwrap();
+    assert!(push(old["revision"].as_str(), false).as_str().unwrap().contains("review changed"));
+    let vault = media.join("pins.cns");
+    assert!(!vault.exists() && !dir.join("first/pins.cns").exists());
+    let reviewed = push(None, true);
+    fs::write(media.join("unrelated"), b"unrelated").unwrap();
+    assert_eq!(push(reviewed["revision"].as_str(), true)["status"], "pushed");
+    let import = pull(None, true);
+    fs::rename(&media, dir.join("second")).unwrap();
+    fs::create_dir(&media).unwrap();
+    fs::copy(dir.join("second/pins.cns"), &vault).unwrap();
+    assert!(pull(import["revision"].as_str(), false).as_str().unwrap().contains("review changed"));
+    let settings = local.join("right.json");
+    assert!(!settings.exists());
+    for (backup, bytes) in [("empty", None), ("saved", Some(RIGHT))] {
+        if let Some(text) = bytes { fs::write(&settings, text).unwrap(); }
+        let plan = pull(None, true);
+        let previous = dir.join(backup);
+        fs::rename(&local, &previous).unwrap();
+        fs::create_dir(&local).unwrap();
+        if let Some(text) = bytes { fs::write(&settings, text).unwrap(); }
+        assert!(pull(plan["revision"].as_str(), false).as_str().unwrap().contains("review changed"));
+        for path in [&settings, &previous.join("right.json")] {
+            assert_eq!(fs::read_to_string(path).ok().as_deref(), bytes);
+        }
+    }
+    let fresh = pull(None, true);
+    assert_eq!(pull(fresh["revision"].as_str(), true)["status"], "saved");
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(settings).unwrap()).unwrap(),
+        json!({"mode":"global", "mixed-port":7201, "allow-lan":false}));
+    unchanged(dir);
+}
+
+#[test]
 fn preference_desktop_exports_reject_cross_device_swap_and_keep_unselected_ipv6() {
     let fixture: Value = serde_json::from_str(include_str!("../../../fixtures/client-contract/backup/preferences.json")).unwrap();
     let password = fixture["test_password"].as_str().unwrap();
