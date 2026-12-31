@@ -150,14 +150,8 @@ impl Plan {
                 if fields.provider == Provider::File {
                     remote.put(&encoded, condition).map_err(file::failure)?;
                 } else {
-                    let written = cn_sync::backend::put_reviewed(&*remote, &encoded, condition)
+                    cn_sync::backend::put_reviewed(&*remote, &encoded, condition)
                         .map_err(|error| if matches!(error, SyncError::Unauthorized) { DENIED } else { UNCONFIRMED })?;
-                    // A PUT receipt alone cannot confirm what another client can read.
-                    match remote.get() {
-                        Ok(Some((bytes, tag))) if tag == written && bytes == *encoded => (),
-                        Err(SyncError::Unauthorized) => return Err(DENIED),
-                        _ => return Err(UNCONFIRMED),
-                    }
                 }
                 return Ok(Reply::Uploaded);
             }
