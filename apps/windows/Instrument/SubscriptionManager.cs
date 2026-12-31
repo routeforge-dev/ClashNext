@@ -187,6 +187,7 @@ public sealed partial class MainWindow
         foreground = active;
         if (active || quitting) return;
         ClearSyncSecrets();
+        ResetCertificateReview();
         SourceUrl.Password = "";
         if (automaticFetch) download?.Cancel();
         for (int i = subscriptions.Count - 1; i >= 0; --i)
