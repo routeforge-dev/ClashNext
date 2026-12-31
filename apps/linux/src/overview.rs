@@ -122,7 +122,8 @@ impl Dashboard {
             "正在连接" => "正在连接…", "正在断开" => "正在断开…", "连接失败" => "重试连接",
             "已连接" => "断开连接", _ => "连接",
         };
-        let can_press = !self.starting && state != "正在连接" && (running || self.can_start());
+        let can_press = self.handoff.idle() && !self.proxy_confirm && !self.tun_confirm
+            && !self.starting && state != "正在连接" && (running || self.can_start());
         let command = if running { Message::ReviewDisconnect } else { Message::Listener(true) };
         let button = ui::press(title(label, 20), Tone::Switch, can_press.then_some(command), Length::Fixed(240.0), 52);
         let status = row![text(format!("{state} │ {} │", self.takeover_scope())).size(13), self.listener_row(13)]
@@ -132,7 +133,7 @@ impl Dashboard {
         if self.takeover_scope() == "仅本地端口" {
             controls = controls.push(caption("仅手动填写此地址的应用经过 ClashNext。").size(12));
         }
-        if self.proxy == ProxyLease::Unconfirmed { controls = controls.push(caption(&self.proxy_note)); }
+        if self.proxy == ProxyLease::Unconfirmed || !self.handoff.idle() { controls = controls.push(caption(&self.proxy_note)); }
         if !self.mode_note.is_empty() { controls = controls.push(caption(self.mode_note)); }
         if self.pins.blocked() { controls = controls.push(row![caption(crate::pins::INVALID),
             action("处理手选", Tone::Primary, jump(Page::Routing))].spacing(8)); }

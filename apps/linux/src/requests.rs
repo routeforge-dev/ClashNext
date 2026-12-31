@@ -315,7 +315,7 @@ impl State {
 
 impl Dashboard {
     fn capture_ready(&self) -> bool {
-        !self.starting && !self.reading && !self.tun_confirm && !self.proxy_confirm && self.listener_running()
+        self.handoff.idle() && !self.starting && !self.reading && !self.tun_confirm && !self.proxy_confirm && self.listener_running()
             && self.tun.is_some() == self.sample.takeover.tun_active
             && (self.tun.is_some() || self.sample.takeover.proxy_listening)
     }
@@ -343,10 +343,10 @@ impl Dashboard {
         if let Some(session) = &self.tun {
             if !session.send(tun_client::Command::Capture(enable)) {
                 // If the socket cannot accept a stop, closing it revokes the whole lease.
-                if !enable { self.stop_tun(); }
+                if !enable { self.stop_tun(super::AfterTun::Local); }
                 self.requests.reset();
                 self.requests.note = if enable { "增强模式未接受开启请求，请检查连接。" }
-                    else { "无法确认停止，已断开增强模式。" };
+                    else { "无法确认停止，正在退出增强模式。" };
             }
         } else {
             self.requests.apply_mixed(&self.runtime, &mut self.sample, enable);
