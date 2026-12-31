@@ -215,17 +215,7 @@ final class ProfileSyncTests: XCTestCase {
 
     @MainActor
     func testPreferenceDocumentReplaysDesktopFilesAndRestoresInheritedAAAAOffline() async throws {
-        struct Exports: Decodable {
-            struct Sample: Decodable {
-                let selected: RuntimeSettings
-                let vault_sha256: String
-                let vault: [UInt8]
-            }
-            let test_password: String
-            let samples: [String: Sample]
-        }
-        let fixture = try XCTUnwrap(Bundle(for: ProfileSyncTests.self).url(forResource: "preferences", withExtension: "json"))
-        let exports = try JSONDecoder().decode(Exports.self, from: Data(contentsOf: fixture))
+        let exports = try desktopPreferenceExports()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         for (host, peer) in [("Windows", "Linux"), ("Linux", "Windows")] {
@@ -267,6 +257,12 @@ final class ProfileSyncTests: XCTestCase {
             XCTAssertEqual(try RuntimePreferences(file: settings).load().fields, expected)
             XCTAssertEqual(try Data(contentsOf: file), data)
             try FileManager.default.removeItem(at: file)
+            let output = ProfileBackup.Selection(action: .create, url: dir, session: receiver.sessionRevision,
+                                                 preferenceKeys: [.routing, .aaaa])
+            await receiver.transferPreferences(output, password: exports.test_password)
+            XCTAssertTrue(receiver.hasPreferenceUndo)
+            XCTAssertEqual(try RuntimePreferences(file: settings).load().fields, expected)
+            try collectReturn(output, host: host, original: data)
             await receiver.reviewPreferenceUndo()
             let undo = try XCTUnwrap(receiver.preferenceReview)
             await receiver.acceptPreferenceReview(id: undo.id)
