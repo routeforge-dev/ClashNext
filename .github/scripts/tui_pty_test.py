@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import queue
@@ -1031,6 +1032,55 @@ rules:
             row = next(line for line in recovered if line.startswith("s2-bravo"))
             assert row.split()[4].endswith("ms") and "timed_out" not in row, row
             print("CLI/CUI/TUI probe: success, timeout with retained history, and live recovery passed", flush=True)
+
+            # Transition the real disposable daemon. The control socket stays up
+            # while the Mixed listener rejects traffic, including DIRECT.
+            def guard(payload, enabled, tripped, label):
+                connection = http.client.HTTPConnection(LOOPBACK, int(ready["http_controller"].rsplit(":", 1)[1]), timeout=TIMEOUT)
+                try:
+                    connection.request("PUT", "/v2/kill-switch", json.dumps(payload),
+                                       {"Authorization": "Bearer " + secret, "Content-Type": "application/json"})
+                    response = connection.getresponse()
+                    assert response.status == 200, response.status
+                    result = json.load(response)
+                    assert result["enabled"] is enabled and result["tripped"] is tripped
+                finally:
+                    connection.close()
+                status = [cn, "status", "--control", ctrl_addr]
+                raw = json.loads(subprocess.check_output([*status, "--json"], timeout=TIMEOUT))["takeover"]
+                assert raw["proxy_listening"] and raw["kill_switch"] is enabled and raw["kill_switch_tripped"] is tripped
+                plain = subprocess.check_output(status, timeout=TIMEOUT).decode()
+                assert label in plain and "仅此内核" in plain and "\x1b" not in plain
+                if tripped:
+                    assert "含直连" in plain and "通过控制器重置" in plain
+
+            guard({"enabled": True}, True, False, "故障阻断待命")
+            guard({"action": "disconnect"}, True, False, "故障阻断待命")
+            guard({"action": "trip"}, True, True, "内核已阻断")
+            live = spawn_pty([cn, "tui", "--control", ctrl_addr], cols=80)
+            try:
+                screen = wait_screen(live, "端口监听中", cols=80)
+                label_cell(screen, "内核已阻断")
+                capture("tui-guard-blocked", live, screen)
+                picker = spawn_pty([cn, "cui", "--control", ctrl_addr], cols=48)
+                try:
+                    screen = wait_screen(picker, "快照：内核已阻断", cols=48)
+                    capture("cui-guard-blocked", picker, screen)
+                    picker.send(b"\x1b")
+                    assert picker.wait_exit() == 0
+                finally:
+                    picker.close()
+                guard({"action": "reset"}, True, False, "故障阻断待命")
+                screen = wait_screen(live, "故障阻断待命", cols=80)
+                assert "内核已阻断" not in "\n".join(screen.display)
+                capture("tui-guard-reset", live, screen)
+                guard({"enabled": False}, False, False, "故障阻断关闭")
+                wait_screen(live, "故障阻断关闭", cols=80)
+                live.send(b"q")
+                assert live.wait_exit() == 0
+            finally:
+                live.close()
+            print("CLI/CUI/TUI guard: voluntary disconnect, fault with live listener, explicit reset and disarm passed", flush=True)
         finally:
             stop_event.set()
             daemon.terminate()
