@@ -167,6 +167,7 @@ do {
     for host in ["Windows", "Linux"] {
         let sample = exports.samples[host]!
         let vault = Data(sample.vault)
+        precondition(vault.count <= Int(CN_MAX_PREFERENCE_VAULT_BYTES))
         let key = exports.test_password
         let full = preferenceDocument(vault, restore: true, select: ["mode", "ipv6", "dns.ipv6"], password: key)!
         let restored = try JSONDecoder().decode(PreferenceExports.Fields.self, from: full)
