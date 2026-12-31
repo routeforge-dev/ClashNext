@@ -130,7 +130,8 @@ def exercise(root, kind):
         args = [CN, 'sync']
         profile = ['--profile', 'work.yaml']
         if keys:
-            args.extend(['preferences', op, *profile, '--settings-file', 'local.json', '--select', keys])
+            settings = 'settings/local.json' if folder == b else 'local.json'
+            args.extend(['preferences', op, *profile, '--settings-file', settings, '--select', keys])
             args.extend(['--expect-revision', revision] if revision else ['--preview'])
             args.append(kind)
         else:
@@ -175,7 +176,8 @@ def exercise(root, kind):
         return hashlib.sha256(data).hexdigest()
 
     source = a / 'work.yaml'
-    local = b / 'local.json'
+    local = b / 'settings' / 'local.json'
+    local.parent.mkdir()
     sidecar = b / 'work.yaml.sync.json'
     source.write_bytes(SOURCE)
     left = {'mode': 'global', 'dns.ipv6': False, 'mixed-port': 7001, 'sniffer.skip-domain': ['private-device.test']}
@@ -202,9 +204,27 @@ def exercise(root, kind):
         invoke(b, 'push', keys='mode', reject='selection changed')
         assert apply(b, 'pull', 'mode')['selected'] == {'mode': 'global'}
         assert json.loads(local.read_bytes()) == {**right, 'mode': 'global'}
+        # Identical local contents, paths, remote ciphertext and ETag. Only the
+        # destination directory changes between the two CLI processes.
+        download = invoke(b, 'pull', keys='dns.ipv6')
+        upload = invoke(b, 'push', keys=KEYS)
+        assert download['changed'] and upload['changed']
+        archived = b / 'detached'
+        local.parent.rename(archived)
+        local.parent.mkdir()
+        saved = (archived / local.name).read_bytes()
+        local.write_bytes(saved)
+        written = (remote / 'prefs.cns').stat().st_mtime_ns
+        invoke(b, 'push', keys=KEYS, revision=upload['revision'], reject='review changed')
+        invoke(b, 'pull', keys='dns.ipv6', revision=download['revision'], reject='review changed')
+        assert local.read_bytes() == (archived / local.name).read_bytes() == saved
+        assert encrypted('prefs.cns') == first and (remote / 'prefs.cns').stat().st_mtime_ns == written
+        assert sidecar.read_bytes() == base and encrypted('profile.cns') == original
+        print('Independent storage:', kind, 'replaced directory refused both approvals, no local or remote write', flush=True)
         stale = invoke(b, 'pull', keys='dns.ipv6')
         pending_push = invoke(b, 'push', keys=KEYS)
         assert stale['changed'] and pending_push['changed']
+        assert stale['revision'] != download['revision'] and pending_push['revision'] != upload['revision']
         left['mode'] = 'direct'
         (a / 'local.json').write_text(json.dumps(left))
         updated = apply(a, 'push')
