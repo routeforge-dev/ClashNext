@@ -18,6 +18,7 @@ export class CardPublisher {
   private downloaded?: number;
   private pushed: number = 0;
   private lastPolicy: string = '';
+  private lastBlocked: boolean = false;
   private hadUp: boolean = false;
   private hadDown: boolean = false;
 
@@ -53,28 +54,27 @@ export class CardPublisher {
       this.state(filesDir, cacheDir, EMPTY, view.sampled);
       return;
     }
-    const frame = new CardFrame();
-    frame.phase = '已连接';
-    frame.sampled = view.sampled;
-    frame.policy = policyOf(view);
+    const frame = CardFrame.forSample(view, now);
+    if (!frame.blocked) frame.policy = policyOf(view);
     frame.groups = view.groups.length;
     frame.active = view.active;
     frame.rules = view.rules;
     frame.nodes = view.nodeCount;
-    if (view.session === this.session && this.at > 0 && fresh(this.at, view.sampled)) {
+    if (!frame.blocked && view.session === this.session && this.at > 0 && fresh(this.at, view.sampled)) {
       const ms = view.sampled - this.at;
       frame.up = speed(this.uploaded, view.uploaded, ms);
       frame.down = speed(this.downloaded, view.downloaded, ms);
     }
     const hasUp = frame.up !== EMPTY;
     const hasDown = frame.down !== EMPTY;
-    const push = view.session !== this.session || this.lastPolicy !== frame.policy ||
+    const push = view.session !== this.session || this.lastPolicy !== frame.policy || this.lastBlocked !== frame.blocked ||
       this.hadUp !== hasUp || this.hadDown !== hasDown || now < this.pushed || now - this.pushed >= 5000;
     this.session = view.session;
     this.at = view.sampled;
     this.uploaded = view.uploaded;
     this.downloaded = view.downloaded;
     this.lastPolicy = frame.policy;
+    this.lastBlocked = frame.blocked;
     this.hadUp = hasUp;
     this.hadDown = hasDown;
     if (push) this.pushed = now;
