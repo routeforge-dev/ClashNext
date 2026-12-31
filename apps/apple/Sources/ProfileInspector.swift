@@ -482,38 +482,28 @@ enum ProfileInspector {
             throw ProfileInspectionError.rejected(category)
         }
 
-        var compiledPath: String?
-        var compiledRules: UInt32?
-        if let cnrbOutputURL {
-            let pathBytes = Array(cnrbOutputURL.path.utf8)
-            var count: UInt32 = 0
-            let status = data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> UInt32 in
-                let ptr = raw.bindMemory(to: UInt8.self).baseAddress
-                return pathBytes.withUnsafeBufferPointer { pBuf in
-                    cn_compile_cnrb_file(
-                        format.rawValue,
-                        ptr,
-                        raw.count,
-                        pBuf.baseAddress,
-                        pBuf.count,
-                        &count
-                    )
-                }
-            }
-            if status == 0 {
-                compiledPath = cnrbOutputURL.path
-                compiledRules = count
-            }
-        }
+        let compiledRules = cnrbOutputURL.flatMap { compileRules(data, format: format, to: $0) }
 
         return InspectedProfile(
             sourceName: sourceName,
             format: format,
             bytes: data,
             report: report,
-            compiledCnrbPath: compiledPath,
+            compiledCnrbPath: compiledRules == nil ? nil : cnrbOutputURL?.path,
             compiledRuleCount: compiledRules
         )
+    }
+
+    static func compileRules(_ data: Data, format: ProfileFormat, to url: URL) -> UInt32? {
+        let path = Array(url.path.utf8)
+        var count: UInt32 = 0
+        let status = data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            path.withUnsafeBufferPointer { buffer in
+                cn_compile_cnrb_file(format.rawValue, raw.bindMemory(to: UInt8.self).baseAddress,
+                                     raw.count, buffer.baseAddress, buffer.count, &count)
+            }
+        }
+        return status == 0 ? count : nil
     }
 
     struct DraftField: Decodable, Sendable {
