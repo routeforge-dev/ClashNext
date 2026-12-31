@@ -347,6 +347,24 @@ private fun Instrumentation.exerciseDocuments(root: File, first: ByteArray, seco
 
 private val SyncSession.preferences get() = document as PreferenceDocument
 
+// Copy the entire isolated client, including any in-flight staging file. Only the
+// directory identity changes; returning the original must preserve offline undo.
+private fun withFolderCopy(root: File, test: (swap: () -> Unit) -> Unit) {
+    val original = File(root.parentFile, UUID.randomUUID().toString())
+    try {
+        test {
+            check(root.renameTo(original))
+            check(original.copyRecursively(root))
+        }
+        check(original.isDirectory)
+    } finally {
+        if (original.isDirectory) {
+            check(root.deleteRecursively())
+            check(original.renameTo(root))
+        }
+    }
+}
+
 internal fun Instrumentation.exercisePreferenceDocuments() {
     check(NativeProfile.syncPreferences(ByteArray(0)) == null && NativeProfile.syncPreferences(ByteArray(65537)) == null)
     for (s3 in listOf(false, true)) exercisePreferenceCloud(s3)
@@ -406,6 +424,12 @@ internal fun Instrumentation.exercisePreferenceDocuments() {
         client.act { model.submitPreferences(from, password) { pending = it } }
         val export = checkNotNull(pending)
         check(model.syncSession == null && model.canOpenSync)
+        withFolderCopy(root) { swap ->
+            swap()
+            client.act { model.savePreferences(export, uri) }
+            check("未写入" in model.feedback && settings.readText() == values)
+            check(checkNotNull(resolver.openFileDescriptor(uri, "r")).use { it.statSize } == 0L)
+        }
         client.act { model.savePreferences(export, uri) }
         check("已新建并回读" in model.feedback && settings.readText() == values)
         val vault = BackupDocuments.read(resolver, uri, BackupDocuments.MAX_PREFERENCES)
@@ -440,6 +464,12 @@ internal fun Instrumentation.exercisePreferenceDocuments() {
         check(bad.preferences.review == null && "无法验证偏好" in bad.message)
         client.cancel(bad)
         check(settings.delete())
+        val first = review(dns)
+        withFolderCopy(root) { swap ->
+            swap()
+            adopt(first)
+            check(!settings.exists() && !model.canUndoPreferences && model.syncSession == null)
+        }
         val absent = review(dns)
         check(checkNotNull(absent.preferences.review).edit.after.value.ipv6 == false)
         settings.writeText("{}")
@@ -448,6 +478,12 @@ internal fun Instrumentation.exercisePreferenceDocuments() {
         check(settings.delete())
         adopt(review(dns))
         check(JSONObject(settings.readText()).get("dns.ipv6") == false)
+        val remove = open(undo = true)
+        withFolderCopy(root) { swap ->
+            swap()
+            adopt(remove)
+            check(model.canUndoPreferences && model.syncSession == null && JSONObject(settings.readText()).get("dns.ipv6") == false)
+        }
         adopt(open(undo = true))
         check(!settings.exists() && !model.canUndoPreferences)
 
@@ -473,9 +509,30 @@ internal fun Instrumentation.exercisePreferenceDocuments() {
         adopt(external)
         check(settings.readText() == newer && !model.canUndoPreferences && model.syncSession == null)
         settings.writeText(local)
+        val moved = review(mode)
+        val previous = checkNotNull(moved.preferences.before)
+        val preferences = RuntimePreferences(root)
+        withFolderCopy(root) { swap ->
+            swap()
+            adopt(moved)
+            check(settings.readText() == local && !model.canUndoPreferences && model.syncSession == null)
+            val fresh = preferences.snapshot(previous)
+            check(fresh !== previous && fresh.value == previous.value && preferences.snapshot(fresh) === fresh)
+        }
         val accepted = review(mode)
         val edit = checkNotNull(accepted.preferences.review).edit
         check(edit.before.value.routingMode == "rule" && edit.after.value == edit.before.value.copy(routingMode = "global"))
+        withFolderCopy(root) { swap ->
+            val failure = runCatching {
+                kotlinx.coroutines.runBlocking {
+                    preferences.publishPortable(original, edit, false, swap, {}) { error("Published into a replacement") }
+                }
+            }.exceptionOrNull()
+            check(failure is SettingsConflict && settings.readText() == local)
+            val copy = checkNotNull(root.listFiles()).single { it.name.startsWith("runtime-") && it.extension == "tmp" }
+            check(copy.readBytes().contentEquals(edit.after.data))
+        }
+        check(checkNotNull(root.list()).none { it.startsWith("runtime-") && it.endsWith(".tmp") })
         adopt(accepted)
         val applied = settings.readText()
         check(RuntimePreferences(root).snapshot().value == edit.after.value && model.runtimeSettings == edit.after.value)
@@ -489,8 +546,15 @@ internal fun Instrumentation.exercisePreferenceDocuments() {
         adopt(undo)
         check(settings.readText() == newer && model.canUndoPreferences && model.syncSession == null)
         settings.writeText(applied)
+        val offline = open(undo = true)
+        withFolderCopy(root) { swap ->
+            swap()
+            adopt(offline)
+            check(settings.readText() == applied && model.canUndoPreferences && model.syncSession == null)
+        }
         adopt(open(undo = true))
         check(!model.canUndoPreferences && RuntimePreferences(root).snapshot().value == edit.before.value)
+        Log.i("ClashNextVPN", "preference folder files: export, first save, replacement, staged copy and both offline undo paths verified")
         isolated()
         check(root.walkTopDown().filter { it.isFile }.none { password in it.readText() })
 
@@ -710,6 +774,18 @@ private fun Instrumentation.exercisePreferenceCloud(s3: Boolean) {
             client.cancel(session)
             check(!form.ready)
         }
+        val moved = read()
+        withFolderCopy(root) { swap ->
+            swap()
+            confirm(moved, expectedCalls = 0)
+            check(settings.readText() == originalSettings && !model.canUndoPreferences)
+        }
+        val inFlight = read()
+        withFolderCopy(root) { swap ->
+            during = swap
+            confirm(inFlight)
+            check(settings.readText() == originalSettings && !model.canUndoPreferences)
+        }
         val stale = read()
         client.managed.writeBytes(yaml + "# changed\n".encodeToByteArray())
         confirm(stale, expectedCalls = 0)
@@ -779,6 +855,19 @@ private fun Instrumentation.exercisePreferenceCloud(s3: Boolean) {
         client.act { model.syncPreferences(same, noChange) }
         check(!noChange.changed && requests == reads && !checkNotNull(same.preferenceFields).ready)
         client.cancel(same)
+        val oldPush = read(SyncOperation.Push)
+        withFolderCopy(root) { swap ->
+            swap()
+            confirm(oldPush, "pushed", expectedCalls = 0)
+            check("重新打开" in model.feedback && settings.readText() == applied)
+        }
+        val sending = read(SyncOperation.Push)
+        withFolderCopy(root) { swap ->
+            during = swap
+            confirm(sending, "pushed")
+            check("可能已写入" in model.feedback && settings.readText() == applied && model.canUndoPreferences)
+        }
+        Log.i("ClashNextVPN", "preference folder $provider: replaced before and during pull and push, uncertain receipt preserved")
         confirm(read(SyncOperation.Push), "pushed")
         check("已推送并回读" in model.feedback)
         confirm(read(SyncOperation.Push), "unchanged")

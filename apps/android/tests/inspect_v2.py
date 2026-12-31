@@ -1598,6 +1598,7 @@ def main():
                    'desktop preferences Windows:', 'desktop preferences Linux:',
                    'preference JNI WebDAV:', 'preference JNI S3:', 'preference cloud WebDAV:', 'preference cloud S3:',
                    'preference projection WebDAV:', 'preference projection S3:',
+                   'preference folder files:', 'preference folder WebDAV:', 'preference folder S3:',
                    'storage denial S3:', 'storage denial WebDAV:',
                    'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'VPN route requirements:', 'VPN preflight:', 'local certificate:',
