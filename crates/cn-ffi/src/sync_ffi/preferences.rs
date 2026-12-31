@@ -81,11 +81,8 @@ fn exchange(mut input: Transfer, roots: rustls::RootCertStore) -> Result<Value, 
         let snapshot = Preferences::select(&selected, keys).map_err(|_| SyncError::InvalidState)?;
         let clear = Zeroizing::new(snapshot.encode().map_err(|_| SyncError::InvalidState)?);
         let sealed = cn_sync::encrypt(&clear, req.password.as_bytes())?;
-        let written = put_reviewed(&*remote, &sealed, tag)?;
-        match remote.get()? {
-            Some((bytes, tag)) if bytes == sealed && tag == written => "pushed",
-            _ => return Err(SyncError::Conflict),
-        }
+        put_reviewed(&*remote, &sealed, tag)?;
+        "pushed"
     } else {
         "pulled"
     };
