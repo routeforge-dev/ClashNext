@@ -208,16 +208,35 @@ index, = walk(root)
 call('Event', GLib.Variant('(isvu)', (index, 'clicked', GLib.Variant('i', 0), 0)))
 PY
 }
+recovery_frame() {
+  local path="$out/proxy-unconfirmed-$1.png"
+  import -window "$window" "$path" || return 1
+  /usr/bin/python3 - "$path" "$1" <<'PY'
+from PIL import Image
+import sys
+sys.path.insert(0, 'ci')
+from overview import proxy_recovery
+with Image.open(sys.argv[1]) as shot:
+    button = proxy_recovery(shot.convert('RGB'), sys.argv[2] == 'light')
+    if button is not None:
+        print(*button)
+PY
+}
 expect_menu() {
-  local layout
+  local layout attempt
   for attempt in {1..48}; do
     layout=$(gdbus call --session --dest "$tray_bus" --object-path "$menu_path" \
       --method com.canonical.dbusmenu.GetLayout -- 0 -1 "['label']")
     [[ $layout != *'Local policy'* ]] || { echo 'Private policy leaked into the system menu' >&2; exit 1; }
-    if [[ $layout == *"$1"* && $layout == *"$2"* ]]; then return; fi
+    if [[ $layout == *"$1"* && $layout == *"$2"* ]]; then
+      if [[ $# == 2 ]]; then return; fi
+      # Share the existing menu deadline with the window. Never click to refresh it.
+      recovery_point=$(recovery_frame "$3")
+      if [[ -n $recovery_point ]]; then return; fi
+    fi
     sleep .25
   done
-  echo "Tray did not report $1 and $2" >&2
+  echo "Missing tray state or visible recovery control: $1 / $2 ${3:-}" >&2
   exit 1
 }
 focus_action() {
@@ -305,22 +324,10 @@ expect_menu '已连接 / 系统代理 / 全局' '已把系统代理指向'
 # nor authorize writing over the new HTTP setting. Use the real tray entry.
 "${proxy_env[@]}" gsettings set org.gnome.system.proxy.http host "'external.invalid'"
 menu_click '仅本地端口'
-expect_menu '已连接 / 系统代理未确认 / 全局' '部分协议仍指向本地端口'
+expect_menu '已连接 / 系统代理未确认 / 全局' '部分协议仍指向本地端口' light
 [[ $(proxy_mode) == "'manual'" && -f $proxy_journal ]]
 [[ $("${proxy_env[@]}" gsettings get org.gnome.system.proxy.http host) == "'external.invalid'" ]]
 [[ $("${proxy_env[@]}" gsettings get org.gnome.system.proxy.https host) == "'127.0.0.1'" ]]
-recovery_frame() {
-  import -window "$window" "$out/proxy-unconfirmed-$1.png"
-  /usr/bin/python3 - "$out/proxy-unconfirmed-$1.png" "$1" <<'PY'
-from PIL import Image
-import sys
-sys.path.insert(0, 'ci')
-from overview import proxy_recovery
-with Image.open(sys.argv[1]) as shot:
-    print(*proxy_recovery(shot.convert('RGB'), sys.argv[2] == 'light'))
-PY
-}
-recovery_frame light
 cp "$proxy_journal" "$work/active-lease.json"
 "${proxy_env[@]}" gsettings set org.gnome.system.proxy.http host "'127.0.0.1'"
 disconnect
@@ -504,7 +511,7 @@ old_port=$(jq -er '.installed[1]' "$proxy_journal")
 app=$!
 activate_window '^ClashNext$'
 find_tray "$previous_tray"
-expect_menu '未连接 / 系统代理未确认 / 规则' '部分协议仍指向本地端口'
+expect_menu '未连接 / 系统代理未确认 / 规则' '部分协议仍指向本地端口' dark
 assert_no_listener() {
   /usr/bin/python3 - "$old_port" <<'PY'
 import errno, socket, sys
@@ -513,7 +520,7 @@ with socket.socket() as sock:
 PY
 }
 assert_no_listener
-read -r retry_x retry_y < <(recovery_frame dark)
+read -r retry_x retry_y <<< "$recovery_point"
 "${proxy_env[@]}" gsettings set org.gnome.system.proxy mode "'none'"
 xdotool mousemove --window "$window" "$retry_x" "$retry_y" click 1
 expect_menu '未连接 / 未接管 / 规则' '已保留当前设置'
