@@ -2,7 +2,7 @@
 
 A pull request builds only the targets its changed paths affect. Native client paths (`apps/<platform>/`) affect that client only. Shared Rust crates, vendored code, sample profiles, the workspace manifest and toolchain, and cross-platform fixtures affect every target. Changes to `cn` also affect the desktop CLI tests, the Windows guard binary and the WireGuard jobs that build that binary. Documentation alone builds nothing. A path that no rule lists builds every required target.
 
-Shared typography (`apps/shared/fonts/`) affects all native clients. The Android and Apple checks are selected by the scope job; the Linux, Windows and HarmonyOS workflows include the same path in their own filters.
+Shared typography (`apps/shared/fonts/`) and the encrypted preference exchange check (`.github/scripts/preference_return.py`) affect all native clients. The Android and Apple checks are selected by the scope job; the Linux, Windows and HarmonyOS workflows include the same paths in their own filters.
 
 The eight required check names stay unchanged. In the Android, Rust, Apple, Desktop CLI and WireGuard workflows, the lightweight `Required CI scope` job selects builds from the Git diff of the pull request (`.github/scripts/ci_scope.py`). A non-applicable build is skipped without allocating its build runner, and GitHub accepts the skipped required check. If the diff cannot be determined, every required build runs. Do not use a workflow-level path filter for a required PR check: GitHub would leave it pending. The Windows, Linux and HarmonyOS native workflows are not required checks and use workflow-level path filters on pull requests.
 
