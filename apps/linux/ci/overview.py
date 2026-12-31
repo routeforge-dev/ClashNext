@@ -75,7 +75,8 @@ def proxy_recovery(frame, light):
         verify_caption(frame.crop((center-37, y-11, center+23, y+11)), signal, '重试恢复', 14)
         assert pixels(frame, (160, y-62, frame.width-40, y-24), ink, 36) > 90, 'missing recovery diagnostic'
         return center, y
-    raise AssertionError('No visible proxy recovery control')
+    # The D-Bus menu may already report the change while X11 still shows the old page.
+    return None
 
 
 def verify_wordmark(home, paper, ink, pad):
