@@ -466,6 +466,10 @@ async fn linux_preferences_desktop_files_reject_swaps_and_undo_only_aaaa_without
             s.settings = dns::Settings::read(&settings).unwrap();
             s
         };
+        let check_baseline = || {
+            let inspector = Transaction::open(current(), fields(false).target().unwrap(), Operation::Inspect).unwrap();
+            assert!(inspector.before == baseline);
+        };
         let mut form = Fields::default();
         form.provider = Provider::File;
         form.change(0, file.to_str().unwrap().into());
@@ -476,6 +480,7 @@ async fn linux_preferences_desktop_files_reject_swaps_and_undo_only_aaaa_without
         fs::write(&file, peer).unwrap();
         assert!(stale.prepare(&form).is_err());
         assert_eq!(fs::read_to_string(&settings).unwrap(), original.to_string());
+        check_baseline();
         fs::write(&file, bytes).unwrap();
         let fresh = review();
         let Reply::Prepared(stage) = fresh.prepare(&form).unwrap() else { panic!() };
@@ -486,6 +491,7 @@ async fn linux_preferences_desktop_files_reject_swaps_and_undo_only_aaaa_without
         assert_eq!(read(), expected);
         assert_eq!(applied.config.port, 8234);
         assert_eq!(&fs::read(&file).unwrap(), bytes);
+        check_baseline();
         let history = fresh.history(&applied.settings);
         fs::remove_file(file).unwrap();
         let undo = Plan::review(current(), vec![], &Fields::default(), Operation::Undo, Some(&history)).unwrap();
@@ -493,9 +499,10 @@ async fn linux_preferences_desktop_files_reject_swaps_and_undo_only_aaaa_without
         let restored = undo.commit(&stage).unwrap();
         assert_eq!(read(), original);
         assert!(restored.settings.local("dns.ipv6").is_none());
-        assert!(transaction(root, B, Operation::Inspect).before == baseline);
+        check_baseline();
     }
 }
+
 #[tokio::test]
 async fn linux_preferences_https_rechecks_writes_and_undo_never_contacts_storage() {
     use cn_client::runtime_config::portable::Preferences;
