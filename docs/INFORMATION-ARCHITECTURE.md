@@ -14,6 +14,8 @@ Use the switch below the dial to connect or disconnect. The tray, menu bar or mo
 
 A preference is not OS authorization. Check the active session, not just the request to start it. A local listener by itself does not capture system traffic.
 
+On Apple, **本机覆写 → 预览并校验** separates the next launch parameters from the merged profile. Without explicit local overrides, the system assigns the local listener port and the VPN starts with MTU 1500 and sniffing enabled. An inherited port or MTU in **合成配置** is not the launch setting. Neither section reports a live session.
+
 ## Endfield v6: text and readings
 
 ### Typography and terminology
