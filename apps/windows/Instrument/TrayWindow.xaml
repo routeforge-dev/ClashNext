@@ -82,6 +82,8 @@
           </Button>
         </Grid>
         <TextBlock x:Name="Reading" Style="{StaticResource Caption}"/>
+        <Button x:Name="RecoverProxy" Content="恢复系统代理…" Click="ReviewProxyRecovery" Style="{StaticResource CutButton}"
+                HorizontalAlignment="Stretch" MinHeight="44" Visibility="Collapsed"/>
         <StackPanel Background="{ThemeResource CommandBrush}" Padding="10,8" Spacing="5">
           <TextBlock Text="// ROUTING / 临时切换" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource CommandDownloadInk}"/>
           <Grid x:Name="ModeButtons" ColumnSpacing="2" AutomationProperties.Name="路由模式">

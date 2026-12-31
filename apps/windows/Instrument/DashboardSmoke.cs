@@ -1113,13 +1113,33 @@ public sealed partial class MainWindow
             if (Run.IsEnabled || toggle.IsEnabled || PeriodicStart.IsEnabled || ReviewRewrite.IsEnabled ||
                 !Status.Text.Contains("等待恢复") || !reading.Text.Contains(Status.Text) || !TakeoverReading.Text.Contains("等待恢复"))
                 throw new InvalidDataException("Pending recovery offered a new connection");
+            var recovery = (Button)tray.Root.FindName("RecoverProxy");
+            var top = recovery.TransformToVisual(tray.Root).TransformPoint(default).Y;
+            if (toggle.Content is not "等待恢复" || !recovery.IsEnabled || !RecoverProxy.IsEnabled ||
+                recovery.Visibility != Visibility.Visible || RecoverProxy.Visibility != Visibility.Visible ||
+                recovery.ActualHeight < 44 || top < 0 || top + recovery.ActualHeight > tray.Root.ActualHeight ||
+                !recovery.Focus(FocusState.Keyboard)) throw new InvalidDataException("Recovery must be visible and keyboard accessible");
             await Capture(tray.Root, "tray-pending-recovery", theme, commit, output);
+            var originalTakeover = takeover;
+            await ActivateReading(recovery);
+            var review = recoveryPrompt ?? throw new InvalidDataException("Missing proxy recovery prompt");
+            await WaitForLayout(review);
+            if (review.XamlRoot != tray.Root.XamlRoot || review.DefaultButton != ContentDialogButton.Close ||
+                DialogButton(review, "确认恢复") == null) throw new InvalidDataException("Recovery prompt did not default to cancel");
+            await ActivateReading(DialogButton(review, "取消") ?? throw new InvalidDataException("Missing recovery cancellation"));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (busy || recoveryPrompt != null) await Task.Delay(16, deadline.Token);
+            if (takeover != originalTakeover || !recovery.IsEnabled || toggle.IsEnabled || !lease.Exists)
+                throw new InvalidDataException("Cancelled recovery changed ownership, preferences or restart eligibility");
+            Console.WriteLine($"tray-recovery/{theme}: visible keyboard review and cancel kept lease, mode and restart gate");
             await Action(StartConnection);
             if (runtime.SessionId != interrupted || runtime.Running || hadRuntime || !lease.Exists)
                 throw new InvalidDataException("A pending recovery started a replacement listener");
         }
         finally { lease.Delete(); }
         await Action(Refresh, false);
+        if (RecoverProxy.Visibility != Visibility.Collapsed || toggle.Content is not "重试连接" || runtime.Running)
+            throw new InvalidDataException("Cleared recovery did not require an explicit retry");
         await ClickAndWait(toggle);
         await ReturnToOverview(connected);
         await CheckLive(runtime.SessionId, runtime.Listener!, "direct");

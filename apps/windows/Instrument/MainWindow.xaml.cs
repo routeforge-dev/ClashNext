@@ -78,7 +78,8 @@ public sealed partial class MainWindow : Window
         LoadDns();
         Paint();
     }
-    private const string ProxyRecovery = "系统代理等待恢复。请检查 Windows 代理设置后重试。";
+    private const string ProxyRecovery = "系统代理等待恢复。请先核对 Windows 代理设置。";
+    private ContentDialog? recoveryPrompt;
     private bool ProxyInUse => smoke ? ProxyLease.Pending(smokeDirectory) : guard.RequiresRestore;
     private string? periodicFailure;
     private bool CanStartPeriodic => !hadRuntime && !runtime.Running && !quitting && profilePath != null &&
@@ -152,7 +153,12 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) => Microsoft.Win32.SystemEvents.UserPreferenceChanged -= ContrastChanged;
         RefreshPalette();
         if (smoke) { await CaptureSmoke(); return; }
-        await Action(async () => { await guard.Restore(); RecoverCache(); LoadSubscriptions(); await ProbeTun(); }); timer.Start();
+        await Action(async () =>
+        {
+            try { await guard.Restore(); }
+            finally { RecoverCache(); LoadSubscriptions(); await ProbeTun(); }
+        });
+        timer.Start();
     }
     private async Task Action(Func<Task> work, bool clear = true)
     {
@@ -377,15 +383,45 @@ public sealed partial class MainWindow : Window
             await ProbeTun(); Paint();
         }
     }
+    // A recovery from the error state never starts a new session or changes the next connection preference.
+    internal async void ReviewProxyRecovery(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || !button.IsEnabled || !ProxyInUse || guard.Active) return;
+        await Action(async () =>
+        {
+            recoveryPrompt = new ContentDialog
+            {
+                XamlRoot = button.XamlRoot, RequestedTheme = button.ActualTheme, Title = "恢复系统代理？",
+                Content = "仅在 Windows 代理设置仍与接管记录一致时恢复原设置。不会覆盖其他程序的修改，也不会自动重连。",
+                PrimaryButtonText = "确认恢复", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
+            };
+            try
+            {
+                if (await recoveryPrompt.ShowAsync() != ContentDialogResult.Primary || !ProxyInUse || guard.Active || quitting || smoke) return;
+                await guard.Restore();
+                await ProbeTun();
+                if (runtime.Running) await Refresh();
+                Notice.Text = "已核对系统代理恢复状态。";
+            }
+            finally { recoveryPrompt = null; }
+        });
+    }
+
+    internal void DismissTrayRecovery(XamlRoot root)
+    {
+        if (recoveryPrompt?.XamlRoot == root) recoveryPrompt?.Hide();
+    }
+
     // Home and tray use the same lease, keeping the current listener alive.
     internal async void ToggleSystem(object sender, RoutedEventArgs e) => await Action(async () =>
     {
         if (smoke || runtime.TunActive) return;
         if (ProxyInUse)
         {
+            bool switchToLocal = guard.Active;
             await guard.Restore();
             await ProbeTun();
-            StoreTakeover(0);
+            if (switchToLocal) StoreTakeover(0);
             if (runtime.Running) await Refresh();
             return;
         }
@@ -515,9 +551,11 @@ public sealed partial class MainWindow : Window
         PaintPeriodicHealth();
         LocalModules.IsEnabled = EditCopy.IsEnabled && profilePath != null && Format(profilePath) == "clash" && ruleStore == null;
         PaintRewriteControls();
+        RecoverProxy.Visibility = Show(pending);
+        RecoverProxy.IsEnabled = pending && !busy && !quitting;
         if (pending)
         {
-            if (!hadRuntime) Run.IsEnabled = false;
+            if (!hadRuntime) { Run.IsEnabled = false; Run.Content = "等待恢复"; }
             ReviewRewrite.IsEnabled = false;
             Status.Text = ProxyRecovery;
         }
