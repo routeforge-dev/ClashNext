@@ -379,8 +379,15 @@ internal fun JSONObject.homePolicyGroup(mode: String?): String? {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "切换接管方式") { choose = true }
                     .clearAndSetSemantics {
-                        val phase = if (local) vpn.phase.label.replace("VPN", "本地端口") else vpn.phase.label
-                        contentDescription = "$phase / ${status.label} / $takeoverLabel"
+                        val endpoint = if (local) "本地端口" else "VPN"
+                        val phase = when (vpn.phase) {
+                            Phase.Offline -> "已停止"
+                            Phase.Starting -> "正在启动"
+                            Phase.Live -> status.label
+                            Phase.Stopping -> "正在断开"
+                        }
+                        contentDescription = if (status.blocked) "$endpoint / ${status.summary} / $takeoverLabel"
+                            else "$endpoint $phase / ${status.label} / $takeoverLabel"
                         liveRegion = LiveRegionMode.Polite
                     }, verticalArrangement = Arrangement.Center) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -407,6 +414,7 @@ internal fun JSONObject.homePolicyGroup(mode: String?): String? {
             }
         }
     }
+    if (status.blocked) BlockedTrafficNotice()
     if (vpn.note.isNotEmpty()) Text(if (status.failed) "连接失败：${vpn.note}" else vpn.note,
         Modifier.semantics { liveRegion = LiveRegionMode.Polite })
     vpn.prompt?.let { Text(it.detail, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
@@ -435,7 +443,7 @@ internal fun JSONObject.homePolicyGroup(mode: String?): String? {
             else -> profile.documentName ?: profileFormats[profile.format]
         }
         val since = Tunnel.session?.verifiedAt
-        val name = if (vpn.phase != Phase.Live || since == null) title else {
+        val name = if (status.scope == null || since == null) title else {
             val minutes = (android.os.SystemClock.elapsedRealtime() - since) / 60_000
             val elapsed = when {
                 minutes == 0L -> "不足 1 分钟"
@@ -447,8 +455,8 @@ internal fun JSONObject.homePolicyGroup(mode: String?): String? {
         val takeover = snapshot?.optJSONObject("takeover")?.takeIf { vpn.phase == Phase.Live }
         val address = takeover?.opt("listen_addr") as? String
         val endpoint = when {
-            local && !address.isNullOrBlank() -> "HTTP / SOCKS5 · $address"
-            !local && takeover?.optBoolean("tun_active") == true -> "TUN · $TUN_IPV4 / $TUN_IPV6"
+            local && status.scope == LOCAL_PORT_TITLE && !address.isNullOrBlank() -> "HTTP / SOCKS5 · $address"
+            !local && status.scope == ENHANCED_TITLE -> "TUN · $TUN_IPV4 / $TUN_IPV6"
             else -> null
         }
         if (endpoint != null) Text(endpoint, color = TitleInk.Trace.color, fontFamily = FontFamily.Monospace,
