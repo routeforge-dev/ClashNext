@@ -231,19 +231,14 @@ public sealed partial class MainWindow
                 (string?)report["status"] != (push ? "pushed" : "saved")) throw new InvalidDataException();
             if (push)
             {
-                string fingerprint = (string?)report["vault_sha256"] ?? throw new InvalidDataException();
-                if (remote == null)
+                // For storage, the CLI reports pushed only after checking the
+                // complete ciphertext and the new strong revision on a GET.
+                Check();
+                if ((string?)report["vault_sha256"] is not { Length: 64 } fingerprint || !fingerprint.All(Uri.IsHexDigit))
+                    throw new InvalidDataException();
+                if (target != null)
                 {
-                    using var written = await OpenBackup(target!, fingerprint.ToUpperInvariant());
-                }
-                else
-                {
-                    Check();
-                    var readback = await Exchange(null);
-                    Check();
-                    if ((string?)readback["status"] != "preview" || (bool?)readback["changed"] != false ||
-                        (string?)readback["vault_sha256"] != fingerprint || !JsonNode.DeepEquals(chosen, readback["selected"]))
-                        throw new InvalidDataException();
+                    using var written = await OpenBackup(target, fingerprint.ToUpperInvariant());
                 }
                 result.Text = $"已核对 {keys.Length} 项偏好，未更改配置。";
                 return;
