@@ -6,7 +6,7 @@ use cn_client::RuntimeSnapshotV2;
 use cn_dataplane::runtime::ProxyRuntime;
 use cn_ir::edit::{clash_patch, clash_rules, EditError, RulePlan, EDIT_LIMIT};
 use cn_ir::model::RoutingMode;
-use iced::widget::{column, container, row, scrollable, text_editor, Column};
+use iced::widget::{canvas, column, container, row, scrollable, stack, text_editor, Column};
 use iced::{Element, Font, Length, Size, Task};
 #[path = "dashboard_ui.rs"]
 mod ui;
@@ -702,12 +702,27 @@ impl DnsQuery {
     }
 }
 
+// X11 may discard the backing store while minimized. Tiny Skia skips present
+// for identical cached layers. A live, window-sized primitive invalidates the
+// paper on each expose, even when a static preview hasn't changed at all.
+struct RecoveryPaper;
+
+impl canvas::Program<Message> for RecoveryPaper {
+    type State = ();
+
+    fn draw(&self, _: &(), renderer: &iced::Renderer, theme: &iced::Theme, bounds: iced::Rectangle,
+            _: iced::mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        frame.fill_rectangle(iced::Point::ORIGIN, bounds.size(), ui::palette(theme).paper);
+        vec![frame.into_geometry()]
+    }
+}
+
 // The dashboard needs a live runtime. Offer only the relevant settings while
 // startup is blocked, then reopen through the normal profile and pin checks.
 struct LanRecovery {
     appearance: Appearance,
     dark: bool,
-    repaint_pending: bool,
     source: Source,
     settings: dns::Settings,
     note: &'static str,
@@ -727,13 +742,13 @@ pub(crate) fn recover_lan(settings: dns::Settings, source: Source, dark: bool) -
             ..Default::default()
         })
         .theme(|state: &LanRecovery| ui::theme(state.dark))
-        .subscription(|_| subscriptions())
+        .subscription(|_| window_controls())
         .run_with(move || {
             let read_theme = if appearance == Appearance::System {
                 Task::perform(desktop::system_dark(), Message::SystemDark)
             } else { Task::none() };
             (LanRecovery { appearance, dark: appearance == Appearance::Dark, source, settings,
-                repaint_pending: true, note: "", busy: false, preview: None }, read_theme)
+                note: "", busy: false, preview: None }, read_theme)
         })
 }
 
@@ -749,14 +764,10 @@ impl LanRecovery {
                     action("退出", Tone::Panel, Some(Message::Quit))].spacing(8),
             ]),
         ].spacing(16).padding(20);
-        // X11 can discard the first frame while mapping. Tiny Skia skips presenting
-        // identical layers, even on Tick. Start with the theme's paper clear color,
-        // then add the identical full-window paper quad once to invalidate the frame.
-        container(scrollable(body)).width(Length::Fill).height(Length::Fill).style(|theme| {
-            let mut style = ui::surface(theme);
-            if self.repaint_pending { style.background = None; }
-            style
-        }).into()
+        stack![
+            canvas::Canvas::new(RecoveryPaper).width(Length::Fill).height(Length::Fill),
+            scrollable(body).width(Length::Fill).height(Length::Fill),
+        ].into()
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -764,12 +775,8 @@ impl LanRecovery {
             Message::Focus(true) => return iced::widget::focus_previous(),
             Message::Focus(false) => return iced::widget::focus_next(),
             Message::Quit => return iced::exit(),
-            Message::Tick => self.repaint_pending = false,
-            Message::Feeds(feeds::Event::Focus(true)) => {
-                self.repaint_pending = true;
-                if self.appearance == Appearance::System {
-                    return Task::perform(desktop::system_dark(), Message::SystemDark);
-                }
+            Message::Feeds(feeds::Event::Focus(true)) if self.appearance == Appearance::System => {
+                return Task::perform(desktop::system_dark(), Message::SystemDark);
             }
             Message::SystemDark(dark) => self.dark = dark,
             Message::PreviewOverride | Message::DnsSave if !self.busy => {
@@ -977,7 +984,9 @@ pub fn run(
             ..Default::default()
         })
         .theme(|state: &Dashboard| ui::theme(state.dark()))
-        .subscription(|_| subscriptions())
+        .subscription(|_| iced::Subscription::batch([
+            window_controls(), iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
+        ]))
         .run_with(move || {
             let proxy_backend = system_proxy::Backend::detect(&system_proxy::SystemRunner);
             let (proxy, proxy_note) = startup_proxy(proxy_backend, recovered);
@@ -4281,10 +4290,9 @@ mod source_tests {
     }
 }
 
-fn subscriptions() -> iced::Subscription<Message> {
+fn window_controls() -> iced::Subscription<Message> {
     use iced::keyboard::{key::Named, Key};
     iced::Subscription::batch([
-        iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
         iced::window::close_requests().map(|_| Message::Quit),
         iced::event::listen_with(|event, _, _| match event {
             iced::Event::Window(iced::window::Event::Resized(size)) => Some(Message::WindowSize(size)),
