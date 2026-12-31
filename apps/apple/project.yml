@@ -200,13 +200,34 @@ targets:
   EditorTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests/EditorTests]
+    sources:
+      - Tests/EditorTests
+      - Tests/PreferenceReturn.swift
+      - path: ../../fixtures/client-contract/backup/desktop.json
+        buildPhase: resources
+      - path: ../../fixtures/client-contract/backup/preferences.json
+        buildPhase: resources
     dependencies:
       - target: ClashNext-iOS
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: zone.routeforge.clashnext.editor-tests
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/ClashNext-iOS.app/ClashNext-iOS
+        BUNDLE_LOADER: $(TEST_HOST)
+
+  MacPreferenceTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - Tests/PreferenceReturn.swift
+      - path: ../../fixtures/client-contract/backup/preferences.json
+        buildPhase: resources
+    dependencies:
+      - target: ClashNext-macOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: zone.routeforge.clashnext.mac-preference-tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/ClashNext-macOS.app/Contents/MacOS/ClashNext-macOS
         BUNDLE_LOADER: $(TEST_HOST)
 
   MacMenuTests:
@@ -264,7 +285,7 @@ schemes:
         ClashNext-macOS: all
         ClashNextWidgets-macOS: all
     test:
-      targets: [MacMenuTests]
+      targets: [MacPreferenceTests, MacMenuTests]
   ClashNext-macOS-Direct:
     build:
       targets:
