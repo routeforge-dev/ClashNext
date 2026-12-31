@@ -410,6 +410,7 @@ struct RoutingNodeDetail: View {
                     VStack(alignment: .leading, spacing: 10) {
                         InstrumentEyebrow("NODE" + (store.routingSource.map { " / " + $0 } ?? ""), section: .nodes)
                         Text(verbatim: "[ \(name) ]").font(InstrumentType.text(.title).bold()).accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("node-detail-title")
                         InstrumentActionRow {
                             RoutingProtocol(node: node)
                             if node.udp { InstrumentBadge(label: "支持 UDP", tone: .neutral, showDot: false) }
@@ -464,6 +465,7 @@ struct RoutingNodeDetail: View {
                 } else { InstrumentEmpty(message: "当前连接中已没有这个节点。") }
             }
             Button("完成") { dismiss() }.buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                .accessibilityIdentifier("node-detail-close")
         }
         .padding(20).background(palette.plane)
         #if os(macOS)

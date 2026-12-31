@@ -647,17 +647,38 @@ final class InspectorTests: XCTestCase {
             XCTAssertTrue(choice.isSelected)
             XCTAssertEqual(count.label, "匹配 1 / 5")
             XCTAssertEqual(guidance.label.contains("格子顶边"), tiles)
-            if !node.isHittable { app.swipeUp() }
+            // Scroll from geometry, not an activation query against a cell outside the viewport.
+            let top = app.buttons["自动组测速"].firstMatch.frame.maxY
+            let bottom = app.buttons["策略"].firstMatch.frame.minY
+            let first = node.frame
+            if first.midY >= bottom { app.swipeUp() }
+            else if first.midY <= top { app.swipeDown() }
             XCTAssertTrue(node.wait(for: \.isHittable, toEqual: true, timeout: 8))
-            XCTAssertTrue(node.label.contains("香港 SOCKS5"))
-            XCTAssertEqual(node.label.contains("握手 RTT"), !tiles)
-            XCTAssertTrue(node.label.contains("可用性：未采样"))
-            XCTAssertTrue(node.label.contains("端到端 RTT"))
-            XCTAssertEqual(node.frame.width, readingWidth, accuracy: 4)
-            XCTAssertGreaterThanOrEqual(node.frame.minX, app.frame.minX)
-            XCTAssertLessThanOrEqual(node.frame.maxX, app.frame.maxX)
+            let label = node.label
+            let frame = node.frame
+            XCTAssertTrue(label.contains("香港 SOCKS5"))
+            XCTAssertEqual(label.contains("握手 RTT"), !tiles)
+            XCTAssertTrue(label.contains("可用性：未采样"))
+            XCTAssertTrue(label.contains("端到端 RTT"))
+            XCTAssertEqual(frame.width, readingWidth, accuracy: 4)
+            XCTAssertGreaterThanOrEqual(frame.minX, app.frame.minX)
+            XCTAssertLessThanOrEqual(frame.maxX, app.frame.maxX)
+            XCTAssertGreaterThanOrEqual(frame.height, minimumTouchExtent)
+            XCTAssertGreaterThan(frame.midY, top)
+            XCTAssertLessThan(frame.midY, bottom)
             let name = tiles ? "Nodes-large-grid" : "Nodes-large-list"
             capture(dark ? name + "-dark" : name, app: app)
+            node.tap()
+            let detail = app.staticTexts["node-detail-title"].firstMatch
+            XCTAssertTrue(detail.waitForExistence(timeout: 8))
+            XCTAssertTrue(detail.label.contains("香港 SOCKS5"))
+            let close = app.buttons["node-detail-close"].firstMatch
+            XCTAssertTrue(close.isHittable)
+            close.tap()
+            XCTAssertTrue(detail.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(choice.isSelected)
+            XCTAssertEqual(count.label, "匹配 1 / 5")
+            print("CN_LARGE_NODE_DETAIL_RETURN_OK \(name) \(dark ? "dark" : "light")")
         }
         let clear = app.buttons["清除搜索"].firstMatch
         if !clear.isHittable { app.swipeDown() }
