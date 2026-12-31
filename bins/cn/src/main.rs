@@ -501,7 +501,7 @@ struct Proxy {
     /// Enable bounded non-destructive TLS ClientHello SNI and HTTP Host sniffing on raw-IP connections.
     #[arg(long)]
     sniff: bool,
-    /// Arm fail-closed Kill Switch: block all traffic (including DIRECT) on abnormal fault until explicitly reset or disarmed.
+    /// Arm this runtime's Kill Switch. A fault trip blocks its traffic (including DIRECT) until reset or disarmed. Not a system firewall.
     #[arg(long)]
     kill_switch: bool,
     /// Restrict `DIRECT` routes and bootstrap DNS fallback to loopback addresses for deterministic sandboxing.
