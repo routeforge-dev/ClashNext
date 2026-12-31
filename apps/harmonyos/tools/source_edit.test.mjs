@@ -2131,10 +2131,11 @@ function cloudForm(s3) {
 for (const s3 of [false, true]) {
   test('CN39-HARMONYOS cloud ' + (s3 ? 'S3' : 'WebDAV') + ': selected push, target and session races, no replay', async t => {
     t.mock.timers.enable({ apis: ['Date'], now: 1000 });
-    for (const change of ['target', 'session', 'vpn', 'source', 'keys', 'account', 'expire', 'cancel', 'conflict',
+    for (const change of ['target', 'session', 'vpn', 'source', 'keys', 'account', 'folder', 'expire', 'cancel', 'conflict',
       'mixed', 'unchanged', 'same', 'pushed']) {
       const form = cloudForm(s3);
-      const state = new PreferenceState('{"mixed-port":7891,"mode":"global","dns.ipv6":false}', sourceHash);
+      const settings = '{"mixed-port":7891,"mode":"global","dns.ipv6":false}';
+      let state = new PreferenceState(settings, sourceHash, '1:9007199254740992');
       const calls = [];
       const revision = sourceHash('remote');
       const op = new PreferenceCloud(() => ({ ...form, state }), sourceHash, async raw => {
@@ -2171,6 +2172,7 @@ for (const s3 of [false, true]) {
       if (['session', 'vpn', 'source'].includes(change)) form[change] += '-changed';
       if (change === 'keys') form.keys = ['mode'];
       if (change === 'account') form.auth.setUser('other');
+      if (change === 'folder') state = new PreferenceState(settings, sourceHash, '1:9007199254740993');
       if (change === 'expire') t.mock.timers.tick(120000);
       if (change === 'cancel') op.cancel();
       if (change === 'pushed' || change === 'unchanged') assert.equal(await op.confirm(review, unexpected), change);
@@ -2186,7 +2188,8 @@ test('CN39-HARMONYOS cloud pull: disk races, denied access, verified publication
   await adoptSync(device, syncReply(base, 'remote-v1'));
   const checkpoint = device.state();
   const path = join(device.files, 'dns-settings.json');
-  const read = () => new PreferenceState(existsSync(path) ? readFileSync(path, 'utf8') : undefined, sourceHash);
+  const read = () => new PreferenceState(existsSync(path) ? readFileSync(path, 'utf8') : undefined, sourceHash,
+    `1:${lstatSync(device.files, { bigint: true }).ino}`);
   const docs = new PreferenceDocuments();
   const candidate = value => value.preview(base, bytes, () => JSON.stringify({ ...report,
     settings: { ...report.settings, ...origins(JSON.parse(value.json())),
@@ -2201,7 +2204,7 @@ test('CN39-HARMONYOS cloud pull: disk races, denied access, verified publication
     return true;
   };
   const original = '{"mixed-port":8080,"ipv6":true}';
-  for (const change of ['empty', 'disk', 'session', 'wrong values', 'applied', 'pulled', 'denied']) {
+  for (const change of ['empty', 'disk', 'folder', 'session', 'wrong values', 'applied', 'pulled', 'denied']) {
     const form = cloudForm(false);
     const before = read();
     const selected = { 'dns.ipv6': change === 'denied' };
@@ -2213,6 +2216,11 @@ test('CN39-HARMONYOS cloud pull: disk races, denied access, verified publication
         applied: false, changed: true, revision: sourceHash('preview') });
       if (change === 'empty') writeFileSync(path, '{}');
       if (change === 'disk') writeFileSync(path, '{"mixed-port":8888}');
+      if (change === 'folder') {
+        renameSync(device.files, device.files + '-old');
+        mkdirSync(device.files);
+        writeFileSync(path, original);
+      }
       if (change === 'session') form.session += '-changed';
       if (change === 'denied') return JSON.stringify({ status: 'pulled', code: 'access_denied', error: 'denied', selected, applied: false });
       return JSON.stringify({ status: 'pulled', selected: change === 'wrong values' ? { 'dns.ipv6': true } : selected,
@@ -2225,8 +2233,16 @@ test('CN39-HARMONYOS cloud pull: disk races, denied access, verified publication
       assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { ...JSON.parse(original), 'dns.ipv6': false });
       continue;
     }
-    await assert.rejects(op.confirm(review, save), change === 'denied' ? /access_denied/ : /changed|invalid result/);
-    await assert.rejects(op.confirm(review, save), /expired/);
+    try {
+      await assert.rejects(op.confirm(review, save), change === 'denied' ? /access_denied/ : /changed|invalid result/);
+      await assert.rejects(op.confirm(review, save), /expired/);
+      if (change === 'folder') assert.equal(readFileSync(path, 'utf8'), original);
+    } finally {
+      if (change === 'folder' && existsSync(device.files + '-old')) {
+        rmSync(device.files, { recursive: true });
+        renameSync(device.files + '-old', device.files);
+      }
+    }
     if (change === 'denied') {
       assert.deepEqual(form.auth, new SyncCredentials());
       assert.equal(docs.canUndo(), true);
@@ -2266,7 +2282,7 @@ test('CN39-HARMONYOS preferences distinguish false from inheritance and reject u
 test('CN39-HARMONYOS pending preferences expire and reject cancellation, changed session or selection during read', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const docs = new PreferenceDocuments();
-  const state = new PreferenceState(undefined, sourceHash);
+  const state = new PreferenceState(undefined, sourceHash, '1:2');
   const keys = () => ['dns.ipv6'];
   const begin = () => docs.review(state, keys(), '{"dns.ipv6":false}', 'file-a', preview, sourceHash);
   let session = true;
@@ -2296,7 +2312,8 @@ test('CN39-HARMONYOS settings versions guard missing versus empty, external edit
   const media = join(device.cache, 'selected.cns');
   writeFileSync(media, 'selected ciphertext');
   const file = async () => digest(readFileSync(media));
-  const read = () => new PreferenceState(existsSync(path) ? readFileSync(path, 'utf8') : undefined, sourceHash);
+  const read = () => new PreferenceState(existsSync(path) ? readFileSync(path, 'utf8') : undefined, sourceHash,
+    `1:${lstatSync(device.files, { bigint: true }).ino}`);
   const docs = new PreferenceDocuments();
   const keys = () => ['dns.ipv6'];
   const candidate = value => value.preview(base, bytes, () => JSON.stringify({ ...report,

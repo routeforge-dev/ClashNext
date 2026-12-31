@@ -6,11 +6,14 @@
 #include "cn_profile.h"
 #include "pump.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 static napi_value error(napi_env env, const char *message) {
     napi_throw_error(env, NULL, message);
@@ -264,10 +267,24 @@ static napi_value preferences_backup(napi_env env, napi_callback_info info) {
     return result;
 }
 
-// ArkTS Stat does not expose st_dev. Keep both identifiers at native width
-// and borrow the same descriptor that supplies the authenticated bytes.
+// ArkTS Stat does not expose st_dev. Never round identifiers through a JS number.
+#define ID_LENGTH (2 * sizeof(uintmax_t) * 3 + 2)
+static bool format_identity(const struct stat *st, char *out) {
+    int n = snprintf(out, ID_LENGTH, "%ju:%ju", (uintmax_t)st->st_dev, (uintmax_t)st->st_ino);
+    return n > 0 && (size_t)n < ID_LENGTH;
+}
+
+static napi_value file_identity(napi_env env, const struct stat *st) {
+    char identity[ID_LENGTH];
+    napi_value result;
+    if (!format_identity(st, identity) || napi_create_string_utf8(env, identity, NAPI_AUTO_LENGTH, &result) != napi_ok)
+        return error(env, "Document identity unavailable");
+    return result;
+}
+
+// Borrow the same descriptor that supplies the authenticated bytes.
 static napi_value document_identity(napi_env env, napi_callback_info info) {
-    napi_value args[2], result;
+    napi_value args[2];
     size_t count = 2;
     double fd;
     struct stat st;
@@ -275,12 +292,71 @@ static napi_value document_identity(napi_env env, napi_callback_info info) {
         napi_get_value_double(env, args[0], &fd) != napi_ok || !(fd >= 0 && fd <= INT32_MAX) ||
         (int32_t)fd != fd || fstat((int32_t)fd, &st) != 0 || !S_ISREG(st.st_mode))
         return error(env, "Invalid document handle");
-    char identity[2 * sizeof(uintmax_t) * 3 + 2];
-    int length = snprintf(identity, sizeof(identity), "%ju:%ju", (uintmax_t)st.st_dev, (uintmax_t)st.st_ino);
-    if (length <= 0 || (size_t)length >= sizeof(identity) ||
-        napi_create_string_utf8(env, identity, (size_t)length, &result) != napi_ok)
-        return error(env, "Document identity unavailable");
-    return result;
+    return file_identity(env, &st);
+}
+
+static bool read_string(napi_env env, napi_value arg, char *out, size_t size) {
+    size_t n, used;
+    return napi_get_value_string_utf8(env, arg, NULL, 0, &n) == napi_ok && n && n < size &&
+           napi_get_value_string_utf8(env, arg, out, size, &used) == napi_ok && used == n && strlen(out) == n;
+}
+
+static napi_value settings_folder(napi_env env, napi_callback_info info) {
+    napi_value args[2];
+    size_t count = 2;
+    char path[4097];
+    struct stat st;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 1 ||
+        !read_string(env, args[0], path, sizeof(path)) || path[0] != '/' ||
+        lstat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return error(env, "stale settings");
+    return file_identity(env, &st);
+}
+
+// The caller holds the settings lock. Keep the temporary file, rename and
+// cleanup relative to the same verified private directory, even if moved.
+static bool write_settings(int dir, const uint8_t *bytes, size_t length) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return false;
+    char temp[80];
+    int n = snprintf(temp, sizeof(temp), ".preferences-%jd-%ld.tmp", (intmax_t)now.tv_sec, now.tv_nsec);
+    if (n <= 0 || (size_t)n >= sizeof(temp)) return false;
+    int fd = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    while (length) {
+        ssize_t written = write(fd, bytes, length);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) break;
+        bytes += written;
+        length -= (size_t)written;
+    }
+    bool ok = !length && fsync(fd) == 0;
+    if (close(fd) == 0 && ok && renameat(dir, temp, dir, "dns-settings.json") == 0) return true;
+    unlinkat(dir, temp, 0);
+    return false;
+}
+
+static napi_value publish_preferences(napi_env env, napi_callback_info info) {
+    napi_value args[5], result;
+    size_t count = 5, length;
+    char path[4097], expected[ID_LENGTH], identity[ID_LENGTH];
+    void *data;
+    bool restore_missing;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 4 ||
+        !read_string(env, args[0], path, sizeof(path)) || path[0] != '/' ||
+        !read_string(env, args[1], expected, sizeof(expected)) ||
+        !profile_arg(env, args[2], &data, &length) || length > 65536 ||
+        napi_get_value_bool(env, args[3], &restore_missing) != napi_ok ||
+        (restore_missing && (length != 2 || memcmp(data, "{}", 2) != 0)))
+        return error(env, "Invalid preference publication");
+    int dir = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (dir < 0) return error(env, "stale settings");
+    struct stat st;
+    bool verified = fstat(dir, &st) == 0 && format_identity(&st, identity) && strcmp(identity, expected) == 0;
+    bool saved = verified && (restore_missing ? unlinkat(dir, "dns-settings.json", 0) == 0 : write_settings(dir, data, length));
+    close(dir);
+    if (!verified) return error(env, "stale settings");
+    if (!saved) return error(env, "Preference publication failed");
+    return napi_get_undefined(env, &result) == napi_ok ? result : NULL;
 }
 
 static napi_value manage_ca(napi_env env, napi_callback_info info) {
@@ -497,6 +573,8 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "profileBackup", .method = profile_backup },
         { .utf8name = "preferencesBackup", .method = preferences_backup },
         { .utf8name = "documentIdentity", .method = document_identity },
+        { .utf8name = "settingsFolder", .method = settings_folder },
+        { .utf8name = "publishPreferences", .method = publish_preferences },
         { .utf8name = "manageCa", .method = manage_ca },
         { .utf8name = "sample", .method = sample },
         { .utf8name = "trace", .method = trace },
