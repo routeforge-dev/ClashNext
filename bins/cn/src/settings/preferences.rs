@@ -58,7 +58,7 @@ pub(crate) fn run(mut args: Args) -> Result<Value, String> {
     let composed = edit.compose(&local)?;
     let candidate = composed.revision();
     let location = |p: &std::path::Path| hex::encode(ring::digest::digest(&ring::digest::SHA256, p.as_os_str().as_encoded_bytes()));
-    let binding = json!([push, location(&edit.source), location(&edit.path),
+    let binding = json!([push, location(&edit.source), location(&edit.path), edit.directory,
         args.input.global_settings_file.as_deref().map(location), edit.global_path.as_deref().map(location), edit.existing,
         edit.revision(&edit.original), candidate, selected.values(), snapshot.identity, snapshot.fingerprint]);
     let review = settings_revision("portable-preferences-v1", &[], &binding);
@@ -76,6 +76,7 @@ pub(crate) fn run(mut args: Args) -> Result<Value, String> {
                     else { "inherited" });
             }
         }
+        snapshot.check_directory()?;
         edit.check()?;
         return Ok(json!({"status":"preview", "revision":review, "before":before, "sources":sources,
             "selected":selected.values(), "changed":changed, "vault_sha256":snapshot.fingerprint, "applied":false}));
@@ -83,6 +84,7 @@ pub(crate) fn run(mut args: Args) -> Result<Value, String> {
     if args.expect_revision.as_deref() != Some(&review) {
         return Err("preference review changed; preview again".into());
     }
+    snapshot.check_directory()?;
     let (status, fingerprint) = if !changed {
         edit.check()?;
         ("unchanged", snapshot.fingerprint)

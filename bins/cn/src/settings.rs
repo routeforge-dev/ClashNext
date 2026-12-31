@@ -218,6 +218,7 @@ struct Edit<'a> {
     input: &'a Input,
     source: PathBuf,
     path: PathBuf,
+    directory: [u64; 2],
     existing: bool,
     original: Value,
     bytes: Vec<u8>,
@@ -231,6 +232,7 @@ impl<'a> Edit<'a> {
     fn open(input: &'a Input) -> Result<Self, String> {
         let source = fs::canonicalize(&input.profile).map_err(|_| "cannot open profile")?;
         let path = destination(&input.settings_file).map_err(|_| "invalid settings path")?;
+        let directory = crate::parent_id(&path).map_err(|_| "invalid settings directory")?;
         // Profile sync places both records beside the user-supplied path, which
         // can itself be an alias. Neither name is available for a settings file.
         if profile_record(&path, &source) || profile_record(&path, &destination(&input.profile).map_err(|_| CONFLICT)?) {
@@ -252,7 +254,7 @@ impl<'a> Edit<'a> {
         let original = local_or_empty(&path)?;
         let bytes = profile_bytes(&input.profile)?;
         let global = input.global()?;
-        Ok(Self { input, source, path, existing, original, bytes, global, global_path, _lock: lock, _global_lock: global_lock })
+        Ok(Self { input, source, path, directory, existing, original, bytes, global, global_path, _lock: lock, _global_lock: global_lock })
     }
 
     fn revision(&self, local: &Value) -> String {
@@ -265,6 +267,7 @@ impl<'a> Edit<'a> {
 
     fn check_locations(&self) -> Result<(), String> {
         if destination(&self.input.settings_file).map_err(|_| CONFLICT)? != self.path
+            || crate::parent_id(&self.path).map_err(|_| CONFLICT)? != self.directory
             || fs::canonicalize(&self.input.profile).map_err(|_| CONFLICT)? != self.source
             || self.input.global_settings_file.as_deref().map(fs::canonicalize).transpose().map_err(|_| CONFLICT)? != self.global_path {
             return Err(CONFLICT.into());
