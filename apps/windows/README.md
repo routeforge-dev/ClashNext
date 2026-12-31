@@ -46,9 +46,21 @@ A saved managed version reads **已保存，待重连生效** until a connection
 
 While disconnected, **撤销本次保存，恢复上次生效的版本** appears under that status when the saved version has not taken effect and a different one last did. It discards the pending save and puts the last applied version back in the managed copy; it does not connect or switch a session. If either version changed since the status was read, nothing is replaced: reopen the managed copy and review it first.
 
-While disconnected, **配置 → 手动同步** backs up only the selected, reviewed Clash YAML (up to 8 MiB) to a [WebDAV or S3 object](../../docs/SYNC.md). Local copies are plaintext; remote storage receives encrypted bytes, including comments. Keep credentials out of the file. Use the same target fields on each visit. Passwords and access keys are not saved; re-enter them to retry. After an uncertain push, check the status before retrying.
+In **配置文件 → 加密备份**, disconnect and choose **新建加密备份** to pick a directory and enter a separate passphrase twice. A new `.cns` file contains the reviewed, portable Clash YAML (including comments), not device bindings, local overrides or permissions. A file in a synced folder is not proof of cloud upload. Keep the passphrase separately. **从文件恢复** checks the encrypted file again after review and switches only a private plaintext session copy. **撤销本次文件恢复** restores the previous YAML once without the file or passphrase. The previous bytes stay in memory until another profile is chosen or the app exits. Neither operation changes the original file or WebDAV/S3 checkpoints.
+
+A backup passphrase must be 1–1024 UTF-8 bytes, with no NUL character. If either entry exceeds the limit, correct it before saving. Pasting a longer value does not select its first 1024 characters.
+
+To exchange local preferences separately, open a reviewed profile while disconnected, expand **选择偏好** and check the desired rows. **导出偏好** creates a new encrypted preference file for explicitly saved values. **导入偏好** lets you review and pin only the selected values, including rows that currently inherit. The window verifies the reviewed file and local settings again before saving. **撤销导入** restores the previous values without the original media while the same profile and settings are still selected. These operations never connect the proxy or change the profile, group choices or its sync checkpoint.
+
+If you replace the backup folder or switch removable drives after previewing a transfer, select the destination again and review the changes. A matching file name or identical encrypted file on another drive does not carry over approval.
+
+While disconnected, **配置 → 手动同步** backs up only the selected, reviewed Clash YAML (up to 8 MiB) to a [WebDAV or S3 object](../../docs/SYNC.md). Local copies are plaintext; remote storage receives encrypted bytes, including comments. Keep credentials out of the file. Check the displayed host, port and object identifier before you enter credentials. Changing the destination or account, leaving the profile page or switching away from the window clears the associated secrets. Changing the destination also discards the previous retry. After an uncertain push, check the status before retrying.
+
+Retry with the original S3 access ID. If you switch accounts, select a new operation instead of retrying the previous one. Profile reviews distinguish unchanged rules, changed content, reordering and combined changes, even when the rule count stays the same.
 
 On a second device, use **拉取并审阅** before selecting a different file. Review the source, fingerprints and changes. Only confirmation switches the private copy, never the original file or a running connection. **对照远端** compares without adopting or forcing a write, even on conflict. **离线撤销上次采用** restores the previous local version when available, using the same target fields (including WebDAV username) without passwords. This leaves the remote version intact and counts as a local edit on the next sync.
+
+If storage denies access, check the account and permissions. The rejected operation cannot be retried with its old authorization. Re-enter credentials and check status first, especially after an upload with an uncertain outcome.
 
 In **配置 → HTTPS 订阅**, enter an HTTPS address, choose the format and select **添加订阅**. Repeat for each source. Windows protects addresses for the current user; configuration copies are plaintext in the app’s local user directory. If Windows protection is unavailable, the new subscription lasts only until the main window loses focus. Addresses with embedded user credentials or fragments and redirects are rejected. Downloads are limited to 8 MiB and 20 seconds.
 
@@ -69,6 +81,8 @@ Under **设置 → 本机证书**, select **刷新状态** to review the full SH
 Both the creation result and a fresh status check must confirm the same new fingerprint, a protected key and a valid identity. **创建未确认** means at least one check failed. Do not trust that certificate. You can still review and revoke the matching identity. If the fingerprint changed, refresh before starting another review.
 
 Before selecting **确认撤销**, compare the entire fingerprint. Revocation does not remove trust previously granted in Windows.
+
+Confirm within 60 seconds. If the window loses focus, you switch pages or the operation waits too long to start, select **刷新状态** and review the identity again.
 
 ## Per-user proxy ownership
 
