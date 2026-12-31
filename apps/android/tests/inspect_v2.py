@@ -1552,6 +1552,7 @@ def main():
     for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'profile documents:', 'session probes:',
                    'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
                    'preference JNI WebDAV:', 'preference JNI S3:', 'preference cloud WebDAV:', 'preference cloud S3:',
+                   'preference projection WebDAV:', 'preference projection S3:',
                    'storage denial S3:', 'storage denial WebDAV:',
                    'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'VPN route requirements:', 'VPN preflight:', 'local certificate:',

@@ -663,12 +663,35 @@ private fun Instrumentation.exercisePreferenceCloud(s3: Boolean) {
         client.act { model.syncPreferences(cancelled) }
         during = {}
         check(requests == count + 1 && model.syncSession == null && cancelled.preferences.preview == null)
+        check(!checkNotNull(cancelled.preferenceFields).ready && cancelled.preferences.review == null)
+        for (invalid in listOf("before", "selection", "unknown", "null", "mode", "changed", "token")) {
+            val session = open()
+            response = JSONObject().put("status", "preview").put("revision", token).put("applied", false)
+                .put("before", local).put("selected", JSONObject(remote.toString())).put("changed", true)
+            val values = response.getJSONObject("selected")
+            when (invalid) {
+                "before" -> response.put("before", JSONObject().put("dns.ipv6", false))
+                "selection" -> values.put("ipv6", false)
+                "unknown" -> values.put("other", MARKER)
+                "null" -> values.put("dns.ipv6", JSONObject.NULL)
+                "mode" -> values.put("mode", "automatic")
+                "changed" -> response.put("changed", false)
+                "token" -> response.put("revision", "G".repeat(64))
+            }
+            val start = requests
+            client.act { model.syncPreferences(session) }
+            check(requests == start + 1 && model.syncSession == null && session.preferences.preview == null)
+            check(session.preferences.review == null && !checkNotNull(session.preferenceFields).ready)
+            check(!model.canUndoPreferences && settings.readText() == originalSettings && MARKER !in model.feedback)
+        }
+        Log.i("ClashNextVPN", "preference projection $provider: invalid preimage, keys, null, mode, changed and revision rejected")
         val concurrent = read()
         during = { settings.writeText("{}") }
         confirm(concurrent)
         check(settings.readText() == "{}" && !model.canUndoPreferences)
         settings.writeText(originalSettings)
         confirm(read(), selected = JSONObject().put("mode", "direct").put("dns.ipv6", false))
+        confirm(read(), selected = JSONObject(remote.toString()).put("unexpected", true))
         confirm(read()) { put("applied", true) }
         confirm(read()) { put("error", MARKER) }
         confirm(read(), "conflict")
