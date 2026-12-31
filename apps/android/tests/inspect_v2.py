@@ -268,6 +268,25 @@ def check_live_rule_traffic():
     fixture.app('断开 VPN')
 
 
+def check_disconnect_ink(title, entry, dark, save_as=None):
+    # Sample only the heading's own accessibility bounds: the caption and
+    # primary button must not mask an unreadable title in a translucent host.
+    box = tuple(map(int, re.findall(r'-?\d+', title.get('bounds'))))
+    ink, paper = ('ECEDEF', '1D1F27') if dark else ('1E2027', 'FFFFFF')
+    png = subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30)
+    if save_as:
+        (SYSTEM_CONTROLS / save_as).write_bytes(png)
+    with Image.open(io.BytesIO(png)) as image:
+        x, y, right, bottom = box
+        if not (0 <= x < right <= image.width and 0 <= y < bottom <= image.height):
+            raise RuntimeError(f'Clipped disconnect heading on {entry}: {box}')
+        crop = image.crop(box).convert('RGB')
+        pixels = {rgb: n for n, rgb in crop.getcolors(crop.width * crop.height)}
+        if any(pixels.get(tuple(bytes.fromhex(color)), 0) < 20 for color in (ink, paper)):
+            raise RuntimeError(f'Unreadable disconnect heading on {entry}: expected {ink} on {paper} at {box}')
+    print(f'Disconnect heading: {entry} {ink} on {paper} bounds={box}', flush=True)
+
+
 def shortcut_disconnect(entry, choice):
     # The text is a child of a Compose button, not its touch target. Observe
     # both actual buttons in the same settled dialog, then tap exactly once.
@@ -275,7 +294,8 @@ def shortcut_disconnect(entry, choice):
     previous = None
     while time.monotonic() < deadline:
         nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
-        if not any(fixture.label(n) == '是否断开连接？' for n in nodes):
+        title = next((n for n in nodes if fixture.label(n) == '是否断开连接？'), None)
+        if title is None:
             previous = None
             continue
         actions = {}
@@ -298,10 +318,8 @@ def shortcut_disconnect(entry, choice):
         # Each shortcut is exercised at the restored 360 dpi (48 dp = 108 px).
         if any(x < 0 or y < 0 or min(r - x, b - y) < 108 for x, y, r, b in pair) or pair[0][2] > pair[1][0]:
             raise RuntimeError(f'{entry}: clipped or overlapping disconnect actions: {pair}')
-        if entry == 'widget':
-            name = 'cancel' if choice == '取消' else 'confirm'
-            (SYSTEM_CONTROLS / f'widget-dialog-{name}.png').write_bytes(
-                subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
+        name = 'cancel' if choice == '取消' else 'confirm'
+        check_disconnect_ink(title, entry, True, f'{entry}-dialog-{name}.png' if entry == 'widget' else None)
         fixture.tap(actions[choice])
         print(f'Shortcut dialog: {entry} / {choice}, one tap, bounds={pair}', flush=True)
         return
@@ -1790,6 +1808,11 @@ def main():
         check_phone_home(True)
         # Keep the extra live captures out of the exact release allowlist.
         capture('home-' + ('dark' if dark else 'light'), dark, output=SYSTEM_CONTROLS)
+        click('断开 VPN')
+        title = app('是否断开连接？')
+        check_disconnect_ink(title, 'home', dark, 'home-disconnect-' + ('dark' if dark else 'light') + '.png')
+        adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+        app('VPN 已连接')
         click('节点 / 1')
         app('节点观测 / 1')
         exercise_node_search(dark)
