@@ -58,7 +58,7 @@ pub(crate) fn run(mut args: Args) -> Result<Value, String> {
     let composed = edit.compose(&local)?;
     let candidate = composed.revision();
     let location = |p: &std::path::Path| hex::encode(ring::digest::digest(&ring::digest::SHA256, p.as_os_str().as_encoded_bytes()));
-    let binding = json!([push, location(&edit.source), location(&edit.path), edit.directory,
+    let binding = json!([push, location(&edit.source), location(&edit.path), edit.directories,
         args.input.global_settings_file.as_deref().map(location), edit.global_path.as_deref().map(location), edit.existing,
         edit.revision(&edit.original), candidate, selected.values(), snapshot.identity, snapshot.fingerprint]);
     let review = settings_revision("portable-preferences-v1", &[], &binding);
