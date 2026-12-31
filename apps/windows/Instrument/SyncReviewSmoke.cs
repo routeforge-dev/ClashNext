@@ -15,7 +15,7 @@ public sealed partial class MainWindow
 {
     // Run the packaged cn.exe against a single conditional object. Both clients
     // use the real profile validation, encryption, CLI sidecars and conflict rules.
-    private async Task ExerciseSyncReview(string fixture, string theme)
+    private async Task ExerciseSyncReview(string fixture, string theme, string commit, string output)
     {
         static void Check(bool value, string failure)
         {
@@ -30,8 +30,57 @@ public sealed partial class MainWindow
         Check(SyncFields.IsEnabled && SyncCompare.IsEnabled && SyncUndo.IsEnabled && SyncFields.ActualTheme == Surface.ActualTheme,
             "offline sync controls unavailable");
         var original = await ReadSource();
+        const string basis = "rules: ['DOMAIN,one.test,DIRECT','DOMAIN,two.test,REJECT','MATCH,DIRECT']\n";
+        const string reordered = "rules: ['DOMAIN,two.test,REJECT','DOMAIN,one.test,DIRECT','MATCH,DIRECT']\n";
+        string left = CachePath("yaml"), right = CachePath("yaml");
+        try
+        {
+            await File.WriteAllTextAsync(left, basis, StrictUtf8);
+            foreach (var (yaml, expected) in new[] {
+                (basis, "未变"), (basis.Replace("one.test", "private-note.test"), "内容已变"),
+                (reordered, "顺序已变"), (reordered.Replace("MATCH,DIRECT", "MATCH,REJECT"), "内容和顺序已变") })
+            {
+                await File.WriteAllTextAsync(right, yaml, StrictUtf8);
+                bool shown = false;
+                bool applied = await Preview(right, compareWith: left, confirm: summary =>
+                {
+                    shown = summary.Contains($"规则 3 → 3（{expected}）") && Private(summary);
+                    return Task.FromResult(false);
+                });
+                Check(shown && !applied && await ReadSource() == original, "rule difference or cancellation: " + expected);
+            }
+            Console.WriteLine($"rule-review/{theme}: unchanged, replacement, reorder and combined edits preserved the selected profile");
+        }
+        finally { ReleaseCache(left); ReleaseCache(right); }
+        void FillSecrets()
+        {
+            if (SyncProvider.SelectedIndex == 1) AccessId.Password = access;
+            StorageSecret.Password = secret;
+            VaultPassword.Password = password;
+        }
+        void CheckCleared(string reason)
+        {
+            Check(StorageSecret.Password == "" && VaultPassword.Password == "" && AccessId.Password == "", reason);
+        }
         DavUser.Text = "operator";
-        SyncTarget.Text = "https://dav.invalid/private-object";
+        SyncTarget.Text = "https://dav.invalid:8443/private-object";
+        Check(SyncDestinationLabel.Text.Contains("dav.invalid:8443") && Private(SyncDestinationLabel.Text), "WebDAV display");
+        FillSecrets();
+        SyncTarget.Text = "https://another.invalid/private-object";
+        CheckCleared("WebDAV host retained old credentials");
+        await RunSync("status", _ => throw new Exception("credentials sent to changed host"));
+        Check(SyncReport.Text.Contains("存储凭据"), "missing reauthorization");
+        FillSecrets();
+        DavUser.Text = "new-user";
+        CheckCleared("account retained old credentials");
+        FillSecrets();
+        OpenPage(0);
+        CheckCleared("navigation left passwords visible");
+        OpenPage(3);
+        FillSecrets();
+        SetForeground(false);
+        CheckCleared("deactivation retained passwords");
+        SetForeground(true);
         var dav = SyncCommand(Destination(), "status", fixture, "", secret, password);
         Check(dav.Environment["CN_WEBDAV_PASSWORD"] == secret && dav.Environment["CN_SYNC_PASSWORD"] == password &&
             !dav.ArgumentList.Contains(secret) && !dav.ArgumentList.Contains(password), "WebDAV secret in arguments");
@@ -45,7 +94,7 @@ public sealed partial class MainWindow
         listener.Start();
         var address = (IPEndPoint)listener.LocalEndpoint;
         using var stop = new CancellationTokenSource();
-        int failPut = 0, revision = 0, requests = 0;
+        int failPut = 0, denyGet = 0, revision = 0, requests = 0;
         var server = Task.Run(async () =>
         {
             byte[] body = [];
@@ -79,14 +128,15 @@ public sealed partial class MainWindow
                         Check(Encoding.ASCII.GetString(incoming, 0, 4) == "CNS1" && !Encoding.ASCII.GetString(incoming).Contains("MATCH,Local"),
                             "plaintext upload");
                         string condition = revision == 0 ? "If-None-Match: *" : $"If-Match: \"v{revision}\"";
+                        int refusal = Interlocked.Exchange(ref failPut, 0);
                         if (!lines.Contains(condition, StringComparer.OrdinalIgnoreCase)) status = 412;
-                        else if (Interlocked.Exchange(ref failPut, 0) == 1) status = 503;
+                        else if (refusal != 0) status = refusal;
                         else { body = incoming; Interlocked.Increment(ref revision); status = 200; }
                     }
                     else
                     {
                         Check(lines[0].StartsWith("GET "), "unexpected method");
-                        status = revision == 0 ? 404 : 200;
+                        status = Interlocked.Exchange(ref denyGet, 0) != 0 ? 401 : revision == 0 ? 404 : 200;
                     }
                     string tag = status == 200 ? $"ETag: \"v{revision}\"\r\n" : "";
                     stream.Write(Encoding.ASCII.GetBytes($"HTTP/1.1 {status} Storage\r\n{tag}Content-Length: {(put ? 0 : body.Length)}\r\nConnection: close\r\n\r\n"));
@@ -99,10 +149,49 @@ public sealed partial class MainWindow
         try
         {
             SyncProvider.SelectedIndex = 1;
+            foreach (var field in new[] { SyncTarget, SyncBucket, SyncKey, SyncRegion })
+            {
+                FillSecrets();
+                field.Text = "changed";
+                CheckCleared("S3 destination retained secrets");
+            }
+            FillSecrets();
+            PathStyle.IsChecked = true;
+            CheckCleared("S3 addressing retained secrets");
+            FillSecrets();
+            AccessId.Password = "different";
+            Check(AccessId.Password == "different" && StorageSecret.Password == "" && VaultPassword.Password == "",
+                "S3 account change retained passwords or erased the new ID");
             SyncRegion.Text = "test-1";
             SyncBucket.Text = "cn-test";
+            SyncKey.Text = "backup.cns";
+            SyncTarget.Text = "https://storage.example.invalid:8443";
+            var savedSize = AppWindow.Size;
+            await ResizeCaptureWindow(500, 900);
+            await WaitForLayout(SyncPull);
+            ScrollTo(SyncDestinationLabel);
+            await Task.Yield();
+            Surface.UpdateLayout();
+            var firstButton = SyncPull.TransformToVisual(SyncPanel).TransformPoint(default);
+            var secondButton = SyncCompare.TransformToVisual(SyncPanel).TransformPoint(default);
+            Check(SyncDestinationLabel.Text.Contains("storage.example.invalid:8443") && !SyncDestinationLabel.IsTextTrimmed &&
+                Private(SyncDestinationLabel.Text) && SyncPull.ActualHeight >= 44 && SyncCompare.ActualHeight >= 44 &&
+                firstButton.X >= 0 && firstButton.X + SyncPull.ActualWidth <= secondButton.X &&
+                secondButton.X + SyncCompare.ActualWidth <= SyncPanel.ActualWidth + .5, "narrow sync destination clipped");
+            CheckCleared("capture contains a credential");
+            await Capture(Surface, "sync-destination", theme, commit, output, AppWindow.Size.Width, AppWindow.Size.Height,
+                (frame, pixels) => {
+                    // After resizing, layout may already report the new offset while
+                    // the compositor is still showing the previous local-profile pane.
+                    var top = SyncDestinationLabel.TransformToVisual(Scroller).TransformPoint(default).Y;
+                    var bottom = SyncCompare.TransformToVisual(Scroller).TransformPoint(default).Y + SyncCompare.ActualHeight;
+                    return top >= -.5 && bottom <= Scroller.ViewportHeight + .5 &&
+                        PaintedRows(Surface, SyncDestinationLabel, SyncDestinationLabel.Foreground,
+                            SyncDestinationLabel.FontSize * .45, frame, pixels) &&
+                        PaintedRows(Surface, SyncPull, SyncPull.Background, 32, frame, pixels);
+                });
+            await ResizeCaptureWindow(savedSize.Width, savedSize.Height);
             SyncKey.Text = "private-object";
-            PathStyle.IsChecked = true;
             SyncTarget.Text = "https://" + address;
             var destination = Destination();
             var root = Path.Combine(smokeDirectory, "Sync", destination.Id);
@@ -145,7 +234,30 @@ public sealed partial class MainWindow
                 await File.ReadAllTextAsync(peer) == original, "independent client did not receive selected source");
             var local = original + "\n# private-note\n";
             Check(await PreviewEdit(original, local, Accept), "local edit not selected");
-            Interlocked.Exchange(ref failPut, 1);
+            Interlocked.Exchange(ref failPut, 403);
+            int beforeDenial = requests;
+            await Run("push");
+            Check(SyncReport.Text.Contains("拒绝访问") && SyncRetry.Visibility == Visibility.Collapsed && retrySync == null &&
+                requests == beforeDenial + 2 && Current() == first && revision == 1 && await ReadSource() == local,
+                "denied write retried, changed the profile or advanced the checkpoint");
+            Interlocked.Exchange(ref failPut, 503);
+            await Run("push");
+            Check(SyncRetry.Visibility == Visibility.Visible, "missing failure recovery");
+            int requestsBeforeRetry = requests;
+            AccessId.Password = "otherAccount";
+            StorageSecret.Password = secret;
+            VaultPassword.Password = password;
+            await RunSync("retry", _ => throw new Exception("stale S3 retry sent"));
+            CheckCleared("rejected retry retained credentials");
+            Check(SyncReport.Text.Contains("账号") && requests == requestsBeforeRetry && Current() == first,
+                "S3 retry changed account or advanced baseline");
+            Interlocked.Exchange(ref failPut, 503);
+            await Run("push");
+            Check(SyncRetry.Visibility == Visibility.Visible, "missing retry before target edit");
+            SyncKey.Text = "different";
+            Check(SyncRetry.Visibility == Visibility.Collapsed && retrySync == null, "old retry survived a target change");
+            SyncKey.Text = "private-object";
+            Interlocked.Exchange(ref failPut, 503);
             await Run("push");
             Check(SyncRetry.Visibility == Visibility.Visible && Current() == first && revision == 1 && await ReadSource() == local,
                 "failed push replaced local mirror");
@@ -160,12 +272,18 @@ public sealed partial class MainWindow
             Task<bool> Cancel(string summary)
             {
                 reviews++;
-                Check(summary.Contains("S3") && summary.Contains("路由模式 规则 → 全局") && summary.Contains("已变") && Private(summary) && Current() == saved,
+                Check(summary.Contains("S3") && summary.Contains("路由模式 规则 → 全局") && summary.Contains("内容已变") && Private(summary) && Current() == saved,
                     "missing redacted source or diff, or premature commit");
                 return Task.FromResult(false);
             }
             await Run("pull", Cancel);
             Check(reviews == 1 && Current() == saved && await ReadSource() == local, "cancelled review advanced baseline");
+            beforeDenial = requests;
+            await Run("pull", _ => { Interlocked.Exchange(ref denyGet, 1); return Task.FromResult(true); });
+            Check(SyncReport.Text.Contains("拒绝访问") && SyncRetry.Visibility == Visibility.Collapsed && retrySync == null &&
+                requests == beforeDenial + 2 && Current() == saved && await ReadSource() == local,
+                "expired review credentials were retried or adopted");
+            Console.WriteLine($"sync-denied/{theme}: 403 write and 401 recheck preserved edits and baseline without retry");
             await Run("pull", async _ => { reviews++; await PickProfile(profilePath!); return true; });
             Check(reviews == 2 && Current() == saved && await ReadSource() == local, "replaced session accepted stale review");
             string selected = profilePath!;
@@ -222,6 +340,7 @@ public sealed partial class MainWindow
             SyncRegion.Text = SyncBucket.Text = SyncKey.Text = "";
             PathStyle.IsChecked = false;
             OpenPage(0);
+            Console.WriteLine($"sync-destination/{theme}: narrow window, painted host, port and pull action, account-bound retry, edits, navigation and focus cleanup passed");
             Console.WriteLine($"sync-review/{theme}: two clients, cancel, stale session/file/baseline/remote, failed publish, retry, offline undo, conflict compare and privacy passed");
         }
         finally { stop.Cancel(); await server; }
