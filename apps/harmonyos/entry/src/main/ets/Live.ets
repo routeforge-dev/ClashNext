@@ -1,4 +1,5 @@
-import type { VpnPublication } from './ConnectionState';
+import type { VpnPublication, VpnTakeover } from './ConnectionState';
+import { kernelGuard } from './ConnectionState';
 import type { DnsRequest } from './DnsQuery';
 import { probeState } from './HealthProbes';
 import type { LiveReadback } from './DnsSettings';
@@ -45,7 +46,7 @@ export interface View extends LiveReadback, VpnPublication {
   requestCapture?: boolean;
   healthProbes?: boolean;
   groups: Group[]; connections: ConnectionRow[];
-  startedAt?: number; nodeCount?: number; ungrouped?: Member[];
+  nodeCount?: number; ungrouped?: Member[];
   active?: number; rules?: number; uploaded?: number; downloaded?: number;
   daily?: DailyTraffic; history?: boolean; dns_today?: DnsToday; fakePool?: FakePool;
   historyNote?: string;
@@ -61,8 +62,8 @@ interface RawNode {
   success_ewma_ppm?: number | null; disconnect_count?: number | null; exit_failed_unix_ms?: number | null;
   success_count: number; failure_count: number; active_connections: number; last_error: string | null;
 }
-interface Takeover {
-  tun_active: boolean; dns_enabled: boolean; mode?: string; available?: string[]; fake_ip_pool?: FakePool | null;
+interface Takeover extends VpnTakeover {
+  mode?: string; available?: string[]; fake_ip_pool?: FakePool | null;
 }
 interface TakeoverCapabilities { tun: boolean; system_proxy: boolean; local_port: boolean }
 export interface RuntimeCapabilities extends CaptureCapabilities {
@@ -237,6 +238,7 @@ export function project(s: Snapshot, session: string, replyId: string, reply: st
   view.verifiedCount = verified;
   view.comparedCount = compared;
   if (compared > 0) view.mismatchCount = mismatched;
+  view.guard = kernelGuard(s.takeover);
   view.fakePool = s.takeover.fake_ip_pool ?? undefined;
   if (s.schema_version === 3) {
     view.daily = s.traffic.daily ?? undefined;
