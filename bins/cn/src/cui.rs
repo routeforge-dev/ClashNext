@@ -34,7 +34,7 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 #[cfg(not(target_os = "ios"))]
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
-    use crate::live_cli::{block_on_cli, mode_label, node_exit, optional_count, probe_reading, sample_age, success_rate, write_stdout, LiveClient};
+    use crate::live_cli::{block_on_cli, mode_label, node_exit, optional_count, probe_reading, sample_age, success_rate, write_stdout, LiveClient, RuntimeGuard};
     use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, takeover_keys, truncate_to_cols, Sample};
     use crate::tui::TitleInk;
     use cn_client::{series, GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
@@ -927,8 +927,8 @@ mod imp {
             let mut lines = Vec::new();
             if h >= 3 {
                 let title = format!(
-                    "// RULES 规则 {} │ 本次加载以来 │ 编号即比对顺序",
-                    self.snapshot.rule_count
+                    "// RULES 规则 {} │ 快照：{} │ 本次加载以来 │ 编号即比对顺序",
+                    self.snapshot.rule_count, RuntimeGuard::read(&self.raw).label()
                 );
                 lines.push(row(Tone::Heading(TitleInk::Rules), &title, w));
             }
@@ -978,12 +978,13 @@ mod imp {
                 } else {
                     ("NODES", TitleInk::Nodes)
                 };
-                let title = format!(
-                    " // CLASHNEXT  [{pane}]  │  {}  │  {}  │  {} ",
-                    mode_label(&self.snapshot.mode),
-                    self.snapshot.engine,
-                    self.endpoint
-                );
+                let guard = RuntimeGuard::read(&self.raw).label();
+                let mode = mode_label(&self.snapshot.mode);
+                let title = if w >= 60 {
+                    format!(" // CLASHNEXT  [{pane}]  │  {mode}  │  快照：{guard}  │  {}  │  {} ", self.snapshot.engine, self.endpoint)
+                } else {
+                    format!("快照：{guard} │ [{pane}]  │  {mode}")
+                };
                 lines.push(row(Tone::Heading(ink), &title, w));
             }
             let members = self.filtered_candidates();

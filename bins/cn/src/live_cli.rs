@@ -1530,6 +1530,41 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
     Ok(None)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeGuard { Off, Armed, Blocked, Unknown }
+
+impl RuntimeGuard {
+    // Older snapshots default both typed fields to false. Only the original
+    // controller response can distinguish omitted fields from an explicit off.
+    pub(crate) fn read(snapshot: &Value) -> Self {
+        let takeover = &snapshot["takeover"];
+        match (takeover["kill_switch"].as_bool(), takeover["kill_switch_tripped"].as_bool()) {
+            (Some(false), Some(false)) => Self::Off,
+            (Some(true), Some(false)) => Self::Armed,
+            (Some(true), Some(true)) => Self::Blocked,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Off => "故障阻断关闭",
+            Self::Armed => "故障阻断待命",
+            Self::Blocked => "内核已阻断",
+            Self::Unknown => "阻断状态未确认",
+        }
+    }
+}
+
+#[test]
+fn runtime_guard_requires_two_consistent_observations() {
+    for input in [json!({}), json!({"kill_switch":true}), json!({"kill_switch_tripped":true}),
+        json!({"kill_switch":false, "kill_switch_tripped":true}),
+        json!({"kill_switch":"true", "kill_switch_tripped":false})] {
+        assert_eq!(RuntimeGuard::read(&json!({"takeover":input})).label(), "阻断状态未确认");
+    }
+}
+
 pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
     let client = LiveClient::from_args(&args.controller)?;
     let mut snap = block_on_cli(client.snapshot())??;
@@ -1615,6 +1650,13 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
         theme.label(TitleInk::Dns, "Fake-IP Pool:"),
         metric(&fake_desc)
     ));
+    let guard = RuntimeGuard::read(&snap);
+    let scope = if guard == RuntimeGuard::Blocked {
+        "仅此内核，含直连；核对故障后通过控制器重置"
+    } else {
+        "仅此内核，不是系统防火墙"
+    };
+    buf.push_str(&format!("  {:<16} {} │ {scope}\n", theme.label(TitleInk::Diagnostics, "Kill Switch:"), guard.label()));
     buf.push_str(&format!(
         "  {:<16} {} {:<11} {} {:<11} (total {} {} / {} {})\n",
         theme.label(TitleInk::Requests, "Traffic:"),
