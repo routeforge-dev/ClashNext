@@ -836,7 +836,8 @@ final class ClashNextStore {
                 modeFeedback = "已保存，下次连接生效。"
             }
             preferenceUndo = review.reverting ? nil : PreferenceBackup.Undo(session: sessionRevision,
-                revision: saved.snapshot.revision, keys: review.keys, previous: review.previous, temporary: review.ticket.temporaryMode)
+                revision: saved.snapshot.revision, folder: saved.folder, keys: review.keys,
+                previous: review.previous, temporary: review.ticket.temporaryMode)
             preferenceNotice = review.reverting ? "已撤销导入。仍未连接。" : "已保存所选偏好，下次连接生效。"
             settingsFeedback = preferenceNotice
         } catch {

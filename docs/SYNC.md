@@ -110,6 +110,10 @@ Check the service, object identifier and each change. The approval expires
 after two minutes or on leaving the foreground. A push only changes the remote
 object. An import preserves a temporary routing mode for the next connection.
 Return to the selection to undo locally, without a storage password.
+The confirmation is tied to the local settings folder, not just its name or
+contents. If the folder is moved or replaced, review the transfer again.
+Offline undo requires the original folder and saved version, but not the
+backup file or network account.
 
 Use a **separate** `.cns` file or WebDAV/S3 object for preferences. A normal
 profile backup never includes them. Choose one or more explicitly saved keys:
