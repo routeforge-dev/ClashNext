@@ -78,9 +78,11 @@ public sealed partial class MainWindow : Window
         LoadDns();
         Paint();
     }
+    private const string ProxyRecovery = "系统代理等待恢复。请检查 Windows 代理设置后重试。";
+    private bool ProxyInUse => smoke ? ProxyLease.Pending(smokeDirectory) : guard.RequiresRestore;
     private string? periodicFailure;
     private bool CanStartPeriodic => !hadRuntime && !runtime.Running && !quitting && profilePath != null &&
-        ruleStore == null && !guard.Active && (smoke || !GuardClient.Pending) && !DnsDirty && !dnsUnreadable;
+        ruleStore == null && !ProxyInUse && !DnsDirty && !dnsUnreadable;
 
     private void PaintPeriodicHealth()
     {
@@ -157,7 +159,7 @@ public sealed partial class MainWindow : Window
         if (busy || quitting) return;
         busy = true; if (clear) Notice.Text = ModeMessage = ""; PaintControls();
         try { await work(); }
-        catch { Notice.Text = GuardClient.Pending ? "系统代理等待恢复。请检查 Windows 代理设置后重试。" : "操作失败，请检查配置或重试。"; }
+        catch { Notice.Text = !guard.Active && ProxyInUse ? ProxyRecovery : "操作失败，请检查配置或重试。"; }
         finally { busy = false; PaintControls(); }
     }
     private async Task PickProfile(string path, string? requiredHash = null, SubscriptionReview? subscription = null,
@@ -249,6 +251,8 @@ public sealed partial class MainWindow : Window
                 if (!await ConfirmTun()) return;
                 if (hadRuntime) await StopConnection();
             }
+            // Recheck after review, confirmation and any teardown, including for local-only starts.
+            if (ProxyInUse) { Notice.Text = ProxyRecovery; return; }
             await runtime.Start(profilePath!, sandbox, requestedPort, ruleStore, revision, tun,
                 settings.Name, composed.Revision,
                 enableDns: DnsListen.IsChecked == true && !tun, selections: selections, rewrite: rewrite, sessionHealthProbes: sessionHealthProbes);
@@ -293,19 +297,25 @@ public sealed partial class MainWindow : Window
     });
     private async Task StopConnection()
     {
-        ClearRequests();
         if (!smoke) await guard.Restore();
+        await EndSession(unexpected: false);
+    }
+    private async Task EndSession(bool unexpected)
+    {
+        ClearRequests();
         runtime.Dispose(); hadRuntime = false; Route.Text = "等待查询";
+        connectionFailure = unexpected ? "本地内核已退出。" : null;
         SelectionNote.Text = "";
-        // TUN and takeover changes also use this path before restarting the reviewed profile.
         SelectedMode = dns.Mode;
-        await Refresh();
+        AdoptSample(null);
+        Paint();
         await PaintManaged();
     }
     private const string LossyStartNotice = "此配置格式无法无损套用已保存的本机设置。请改用 Clash YAML 配置后重试。";
     private async Task StartConnection()
     {
         if (profilePath == null) return;
+        if (ProxyInUse) { Notice.Text = ProxyRecovery; return; }
         connectionFailure = null;
         try { await StartVerified(smoke); }
         catch (Exception error) when (Lossy(error)) { connectionFailure = LossyStartNotice; return; }
@@ -325,19 +335,19 @@ public sealed partial class MainWindow : Window
     private async Task ProbeTun() => tunReason = await Task.Run(() => Runtime.TunUnavailable());
     internal bool CanToggleProxy => !busy && !smoke && !runtime.TunActive;
     internal bool CanToggleTun => !busy && !smoke && !DnsDirty && !dnsUnreadable && (runtime.TunActive ||
-        (profilePath != null && reviewedDns?.TunBlock == null && tunReason == null && !guard.Active && !GuardClient.Pending));
+        (profilePath != null && reviewedDns?.TunBlock == null && tunReason == null && !ProxyInUse && (!hadRuntime || runtime.Running)));
     internal string TunTitle => runtime.TunActive ? "关闭增强模式，切回本地端口" :
-        smoke ? "增强模式 / 隔离模式" : guard.Active || GuardClient.Pending ? "增强模式 / 请先恢复系统代理" :
+        smoke ? "增强模式 / 隔离模式" : ProxyInUse ? "增强模式 / 请先恢复系统代理" :
         reviewedDns?.TunBlock != null ? "增强模式 / 请检查路由设置" : tunReason != null ? "增强模式 / 不可用" : "启用增强模式（TUN）";
     private async Task<bool> ConfirmTun()
     {
         if (smoke) return false;
         await ProbeTun();
-        if (tunReason != null || guard.Active || GuardClient.Pending || quitting) return false;
+        if (tunReason != null || ProxyInUse || quitting) return false;
         var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
             Title = "本次连接启用增强模式（TUN）？", Content = "将重新连接，通过 Wintun 接管 IPv4 和 IPv6 默认流量，并为临时网卡配置 DNS。更具体的网络路由仍然优先。断开或退出时移除临时网卡。",
             PrimaryButtonText = "启用增强模式", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary && !quitting;
+        return await dialog.ShowAsync() == ContentDialogResult.Primary && !quitting && !ProxyInUse && (!hadRuntime || runtime.Running);
     }
     internal async void ToggleTun(object sender, RoutedEventArgs e)
     {
@@ -371,11 +381,12 @@ public sealed partial class MainWindow : Window
     internal async void ToggleSystem(object sender, RoutedEventArgs e) => await Action(async () =>
     {
         if (smoke || runtime.TunActive) return;
-        if (guard.Active || GuardClient.Pending)
+        if (ProxyInUse)
         {
             await guard.Restore();
             await ProbeTun();
             StoreTakeover(0);
+            if (runtime.Running) await Refresh();
             return;
         }
         if (!runtime.Running)
@@ -393,22 +404,10 @@ public sealed partial class MainWindow : Window
     });
     private async Task Refresh()
     {
-        if (hadRuntime && !runtime.Running)
-        {
-            ClearRequests();
-            try { await guard.Restore(); }
-            finally
-            {
-                runtime.Dispose(); hadRuntime = false; sample = null;
-                SelectedMode = dns.Mode;
-                SelectionNote.Text = "";
-                Route.Text = "等待查询"; Notice.Text = "本地内核已退出。"; Paint();
-                await PaintManaged();
-            }
-        }
         var session = runtime.SessionId;
         try
         {
+            if (guard.Active) guard.VerifyOwnership(runtime);
             var next = runtime.Running ? await runtime.Snapshot() : null;
             if (session == runtime.SessionId) AdoptSample(runtime.Running ? next : null);
         }
@@ -417,7 +416,16 @@ public sealed partial class MainWindow : Window
             if (session == runtime.SessionId) { AdoptSample(null); Route.Text = "快照不可用"; }
             throw;
         }
-        finally { Paint(); }
+        finally
+        {
+            // A TUN validation failure can stop the child inside Snapshot itself.
+            if (session == runtime.SessionId && hadRuntime && !runtime.Running)
+            {
+                try { if (!smoke) await guard.Restore(); }
+                finally { await EndSession(unexpected: true); }
+            }
+            else Paint();
+        }
     }
     private void PaintListener(JsonObject reading)
     {
@@ -471,9 +479,9 @@ public sealed partial class MainWindow : Window
     }
     private void PaintControls()
     {
-        bool live = runtime.Running, owned = guard.Active, pending = !smoke && GuardClient.Pending;
+        bool live = runtime.Running, owned = live && guard.Active, pending = !owned && ProxyInUse;
         if (!live)
-            Status.Text = profilePath == null ? "请选择配置文件后连接。" : "配置已就绪，可以连接。";
+            Status.Text = hadRuntime ? "正在核对内核退出状态。" : profilePath == null ? "请选择配置文件后连接。" : "配置已就绪，可以连接。";
         if (connectionPhase != null) Status.Text = connectionPhase + "…";
         Run.Content = connectionPhase != null ? connectionPhase + "…" : connectionFailure != null && !hadRuntime ? "重试连接" : hadRuntime ? "断开连接" : "连接";
         if (connectionFailure != null && !hadRuntime && connectionPhase == null) Status.Text = "连接失败：" + connectionFailure;
@@ -507,13 +515,20 @@ public sealed partial class MainWindow : Window
         PaintPeriodicHealth();
         LocalModules.IsEnabled = EditCopy.IsEnabled && profilePath != null && Format(profilePath) == "clash" && ruleStore == null;
         PaintRewriteControls();
+        if (pending)
+        {
+            if (!hadRuntime) Run.IsEnabled = false;
+            ReviewRewrite.IsEnabled = false;
+            Status.Text = ProxyRecovery;
+        }
         PaintCaptureControls(live);
         CertificateRefresh.IsEnabled = CertificateChange.IsEnabled = !busy && !quitting;
         if (takeoverReady) PaintTakeover();
         Integration.Text = runtime.TunActive && runtime.Tun is { } tun ? $"双栈 / IF {tun.Index} · 收 {tun.Received} · 发 {tun.Sent} · 丢 {tun.Dropped} 包" :
             owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
         if (!runtime.TunActive && reviewedDns?.TunBlock is string reason) Integration.Text += "\n" + reason;
-        string state = connectionPhase ?? (live ? "已连接" : connectionFailure != null ? "连接失败" : "未连接");
+        string state = connectionPhase ?? (pending || (hadRuntime && !live) ? "连接失败" :
+            live ? "已连接" : connectionFailure != null ? "连接失败" : "未连接");
         string scope = runtime.TunActive ? "增强模式" : owned ? "系统代理" : pending ? "等待恢复" :
             !live && SystemProxyTakeover ? "系统代理" : "仅本地端口";
         QuickScope.Text = CoreState.Text = $"{state} │ {scope}";

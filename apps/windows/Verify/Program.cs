@@ -47,6 +47,20 @@ if (args is ["--disposable-user", var account])
         Require(store.Read() == new ProxyOptions(3, local.Listener), "WinINet enabled");
         await integration.Restore(); Require(store.Read() == custom, "exact WinINet restore");
         await integration.Enable(local);
+        var installed = store.Read();
+        var external = new ProxyOptions(3, "127.0.0.1:12347");
+        store.Write(external);
+        Require(!integration.VerifyOwnership(local) && !integration.Active && integration.RequiresRestore,
+            "live guard reported an externally replaced proxy as active");
+        try { await integration.Restore(); throw new Exception("external proxy reported restored"); }
+        catch (IOException) { Require(GuardClient.Pending && store.Read() == external, "lost external WinINet settings"); }
+        // Even after the conflict is resolved, a fresh grant must not implicitly recover and reacquire.
+        store.Write(installed);
+        try { await integration.Enable(local); throw new Exception("started a second takeover before recovery"); }
+        catch (InvalidOperationException) { Require(integration.RequiresRestore && store.Read() == installed, "implicit recovery"); }
+        await integration.Restore();
+        Require(!integration.RequiresRestore && store.Read() == custom && local.Running, "explicit recovery lost the local session");
+        await integration.Enable(local);
         local.Dispose();
         for (int attempt = 0; attempt < 100 && integration.Active; attempt++) await Task.Delay(100);
         await integration.Restore(); Require(store.Read() == custom, "runtime exit restore");
@@ -244,13 +258,30 @@ try
     foreach (var before in new ProxyOptions[] { new(1, null), new(9, ""), new(5, "http=localhost:8") })
     {
         var store = new MemorySettings(before); var endpoint = new IPEndPoint(IPAddress.Loopback, 32123);
-        using (var first = new ProxyLease(directory, store)) first.Enable(endpoint);
+        using (var first = new ProxyLease(directory, store))
+        {
+            first.Enable(endpoint);
+            try { File.Delete(Path.Combine(directory, "lease.dpapi")); throw new Exception("active recovery record was removable"); }
+            catch (IOException) { Require(ProxyLease.Pending(directory), "lost live recovery record"); }
+        }
         using var recovered = new ProxyLease(directory, store); var installed = store.Value;
         store.Value = new(1, "external-change");
         try { recovered.Restore(); throw new Exception("overwrote external change"); }
         catch (InvalidOperationException) { Require(store.Value.Server == "external-change", "conflict preservation"); }
+        store.Value = installed;
+        store.OnNotify = new(3, "127.0.0.1:32124");
+        try { recovered.Restore(); throw new Exception("late proxy change reported restored"); }
+        catch (InvalidOperationException)
+        {
+            Require(store.Value == store.OnNotify && ProxyLease.Pending(directory), "late conflict lost its recovery record");
+        }
+        try { recovered.Enable(endpoint); throw new Exception("unresolved lease replaced"); }
+        catch (InvalidOperationException) { Require(store.Value == store.OnNotify, "late external proxy overwritten"); }
+        store.OnNotify = null;
         store.Value = installed; recovered.Restore(); Require(store.Value == before, "recovery"); recovered.Restore();
+        Require(!ProxyLease.Pending(directory), "verified recovery left the next session blocked");
     }
+    Console.WriteLine("proxy-handoff: external and notification-time changes preserved; replacement blocked until verified recovery");
 }
 finally { Directory.Delete(directory, true); }
 return 0;
@@ -607,7 +638,8 @@ static async Task VerifyModes(string directory, byte[] original)
 sealed class MemorySettings(ProxyOptions initial) : IProxyOptions
 {
     public ProxyOptions Value = initial;
+    public ProxyOptions? OnNotify;
     public ProxyOptions Read() => Value;
     public void Write(ProxyOptions options) => Value = options;
-    public void Notify() { }
+    public void Notify() { if (OnNotify != null) Value = OnNotify; }
 }
