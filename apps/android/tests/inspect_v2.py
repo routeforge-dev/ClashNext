@@ -1552,7 +1552,7 @@ def main():
     adb('shell', 'wm', 'size', '1080x2400')
     adb('shell', 'wm', 'density', '360')
     with ZipFile(fixture.APK) as apk:
-        if 'assets/desktop.json' in apk.namelist():
+        if {'assets/desktop.json', 'assets/preferences.json'}.intersection(apk.namelist()):
             raise RuntimeError('Test-only backup fixture shipped in the application')
         for path, source in [('font/hytangmeiren55w.ttf', 'HYTangMeiRen55W.ttf'),
                              ('font/clashnext_display.ttf', 'ClashNextDisplay.ttf'),
@@ -1573,6 +1573,7 @@ def main():
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'profile documents:', 'session probes:',
                    'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
+                   'desktop preferences Windows:', 'desktop preferences Linux:',
                    'preference JNI WebDAV:', 'preference JNI S3:', 'preference cloud WebDAV:', 'preference cloud S3:',
                    'preference projection WebDAV:', 'preference projection S3:',
                    'storage denial S3:', 'storage denial WebDAV:',

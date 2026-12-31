@@ -494,6 +494,50 @@ internal fun Instrumentation.exercisePreferenceDocuments() {
         isolated()
         check(root.walkTopDown().filter { it.isFile }.none { password in it.readText() })
 
+        val desktop = context.assets.open("preferences.json").bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
+        val samples = desktop.getJSONObject("samples")
+        fun exported(host: String): ByteArray {
+            val sample = samples.getJSONObject(host)
+            val raw = sample.getJSONArray("vault")
+            return ByteArray(raw.length()) { raw.getInt(it).toByte() }.also {
+                check(syncRevision(it).equals(sample.getString("vault_sha256"), ignoreCase = true))
+            }
+        }
+        for ((host, peer) in listOf("Windows" to "Linux", "Linux" to "Windows")) {
+            val selected = samples.getJSONObject(host).getJSONObject("selected")
+            val aaaa = selected.getBoolean("dns.ipv6")
+            check(selected.getBoolean("ipv6") != aaaa)
+            settings.writeText("""{"mode":"direct","ipv6":$aaaa,"mixed-port":21879}""")
+            val baseline = RuntimePreferences(root).snapshot().value
+            val media = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, backupValues()))
+            val ciphertext = exported(host)
+            fun writeMedia(data: ByteArray) = checkNotNull(resolver.openOutputStream(media, "wt")).use { it.write(data) }
+            fun preview(): SyncSession {
+                val pending = open(media)
+                select(pending, dns)
+                submit(pending, desktop.getString("test_password"))
+                val next = checkNotNull(pending.preferences.review).edit
+                check(next.before.value == baseline && next.after.value == baseline.copy(ipv6 = aaaa))
+                return pending
+            }
+            try {
+                writeMedia(ciphertext)
+                val old = preview()
+                writeMedia(exported(peer))
+                adopt(old)
+                check(!model.canUndoPreferences && model.syncSession == null && RuntimePreferences(root).snapshot().value == baseline)
+                writeMedia(ciphertext)
+                adopt(preview())
+                check(model.canUndoPreferences && model.runtimeSettings == baseline.copy(ipv6 = aaaa))
+                check(RuntimePreferences(root).snapshot().value == model.runtimeSettings)
+                check(BackupDocuments.read(resolver, media).contentEquals(ciphertext))
+            } finally { check(resolver.delete(media, null, null) == 1) }
+            adopt(open(undo = true))
+            check(!model.canUndoPreferences && model.runtimeSettings == baseline && RuntimePreferences(root).snapshot().value == baseline)
+            isolated()
+            Log.i("ClashNextVPN", "desktop preferences $host: MediaStore, swapped object rejected, DNS only, offline undo verified")
+        }
+
         // The inspector picks this synthetic file through DocumentsUI, not an injected URI.
         val fixture = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, backupValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, "prefs.cns")
