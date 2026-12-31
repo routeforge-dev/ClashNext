@@ -104,8 +104,28 @@ public sealed partial class MainWindow
         await TransferPreferences(false, removable, key, subset, Accept);
         Check(local.WithMode("global").Matches(DnsFile) && previousPreferences != null, "fresh import after media change");
         File.Delete(removable);
+        var imported = previousPreferences;
+        var originalFolder = smokeDirectory + "-imported";
+        var adoptedBytes = File.ReadAllBytes(DnsFile);
+        await UndoPreferences(() =>
+        {
+            Directory.Move(smokeDirectory, originalFolder);
+            Directory.CreateDirectory(smokeDirectory);
+            File.WriteAllBytes(DnsFile, adoptedBytes);
+            return Accept();
+        });
+        Check(ReferenceEquals(previousPreferences, imported) && PreferenceReport.Text.Contains("未确认撤销") &&
+            File.ReadAllBytes(DnsFile).SequenceEqual(adoptedBytes) &&
+            File.ReadAllBytes(Path.Combine(originalFolder, Path.GetFileName(DnsFile))).SequenceEqual(adoptedBytes),
+            "copied settings folder accepted old undo");
+        await UndoPreferences(Reject);
+        Check(ReferenceEquals(previousPreferences, imported) && !runtime.Running, "replaced settings folder consumed undo");
+        File.Delete(DnsFile);
+        Directory.Delete(smokeDirectory);
+        Directory.Move(originalFolder, smokeDirectory);
         await UndoPreferences(Accept);
         Check(local.Matches(DnsFile) && previousPreferences == null && !runtime.Running, "media change lost offline undo");
+        Console.WriteLine($"preference-undo-location/{theme}: copied folder rejected before and during approval, original restored offline");
         Console.WriteLine($"preference-reselect/{theme}: changed directories rejected, fresh import and offline undo verified");
         var pending = TransferPreferences(false, file, key, subset);
         using var reviewTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
