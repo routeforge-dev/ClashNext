@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -235,6 +236,20 @@ import okio.utf8Size
     val review = document.review
     val preview = document.preview
     val form = session.preferenceFields
+    var pendingRead by remember(session) { mutableStateOf<Long?>(null) }
+    if (form != null) pendingRead?.let { version ->
+        // Keep the protected window attached while its IME surface is being removed.
+        // An immediate local refusal can otherwise close both windows in the same frame.
+        val ime = WindowInsets.ime
+        val density = LocalDensity.current
+        LaunchedEffect(version) {
+            snapshotFlow { ime.getBottom(density) }.first { it == 0 }
+            pendingRead = null
+            if (window.isWindowFocused && inspector.syncSession === session && form.version == version && form.ready) {
+                inspector.syncPreferences(session)
+            }
+        }
+    }
     val undo = document.recovery != null
     val title = when {
         preview != null -> if (document.export) "审阅推送偏好" else "审阅拉取偏好"
@@ -289,7 +304,7 @@ import okio.utf8Size
                     })
                     for (field in PortablePreference.entries) {
                         val checked = field in document.selected
-                        val enabled = !inspector.busy && (!document.export || field.value(before.value) != null)
+                        val enabled = !inspector.busy && pendingRead == null && (!document.export || field.value(before.value) != null)
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             .toggleable(checked, enabled = enabled, role = Role.Checkbox) {
                                 document.toggle(field, it)
@@ -303,11 +318,12 @@ import okio.utf8Size
                     Reading("已选 ${document.selected.size} 项 / 不含配置原文、端口、地址或授权。")
                     if (form != null && document.selected.isNotEmpty()) {
                         Reading("填写独立的偏好文件地址或对象键，不要使用配置地址。审阅前不会写入。")
-                        StorageFields(form, !inspector.busy)
-                        Action("读取并审阅偏好", Modifier.fillMaxWidth(), enabled = !inspector.busy && form.ready, primary = true) {
+                        val idle = !inspector.busy && pendingRead == null
+                        StorageFields(form, idle)
+                        Action("读取并审阅偏好", Modifier.fillMaxWidth(), enabled = idle && form.ready, primary = true) {
+                            pendingRead = form.version
                             keyboard?.hide()
                             focus.clearFocus(force = true)
-                            inspector.syncPreferences(session)
                         }
                     } else if (document.selected.isNotEmpty()) {
                         BackupPassword(document.export, inspector.busy, preferences = true) { password ->
