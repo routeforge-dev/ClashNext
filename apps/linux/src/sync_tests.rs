@@ -419,7 +419,7 @@ async fn linux_preferences_preserve_manual_pins_recheck_ciphertext_and_undo_offl
     fs::write(&settings, original).unwrap();
     let adopting = pull();
     let Reply::Prepared(stage) = adopting.prepare(&form).unwrap() else { panic!() };
-    let adopted = adopting.commit(&stage).unwrap();
+    let (adopted, history) = adopting.commit(&stage).unwrap();
     assert!(adopting.commit(&stage).is_err());
     assert_eq!(adopted.runtime.manual_selections()["Main"], "REJECT");
     assert_eq!(adopted.runtime.routing_mode(), RoutingMode::Direct);
@@ -428,14 +428,15 @@ async fn linux_preferences_preserve_manual_pins_recheck_ciphertext_and_undo_offl
     assert_eq!(adopted.settings.mode, Some(RoutingMode::Rule));
     assert_eq!(adopted.settings.local("dns.ipv6").and_then(serde_json::Value::as_bool), Some(false));
     let saved = fs::read(&settings).unwrap();
-    let history = adopting.history(&adopted.settings);
+    let history = history.unwrap();
     fs::remove_file(vault).unwrap();
     fs::write(&settings, b"{}").unwrap();
     assert!(Plan::review(current(), vec![], &Fields::default(), Operation::Undo, Some(&history)).is_err());
     fs::write(&settings, saved).unwrap();
     let undo = Plan::review(current(), vec![], &Fields::default(), Operation::Undo, Some(&history)).unwrap();
     let Reply::Prepared(stage) = undo.prepare(&Fields::default()).unwrap() else { panic!() };
-    let restored = undo.commit(&stage).unwrap();
+    let (restored, consumed) = undo.commit(&stage).unwrap();
+    assert!(consumed.is_none());
     assert!(restored.settings.local("dns.ipv6").is_none());
     assert_eq!(restored.config.port, 8213);
     assert_eq!(restored.runtime.manual_selections()["Main"], "REJECT");
@@ -486,9 +487,79 @@ async fn linux_preferences_require_a_fresh_review_after_replacing_the_storage_di
     assert_eq!(fs::read(&settings).unwrap(), original);
     let fresh = review(Operation::Pull);
     let Reply::Prepared(stage) = fresh.prepare(&form).unwrap() else { panic!("missing import") };
-    let adopted = fresh.commit(&stage).unwrap();
+    let (adopted, _) = fresh.commit(&stage).unwrap();
     assert_eq!(adopted.settings.mode, Some(cn_ir::model::RoutingMode::Global));
     assert_eq!(adopted.config.port, 7201);
+}
+
+#[tokio::test]
+async fn linux_preferences_bind_the_settings_folder_even_with_identical_files() {
+    use preferences::{Plan, Reply};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("client");
+    let path = home.join("dns-overrides.json");
+    let vault = dir.path().join("outside.cns");
+    let mut form = Fields::default();
+    form.provider = Provider::File;
+    form.change(0, vault.to_str().unwrap().into());
+    form.change(7, PASS.into());
+    let current = || {
+        let mut s = session(&home, B);
+        s.settings = dns::Settings::read(&path).unwrap();
+        s
+    };
+    let review = |op| Plan::review(current(), vec!["mode".into()], &form, op, None).unwrap();
+    let replace_home = |name: &str| {
+        let old = dir.path().join(name);
+        fs::rename(&home, &old).unwrap();
+        fs::create_dir(&home).unwrap();
+        for file in fs::read_dir(&old).unwrap() {
+            let file = file.unwrap();
+            fs::copy(file.path(), home.join(file.file_name())).unwrap();
+        }
+        old
+    };
+    fs::create_dir(&home).unwrap();
+    fs::write(&path, br#"{"mode":"global"}"#).unwrap();
+    let export = review(Operation::Push);
+    replace_home("old-export");
+    assert!(export.prepare(&form).is_err());
+    assert!(!vault.exists());
+    assert!(matches!(review(Operation::Push).prepare(&form), Ok(Reply::Uploaded)));
+    fs::rename(&home, dir.path().join("sender")).unwrap();
+    let first = review(Operation::Pull);
+    assert!(!home.exists());
+    fs::create_dir(&home).unwrap();
+    assert!(first.prepare(&form).is_err());
+    assert!(!path.exists());
+    let original = br#"{"mode":"rule","mixed-port":7201}"#;
+    fs::write(&path, original).unwrap();
+    let stale = review(Operation::Pull);
+    replace_home("old-receiver");
+    assert!(stale.prepare(&form).is_err());
+    let staged = review(Operation::Pull);
+    let Reply::Prepared(stage) = staged.prepare(&form).unwrap() else { panic!() };
+    let previous = replace_home("before-publish");
+    assert!(staged.commit(&stage).is_err());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read(previous.join("dns-overrides.json")).unwrap(), original);
+    assert_eq!(fs::read_dir(&previous).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 2);
+    fs::rename(&home, dir.path().join("copied")).unwrap();
+    let fresh = review(Operation::Pull);
+    let Reply::Prepared(stage) = fresh.prepare(&form).unwrap() else { panic!() };
+    let (saved, undo) = fresh.commit(&stage).unwrap();
+    assert_eq!(saved.settings.mode, Some(cn_ir::model::RoutingMode::Global));
+    fs::remove_file(vault).unwrap();
+    let prior = replace_home("imported");
+    assert!(Plan::review(current(), vec![], &Fields::default(), Operation::Undo, undo.as_deref()).is_err());
+    assert_eq!(fs::read(&path).unwrap(), fs::read(prior.join("dns-overrides.json")).unwrap());
+    fs::rename(&home, dir.path().join("other")).unwrap();
+    fs::rename(prior, &home).unwrap();
+    let restored = Plan::review(current(), vec![], &Fields::default(), Operation::Undo, undo.as_deref()).unwrap();
+    let Reply::Prepared(stage) = restored.prepare(&Fields::default()).unwrap() else { panic!() };
+    let (local, history) = restored.commit(&stage).unwrap();
+    assert!(local.settings.mode.is_none() && history.is_none());
 }
 
 #[tokio::test]
@@ -532,7 +603,7 @@ async fn linux_preferences_desktop_files_reject_swaps_and_undo_only_aaaa_without
         fs::write(&file, bytes).unwrap();
         let fresh = review();
         let Reply::Prepared(stage) = fresh.prepare(&form).unwrap() else { panic!() };
-        let applied = fresh.commit(&stage).unwrap();
+        let (applied, history) = fresh.commit(&stage).unwrap();
         let mut expected = original.clone();
         expected["dns.ipv6"] = aaaa.into();
         let read = || serde_json::from_slice::<serde_json::Value>(&fs::read(&settings).unwrap()).unwrap();
@@ -540,7 +611,7 @@ async fn linux_preferences_desktop_files_reject_swaps_and_undo_only_aaaa_without
         assert_eq!(applied.config.port, 8234);
         assert_eq!(&fs::read(&file).unwrap(), bytes);
         check_baseline();
-        let history = fresh.history(&applied.settings);
+        let history = history.unwrap();
         fs::remove_file(&file).unwrap();
         let outgoing = Plan::review(current(), vec!["mode".into(), "dns.ipv6".into()], &form, Operation::Push, None).unwrap();
         assert!(matches!(outgoing.prepare(&form), Ok(Reply::Uploaded)));
@@ -555,7 +626,8 @@ async fn linux_preferences_desktop_files_reject_swaps_and_undo_only_aaaa_without
         fs::remove_file(file).unwrap();
         let undo = Plan::review(current(), vec![], &Fields::default(), Operation::Undo, Some(&history)).unwrap();
         let Reply::Prepared(stage) = undo.prepare(&Fields::default()).unwrap() else { panic!() };
-        let restored = undo.commit(&stage).unwrap();
+        let (restored, consumed) = undo.commit(&stage).unwrap();
+        assert!(consumed.is_none());
         assert_eq!(read(), original);
         assert!(restored.settings.local("dns.ipv6").is_none());
         check_baseline();
@@ -657,17 +729,18 @@ async fn linux_preferences_https_rechecks_writes_and_undo_never_contacts_storage
             local.settings = dns::Settings::read(&local.settings_path).unwrap();
             let reviewed = Plan::review(local.clone(), vec!["mode".into()], &form, Operation::Pull, None).unwrap();
             let Reply::Prepared(stage) = reviewed.prepare(&form).unwrap() else { panic!("no local candidate") };
-            let adopted = reviewed.commit(&stage).unwrap();
+            let (adopted, undo) = reviewed.commit(&stage).unwrap();
             assert_eq!(adopted.settings.mode, Some(RoutingMode::Global));
             assert_eq!(adopted.settings.local("ipv6"), Some(&serde_json::Value::Bool(true)));
             assert_eq!(adopted.config.port, 7201);
-            let undo = reviewed.history(&adopted.settings);
+            let undo = undo.unwrap();
             local.settings = dns::Settings::read(&local.settings_path).unwrap();
             local.runtime = adopted.runtime;
             local.generation = local.runtime.policy_generation();
             let rollback = Plan::review(local, vec![], &Fields::default(), Operation::Undo, Some(&undo)).unwrap();
             let Reply::Prepared(stage) = rollback.prepare(&Fields::default()).unwrap() else { panic!("no undo") };
-            let restored = rollback.commit(&stage).unwrap();
+            let (restored, consumed) = rollback.commit(&stage).unwrap();
+            assert!(consumed.is_none());
             assert_eq!(restored.settings.mode, Some(RoutingMode::Rule));
             assert_eq!(restored.config.port, 7201);
             assert_eq!(push("rule").unwrap().prepare(&form).err(), Some(WRITTEN_STALE));

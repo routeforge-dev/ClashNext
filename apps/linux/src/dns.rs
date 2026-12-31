@@ -6,9 +6,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs::{DirBuilder, OpenOptions},
+    fs::{DirBuilder, File, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::{fd::AsRawFd, unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt}},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -279,9 +279,13 @@ impl Settings {
         let (config, runtime) = self.preview(format, source, pins)?;
         let bytes = serde_json::to_vec(&self.json()).map_err(|_| INVALID)?;
         if bytes.len() as u64 > LIMIT { return Err(INVALID); }
-        let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|_| "无法暂存应用设置。")?;
+        let directory = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(dir).map_err(|_| INVALID)?;
+        let m = directory.metadata().map_err(|_| INVALID)?;
+        let location = SettingsLocation { missing: 0, device: m.dev(), inode: m.ino() };
+        let bound = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+        let mut temp = tempfile::NamedTempFile::new_in(bound).map_err(|_| "无法暂存应用设置。")?;
         temp.write_all(&bytes).and_then(|_| temp.as_file().sync_all()).map_err(|_| "无法写入应用设置。")?;
-        Ok(Staged { temp, config, runtime, digest: Sha256::digest(&bytes).into() })
+        Ok(Staged { temp, _directory: directory, location, config, runtime, digest: Sha256::digest(&bytes).into() })
     }
 
     pub fn preview(&self, format: &str, source: &[u8], pins: &BTreeMap<String, String>)
@@ -345,9 +349,41 @@ pub struct Config {
     pub readback: Arc<std::collections::HashMap<&'static str, String>>,
 }
 
+// A new installation can lack the settings folder. Remember its nearest existing
+// ancestor without creating anything during preview. Only staging may create it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SettingsLocation {
+    missing: usize,
+    device: u64,
+    inode: u64,
+}
+
+impl SettingsLocation {
+    pub(crate) fn capture(path: &Path) -> Result<Self, &'static str> {
+        for (missing, parent) in path.ancestors().skip(1).enumerate() {
+            match parent.metadata() {
+                Ok(m) if m.is_dir() => return Ok(Self { missing, device: m.dev(), inode: m.ino() }),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                _ => return Err(CONFLICT),
+            }
+        }
+        Err(CONFLICT)
+    }
+
+    pub(crate) fn check(self, path: &Path) -> Result<(), &'static str> {
+        let parent = path.ancestors().nth(self.missing + 1).ok_or(CONFLICT)?;
+        let m = parent.metadata().map_err(|_| CONFLICT)?;
+        if !m.is_dir() || m.dev() != self.device || m.ino() != self.inode { return Err(CONFLICT); }
+        Ok(())
+    }
+}
+
 // A worker may prepare the candidate, but a cancelled review must never publish it.
 pub(crate) struct Staged {
     temp: tempfile::NamedTempFile,
+    // Drop after temp: even cancellation must unlink in the original directory.
+    _directory: File,
+    pub(crate) location: SettingsLocation,
     config: Config,
     runtime: Arc<ProxyRuntime>,
     digest: [u8; 32],
@@ -356,18 +392,23 @@ pub(crate) struct Staged {
 impl Staged {
     pub(crate) fn publish(self, path: &Path, expected: &Settings, check: impl FnOnce() -> Result<(), &'static str>)
         -> Result<Replacement, &'static str> {
-        let _lock = cn_client::runtime_config::lock_settings(path, None).map_err(|_| "设置文件正忙。")?;
-        if &Settings::read(path)? != expected || Settings::read(self.temp.path())?.revision != Some(self.digest) {
+        let location = self.location;
+        location.check(path)?;
+        let bound = self.temp.path().with_file_name(path.file_name().ok_or(INVALID)?);
+        let _lock = cn_client::runtime_config::lock_settings(&bound, None).map_err(|_| "设置文件正忙。")?;
+        if &Settings::read(&bound)? != expected || Settings::read(self.temp.path())?.revision != Some(self.digest) {
             return Err(CONFLICT);
         }
         check()?;
+        location.check(path)?;
         if expected.revision.is_some() {
-            self.temp.persist(path).map_err(|_| "无法写入应用设置。")?;
+            self.temp.persist(&bound).map_err(|_| "无法写入应用设置。")?;
         } else {
-            self.temp.persist_noclobber(path).map_err(|_| CONFLICT)?;
+            self.temp.persist_noclobber(&bound).map_err(|_| CONFLICT)?;
         }
         let unconfirmed = "写入后无法确认设置，未切换运行配置。请重新读取设置。";
-        let settings = Settings::read(path).map_err(|_| unconfirmed)?;
+        let settings = Settings::read(&bound).map_err(|_| unconfirmed)?;
+        location.check(path).map_err(|_| unconfirmed)?;
         if settings.revision != Some(self.digest) { return Err(unconfirmed); }
         Ok(Replacement { runtime: self.runtime, config: self.config, settings })
     }
