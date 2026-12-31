@@ -138,7 +138,7 @@ def capture_heading(name, expected, dark):
     print(f'{name}: {expected} px wordmark, open counters and clear dial verified', flush=True)
 
 
-def capture(name, dark, output=fixture.OUTPUT, density=2.25):
+def capture(name, dark, output=fixture.OUTPUT, density=2.25, *, regions=()):
     colors = [(21, 22, 28), (29, 31, 39)] if dark else [(246, 245, 240), (255, 255, 255)]
     if name.startswith('home-'):
         colors.append((214, 209, 25) if dark else (229, 223, 25))
@@ -150,6 +150,12 @@ def capture(name, dark, output=fixture.OUTPUT, density=2.25):
         if all(histogram.get(rgb, 0) > 10000 for rgb in colors):
             output.mkdir(exist_ok=True)
             (output / f'{name}.png').write_bytes(png)
+            for box, color, minimum in regions:
+                crop = frame.crop(box)
+                rgb = tuple(bytes.fromhex(color))
+                count = next((n for n, pixel in crop.getcolors(crop.width * crop.height) if pixel == rgb), 0)
+                if count < minimum:
+                    raise RuntimeError(f'Obscured region on {name}: {box} / {color}, pixels={count}')
             if name.startswith('home-'):
                 # The command strip and each of the six data underlines must be on the first screen.
                 series = ('5A8CFF', '2EC4C9', 'C9A86A', 'E64A8C', 'FF8A2A', '9B6BFF') if dark else (
@@ -170,7 +176,8 @@ def capture(name, dark, output=fixture.OUTPUT, density=2.25):
                 check_home_ink(frame, nodes, name, dark, density)
             return
         time.sleep(.5)
-    raise RuntimeError(f'Missing v4 surfaces for {name}')
+    counts = [histogram.get(rgb, 0) for rgb in colors]
+    raise RuntimeError(f'Missing v4 surfaces for {name}: pixels={counts}, size={frame.size}')
 
 
 def live_notice(node, mode):
@@ -732,11 +739,26 @@ def exercise_preference_cloud():
     click('读取并审阅偏好', scroll=True)
     app('无法核对远端偏好')
     app('节点 1 · 策略组 2 · 规则 3')
-    if private_file(settings) != before or any(n.get('password') == 'true' or
+    nodes = fixture.tree()
+    if private_file(settings) != before or any(n.get('password') == 'true' or n.get('class') == 'android.widget.EditText' or
             any(text in fixture.label(n) for text in ('syntheticfixture', 'preferences.cns', '确认拉取偏好', '撤销偏好导入'))
-            for n in fixture.tree()):
+            for n in nodes):
         raise RuntimeError('Rejected remote preference request changed local state or leaked authorization')
-    capture('preferences-remote-rejected', True, SYSTEM_CONTROLS)
+    # Check one unobscured result, not labels from different windows or a stale profile screenshot.
+    def region(label):
+        # The bottom tab follows the page heading in accessibility traversal.
+        node = next((n for n in reversed(nodes) if n.get('package') == fixture.PACKAGE and fixture.label(n).startswith(label)), None)
+        if node is None:
+            raise RuntimeError('Missing profile result region: ' + label)
+        return tuple(map(int, re.findall(r'\d+', node.get('bounds'))))
+    feedback = region('无法核对远端偏好')
+    counts = region('节点 1 · 策略组 2 · 规则 3')
+    tab = region('配置')
+    if not (feedback[1] < feedback[3] <= counts[1] < counts[3] <= tab[1] < tab[3]):
+        raise RuntimeError('Rejected review did not return to the profile above the navigation bar')
+    capture('preferences-remote-rejected', True, SYSTEM_CONTROLS,
+            regions=((feedback, 'ECEDEF', 12), (counts, 'A9ADB8', 12), (tab, 'D6D119', 1000)))
+    print('preference result: rejection, original profile and active navigation visible together', flush=True)
     print('preference cloud UI: inherited push blocked, S3 object form, masked WebDAV, unsafe target rejected and settings read back', flush=True)
 
 
