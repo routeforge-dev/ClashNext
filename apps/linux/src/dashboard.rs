@@ -2,7 +2,7 @@ use crate::dns;
 use crate::profile::modules::{self, Change as ModuleChange, Reply as ModuleReply};
 use crate::pins::{self, Kind, Pins, Scope};
 use crate::{desktop, listener::Listener, profile, service, system_proxy, tun_client};
-use cn_client::RuntimeSnapshotV2;
+use cn_client::{RuntimeGuard, RuntimeSnapshotV2};
 use cn_dataplane::runtime::ProxyRuntime;
 use cn_ir::edit::{clash_patch, clash_rules, EditError, RulePlan, EDIT_LIMIT};
 use cn_ir::model::RoutingMode;
@@ -849,6 +849,16 @@ impl ProxyLease {
     }
 }
 
+// A local listener stays up during enhanced mode. Its snapshot must never
+// stand in for the worker's first reading, or survive as a live one on stop.
+fn observed_guard(takeover: &cn_client::TakeoverSnapshotV2, running: bool, tun: bool) -> Option<RuntimeGuard> {
+    if !running { return None; }
+    if tun != takeover.tun_active || (!tun && !takeover.proxy_listening) {
+        return Some(RuntimeGuard::Unknown);
+    }
+    Some(takeover.guard())
+}
+
 enum AfterTun {
     Local,
     Disconnect,
@@ -1108,6 +1118,17 @@ impl Dashboard {
             TunHandoff::Unconfirmed => "增强模式退出未确认",
             TunHandoff::Idle => self.proxy.scope(self.listener_running(), self.tun.as_ref().map(|_| self.sample.takeover.tun_active)),
         }
+    }
+
+    fn guard_reading(&self) -> Option<RuntimeGuard> {
+        if !self.handoff.idle() || self.proxy == ProxyLease::Unconfirmed || self.starting {
+            return Some(RuntimeGuard::Unknown);
+        }
+        observed_guard(&self.sample.takeover, self.listener_running(), self.tun.is_some())
+    }
+
+    fn guard_label(&self) -> &'static str {
+        self.guard_reading().map_or("内核未连接", RuntimeGuard::label)
     }
 
     fn tun_status(&self) -> &'static str {
@@ -1420,10 +1441,12 @@ impl Dashboard {
         let pages: Vec<_> = hub::tray_routes().filter(|route| self.available(route.1))
             .map(|(section, _, label, key)| (section, label, key)).collect();
         let tun_available = self.tun.is_some() || tun_client::installed();
+        let guard = self.guard_reading();
         self.tray.publish(serde_json::json!({
             "dark": self.dark(), "running": running, "state": state, "listener": listener,
             "can_toggle": self.handoff.idle() && !pending && !self.starting && state != "正在连接" && (running || self.can_start()),
             "scope": self.takeover_scope(), "takeover_note": note, "mode": self.sample.mode,
+            "guard": guard.map_or("内核未连接", RuntimeGuard::label), "blocked": guard == Some(RuntimeGuard::Blocked),
             "offers_proxy": self.proxy_backend.is_supported() || self.proxy != ProxyLease::Off,
             "offers_tun": tun_available,
             "system-proxy": !pending && self.can_request_proxy(),
@@ -3770,7 +3793,8 @@ impl Dashboard {
             heading("TAKEOVER", "接管方式", 20),
             row![local, system].spacing(8),
             caption(scope),
-            caption("仅本地端口 │ 只转发手动填入监听地址的应用。系统代理 │ 仅支持桌面代理设置的应用，确认后生效。"),
+            caption("仅本地端口只转发手动指定的应用。系统代理仅影响遵守桌面设置的应用，确认后生效。"),
+            caption(format!("{} │ 不提供系统级断网保护。断开或退出后，系统可能直连。", self.guard_label())),
             caption(format!("增强模式 {} / DNS {} / 偏好：{}（不自动启用）", self.tun_status(),
                 enabled(self.sample.takeover.dns_enabled), self.preference.map(desktop::Preference::label).unwrap_or("读取失败"))),
         ];
@@ -4017,6 +4041,30 @@ mod source_tests {
         assert_eq!(ProxyLease::Off.scope(true, Some(true)), "增强模式");
         assert_eq!(ProxyLease::Active.scope(true, None), "系统代理");
         assert_eq!(ProxyLease::Unconfirmed.scope(true, None), "系统代理未确认");
+    }
+
+    #[tokio::test]
+    async fn guard_tracks_the_current_kernel_not_just_the_bound_port() {
+        use cn_dataplane::{Limits, MixedServer};
+        let ir = profile::parse("clash", profile::DEFAULT).unwrap();
+        let runtime = ProxyRuntime::from_profile(&ir).unwrap();
+        let server = MixedServer::bind_runtime(crate::listener::target(None, 0), runtime.clone(), Limits::default()).await.unwrap();
+        let read = || runtime.snapshot_v2_typed(false).takeover;
+        assert_eq!(observed_guard(&read(), true, false), Some(RuntimeGuard::Off));
+        runtime.set_kill_switch(true);
+        runtime.voluntary_disconnect();
+        assert_eq!(observed_guard(&read(), true, false), Some(RuntimeGuard::Armed));
+        runtime.trip_kill_switch("test");
+        let blocked = read();
+        assert!(blocked.proxy_listening);
+        assert_eq!(observed_guard(&blocked, true, false), Some(RuntimeGuard::Blocked));
+        assert_eq!(observed_guard(&blocked, true, true), Some(RuntimeGuard::Unknown));
+        assert_eq!(observed_guard(&runtime.snapshot_v2_typed(true).takeover, true, true), Some(RuntimeGuard::Blocked));
+        runtime.reset_kill_switch();
+        assert_eq!(observed_guard(&read(), true, false), Some(RuntimeGuard::Armed));
+        drop(server);
+        assert_eq!(observed_guard(&blocked, false, false), None);
+        assert_eq!(observed_guard(&read(), true, false), Some(RuntimeGuard::Unknown));
     }
 
     #[test]

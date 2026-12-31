@@ -1,7 +1,7 @@
 //! Diagnostics use the sampled clock. Never test a node or authorize traffic
 //! capture as a side effect of opening, refreshing or exporting this page.
 use super::*;
-use cn_client::RuntimeEventKind;
+use cn_client::{RuntimeEventKind, RuntimeGuard};
 use cn_rules::asn::LineVerdict;
 use iced::widget::column;
 use std::io::{self, Write};
@@ -45,7 +45,7 @@ impl Dashboard {
         let s = &self.sample;
         let health = s.nodes.values().filter_map(RuntimeNodeSnapshotV2::observed_health).reduce(|a, b| a && b);
         [ ("监听端口", self.listener.state.borrow().as_ref().map_or(Some(false), |addr| addr.map(|_| true))),
-          ("接管回读", Some(self.handoff.idle() && self.proxy != ProxyLease::Unconfirmed && !s.takeover.kill_switch_tripped)),
+          ("接管回读", self.guard_reading().map(|g| matches!(g, RuntimeGuard::Off | RuntimeGuard::Armed))),
           ("策略手选", Some(!self.pins.blocked())),
           ("已采样节点健康", health),
           ("接管偏好", Some(self.preference.is_ok())),
@@ -131,6 +131,7 @@ impl Dashboard {
         let exits = self.exit_counts();
         let mut report = format!("ClashNext {} │ {} ms UTC\n{}\n", env!("CARGO_PKG_VERSION"),
             self.sample.sampled_unix_ms, exits.label());
+        let _ = writeln!(report, "故障阻断 │ {}", self.guard_label());
         for (label, state) in self.health_checks(&exits) { let _ = writeln!(report, "{label} │ {}", status(state)); }
         for ((label, _), n) in LINES.into_iter().zip(line_counts(&self.sample.nodes)) {
             let _ = writeln!(report, "{label} │ {n}");
@@ -148,10 +149,20 @@ impl Dashboard {
         let results = self.health_checks(&self.exit_counts());
         let alerts = results.iter().filter(|item| item.1 == Some(false)).count();
         let missing = results.iter().filter(|item| item.1.is_none()).count();
+        let guard = self.guard_reading();
+        let warning = matches!(guard, Some(RuntimeGuard::Blocked | RuntimeGuard::Unknown));
+        let detail = match guard {
+            Some(RuntimeGuard::Blocked) => "此内核已阻断流量，含直连。排除故障后请在控制端重置。",
+            Some(RuntimeGuard::Unknown) => "请核对接管状态。仅凭端口监听无法确认流量是否放行。",
+            _ => "仅限当前内核。不提供系统级断网保护，退出后系统可能直连。",
+        };
         let mut tools = column![row![action("重新检查", Tone::Primary, Some(Message::Tick)),
             action("导出报告", Tone::Panel, Some(Message::DiagnosticExport)),
             caption(format!("采样 {} │ {}", daily::clock(self.sample.sampled_unix_ms), self.takeover_scope()))]
-            .spacing(8).align_y(Center), caption("报告仅含检查状态和线路统计，保存到主目录。")].spacing(6);
+            .spacing(8).align_y(Center),
+            caption("报告仅含检查状态和线路统计，保存到主目录。"),
+            row![status_chip(guard.map_or("内核未连接", RuntimeGuard::label), warning), caption(detail).width(Length::Fill)]
+                .spacing(10).align_y(Center)].spacing(6);
         if !self.diagnostic_note.is_empty() { tools = tools.push(caption(&self.diagnostic_note)); }
         let mut checks = column![Page::Diagnostics.tint(title(format!("检查结果 │ {alerts} 项需要看一眼 │ {missing} 项未测试"), 18))];
         let cols = if self.wide() { 3 } else { 1 };

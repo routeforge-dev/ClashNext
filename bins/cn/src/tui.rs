@@ -325,7 +325,7 @@ mod imp {
     use crate::live_cli::{
         block_on_cli, daily_window, dns_report, format_bytes, format_rate,
         format_total, mode_label, network_scope_label, node_exit, optional_count, probe_reading, sample_age, share, sparkline, success_rate,
-        traffic_chart, Breakdown, LiveClient, NodeExit, RuntimeGuard, UNSAMPLED as NA, UNSAVED_TRAFFIC,
+        traffic_chart, Breakdown, LiveClient, NodeExit, UNSAMPLED as NA, UNSAVED_TRAFFIC,
     };
     use cn_client::{series, ConnectionSnapshotV2, RouteTraceV2, RuntimeSnapshotV2};
     use crossterm::{
@@ -1088,7 +1088,7 @@ mod imp {
             phase => phase,
         };
         let mode = mode_label(&s.mode);
-        let status = RuntimeGuard::read(raw).label();
+        let status = s.takeover.guard().label();
         // A reachable controller and a bound listener do not mean that traffic
         // is flowing. Never describe the previous snapshot as live on reconnect.
         let command = match rect.width {
@@ -2540,8 +2540,8 @@ mod imp {
                     dns_enabled: true,
                     sniff_enabled: true,
                     fake_ip_pool: None,
-                    kill_switch: false,
-                    kill_switch_tripped: false,
+                    kill_switch: Some(false),
+                    kill_switch_tripped: Some(false),
                 },
                 dns_today: None,
                 dns_cache_entries: None,
@@ -2701,8 +2701,8 @@ mod imp {
         #[test]
         fn guard_readout_distinguishes_a_bound_port_from_a_live_traffic_path() {
             let mut sample = fixture_snapshot();
-            sample.takeover.kill_switch = true;
-            sample.takeover.kill_switch_tripped = true;
+            sample.takeover.kill_switch = Some(true);
+            sample.takeover.kill_switch_tripped = Some(true);
             let mut st = TuiState::new(sample.clone(), "local".into());
             for width in [38, 80, 120] {
                 let mut term = Terminal::new(TestBackend::new(width, 4)).unwrap();
@@ -2719,10 +2719,14 @@ mod imp {
                 let stale = read(&st);
                 assert!(stale.starts_with(" 上次快照：内核已阻断"), "{width} columns: {stale}");
                 let mut reset = sample.clone();
-                reset.takeover.kill_switch_tripped = false;
+                reset.takeover.kill_switch_tripped = Some(false);
                 st.update_snapshot(reset);
                 let current = read(&st);
                 assert!(current.contains("故障阻断待命") && !current.contains("已阻断") && !current.contains("上次快照"));
+                let mut old = serde_json::to_value(&sample).unwrap();
+                old["takeover"]["kill_switch_tripped"] = serde_json::json!("false");
+                st.update_snapshot(Sample::try_from(old).unwrap());
+                assert!(read(&st).contains("阻断状态未确认"));
             }
         }
 

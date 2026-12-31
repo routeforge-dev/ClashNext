@@ -59,6 +59,22 @@ def verify_caption(title, paper, label, size):
     assert overlap > .50, f'{label} does not match bundled HYTangMeiRen: {overlap:.2f}'
 
 
+def verify_guard(frame, light):
+    # The real local listener is running without a guard. Locate the chip
+    # below the tools and compare its entire label, not just the background.
+    left = 116 + (24 if frame.width - 116 >= 900 else 16)
+    chip = 'eceae2' if light else '262935'
+    fill = tuple(bytes.fromhex(chip))
+    for marked, group in groupby(range(70, 230), lambda y: frame.getpixel((left + 3, y)) == fill):
+        if not marked:
+            continue
+        rows = list(group)
+        if 14 <= len(rows) <= 21:
+            verify_caption(frame.crop((left + 3, rows[0], left + 81, rows[-1] + 1)), chip, '故障阻断关闭', 12)
+            return
+    raise AssertionError(f'No runtime guard reading at {frame.size}')
+
+
 def proxy_recovery(frame, light):
     # The recovery label must be complete and below the diagnostic, not behind
     # stale mode feedback or the fixed dock. Locate the real primary button.
@@ -358,7 +374,11 @@ def exercise(window, directory, theme, state):
                         verify_caption(hover.crop((x-16, y-51, x+16, y-31)), command, name, 12)
                 # Exercise the name itself when visible and the square otherwise.
                 mouse(x if main <= 940 else x+26, y)
-                capture(Path(scratch) / route, lambda im: tool_page(im, tool, x, y))
+                page = capture(Path(scratch) / route, lambda im: tool_page(im, tool, x, y))
+                if route == 'diagnostics' and width in (1217, 720):
+                    page.save(directory / f'guard-{width}-{theme}.png')
+                    verify_guard(page, light)
+                    print(f'{theme}: X11 {width} guard off confirmed on diagnostics')
             mouse(55, 100)
             capture(Path(scratch) / 'home', lambda im: selected(im, 100) and sampled_rates(im))
             print(f'{theme}: X11 {frame.size}, reached trace, speed, diagnostics and DNS')
