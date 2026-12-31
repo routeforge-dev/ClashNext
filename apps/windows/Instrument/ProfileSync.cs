@@ -16,18 +16,56 @@ namespace ClashNext.Instrument;
 public sealed partial class MainWindow
 {
     private sealed record SyncDestination(bool S3, string[] Options, string Id, string Label);
-    private (string Operation, string Target, string? Profile, string? Hash)? retrySync;
+    private sealed class StorageDenied : Exception { }
+    private ulong syncAuthorization;
+    private (string Operation, string Target, string? Profile, string? Hash, string? Account)? retrySync;
+
+    private void BindSyncForm()
+    {
+        foreach (var field in new[] { SyncTarget, DavUser, SyncRegion, SyncBucket, SyncKey, PreferenceObject })
+            field.TextChanging += (_, _) => SyncTargetEdited();
+        PathStyle.Checked += (_, _) => SyncTargetEdited();
+        PathStyle.Unchecked += (_, _) => SyncTargetEdited();
+        // Entering a different ID must never reuse the previous account's secrets.
+        // A retry still needs to let the user re-enter the ID after automatic clearing.
+        AccessId.PasswordChanging += (_, _) =>
+        {
+            syncAuthorization++;
+            StorageSecret.Password = VaultPassword.Password = "";
+        };
+        SyncTargetEdited();
+    }
+
+    private void ClearSyncSecrets()
+    {
+        syncAuthorization++;
+        AccessId.Password = StorageSecret.Password = VaultPassword.Password = "";
+        backupPrompt?.Hide();
+    }
+
+    private void SyncTargetEdited()
+    {
+        ClearSyncSecrets();
+        retrySync = null;
+        SyncRetry.Visibility = Visibility.Collapsed;
+        SyncReport.Text = remotePreferences ? "尚未同步偏好" : "尚未同步";
+        try { SyncDestinationLabel.Text = Destination().Label; }
+        catch (Exception error) when (error is ArgumentException or UriFormatException)
+        { SyncDestinationLabel.Text = remotePreferences ? "请填写独立的偏好文件地址或对象键。" : "请先填写有效的 HTTPS 存储目标。"; }
+    }
 
     private void SyncProviderChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (S3Fields == null || VaultPassword == null) return;
+        if (SyncReport == null) return;
         bool s3 = SyncProvider.SelectedIndex == 1;
-        S3Fields.Visibility = s3 ? Visibility.Visible : Visibility.Collapsed;
-        DavUser.Visibility = s3 ? Visibility.Collapsed : Visibility.Visible;
-        SyncTarget.Text = DavUser.Text = AccessId.Password = StorageSecret.Password = VaultPassword.Password = "";
-        retrySync = null;
-        SyncRetry.Visibility = Visibility.Collapsed;
-        SyncReport.Text = "尚未同步";
+        S3Fields.Visibility = Show(s3);
+        DavUser.Visibility = Show(!s3);
+        SyncTarget.Header = s3 ? "S3 端点（使用 AWS 区域地址时留空）" : "HTTPS 文件地址";
+        StorageSecret.Header = s3 ? "Secret Access Key" : "WebDAV 密码";
+        SyncTarget.Text = DavUser.Text = SyncRegion.Text = SyncBucket.Text = SyncKey.Text = PreferenceObject.Text = "";
+        PathStyle.IsChecked = false;
+        ShowSyncObject();
+        SyncTargetEdited();
     }
 
     private SyncDestination Destination()
@@ -35,6 +73,15 @@ public sealed partial class MainWindow
         bool s3 = SyncProvider.SelectedIndex == 1;
         string target = SyncTarget.Text.Trim(), user = DavUser.Text.Trim();
         string region = SyncRegion.Text.Trim(), bucket = SyncBucket.Text.Trim(), key = SyncKey.Text.Trim();
+        if (remotePreferences)
+        {
+            string name = PreferenceObject.Text.Trim();
+            if (s3 ? name == key : Uri.TryCreate(name, UriKind.Absolute, out var preferencesUri) &&
+                Uri.TryCreate(target, UriKind.Absolute, out var profileUri) && preferencesUri == profileUri)
+                throw new ArgumentException();
+            if (s3) key = name;
+            else target = name;
+        }
         if (s3 ? region.Length == 0 || bucket.Length == 0 || key.Length == 0 || key.IndexOfAny(['?', '#', '\\']) >= 0 :
             user.Length == 0 || user.Contains(':') || target.Length == 0) throw new ArgumentException();
         var origin = target.Length > 0 ? target : $"https://s3.{region}.amazonaws.com";
@@ -50,26 +97,42 @@ public sealed partial class MainWindow
         }
         else args.AddRange(["--target", target, "--username", user]);
         var digest = Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(string.Join("\0", args))));
-        return new(s3, args.ToArray(), digest, $"{(s3 ? "S3" : "WebDAV")} · {uri.IdnHost} · 对象 {digest[..12]}");
+        var host = uri.HostNameType == UriHostNameType.IPv6 ? $"[{uri.IdnHost}]" : uri.IdnHost;
+        if (!uri.IsDefaultPort) host += $":{uri.Port}";
+        return new(s3, args.ToArray(), digest, $"{(s3 ? "S3" : "WebDAV")} · {host} · 对象 {digest[..12]}");
     }
 
-    private static ProcessStartInfo SyncCommand(SyncDestination destination, string operation, string path,
-        string id, string secret, string password)
+    private static ProcessStartInfo SyncProcess(string provider, string operation, string path, string password)
     {
         var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "cn.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
         };
-        foreach (var arg in new[] { "sync", destination.S3 ? "s3" : "webdav", operation, "--profile", path }.Concat(destination.Options))
-            start.ArgumentList.Add(arg);
+        foreach (var arg in new[] { "sync", provider, operation, "--profile", path }) start.ArgumentList.Add(arg);
+        start.Environment.Remove("AWS_ACCESS_KEY_ID");
+        start.Environment.Remove("AWS_SECRET_ACCESS_KEY");
+        start.Environment.Remove("CN_WEBDAV_PASSWORD");
         start.Environment["CN_SYNC_PASSWORD"] = password;
+        return start;
+    }
+
+    private static ProcessStartInfo SyncCommand(SyncDestination destination, string operation, string path,
+        string id, string secret, string password)
+    {
+        var start = SyncProcess(destination.S3 ? "s3" : "webdav", operation, path, password);
+        AuthorizeStorage(start, destination, id, secret);
+        return start;
+    }
+
+    private static void AuthorizeStorage(ProcessStartInfo start, SyncDestination destination, string id, string secret)
+    {
+        foreach (var arg in destination.Options) start.ArgumentList.Add(arg);
         if (destination.S3)
         {
             start.Environment["AWS_ACCESS_KEY_ID"] = id;
             start.Environment["AWS_SECRET_ACCESS_KEY"] = secret;
         }
         else start.Environment["CN_WEBDAV_PASSWORD"] = secret;
-        return start;
     }
 
     private async Task<bool> ConfirmSync(string summary, string operation)
@@ -77,11 +140,16 @@ public sealed partial class MainWindow
         var dialog = new ContentDialog
         {
             XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
-            Title = operation switch { "compare" => "远端对照 · 只读", "undo" => "撤销上次采用？", _ => "采用远端配置？" },
+            Title = operation switch
+            {
+                "compare" => "远端对照 · 只读", "undo" => "撤销上次采用？",
+                "file" => "从加密备份恢复？", "file-undo" => "撤销本次文件恢复？", _ => "采用远端配置？"
+            },
             Content = new ScrollViewer { MaxHeight = 360, Content = new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap } },
-            PrimaryButtonText = operation switch { "compare" => "", "undo" => "仅恢复本机", _ => "确认采用" },
+            PrimaryButtonText = operation switch { "compare" => "", "undo" or "file-undo" => "仅恢复本机", _ => "确认采用" },
             CloseButtonText = operation == "compare" ? "关闭" : "取消", DefaultButton = ContentDialogButton.Close
         };
+        if (operation is "file" or "file-undo") return await ShowBackupPrompt(dialog);
         return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
@@ -93,11 +161,12 @@ public sealed partial class MainWindow
     private async Task RunSync(string operation, Func<ProcessStartInfo, Task<string>> send,
         Func<string, Task<bool>>? confirm = null)
     {
+        if (remotePreferences) { ClearSyncSecrets(); return; }
         var retry = retrySync;
         retrySync = null;
         SyncRetry.Visibility = Visibility.Collapsed;
         string id = AccessId.Password, secret = StorageSecret.Password, password = VaultPassword.Password;
-        AccessId.Password = StorageSecret.Password = VaultPassword.Password = "";
+        ClearSyncSecrets();
         if (!SyncOffline) { SyncReport.Text = "请先断开连接并恢复系统代理。"; return; }
         if (DnsDirty || dnsUnreadable) { SyncReport.Text = "请先在设置中处理本机覆写。"; return; }
         var selected = profilePath;
@@ -107,11 +176,16 @@ public sealed partial class MainWindow
         var settings = dns;
         SyncDestination destination;
         try { destination = Destination(); }
-        catch (ArgumentException) { SyncReport.Text = "请填写存储目标。仅支持 HTTPS，地址不能含认证信息、查询或片段。"; return; }
+        catch (Exception error) when (error is ArgumentException or UriFormatException)
+        { SyncReport.Text = "请填写存储目标。仅支持 HTTPS，地址不能含认证信息、查询或片段。"; return; }
+        // The persistent slot excludes S3 credentials; a one-shot retry must
+        // nevertheless be bound to the account that authorized the first request.
+        string? Account() => destination.S3 ? Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(id))) : null;
         if (operation == "retry")
         {
-            if (retry is not { } prior || prior.Target != destination.Id || prior.Profile != selected || prior.Hash != reviewed)
-            { SyncReport.Text = "目标或配置已变化，请重新选择同步操作。"; return; }
+            if (retry is not { } prior || prior.Target != destination.Id || prior.Profile != selected ||
+                prior.Hash != reviewed || prior.Account != Account())
+            { SyncReport.Text = "目标、账号或配置已变化，请重新选择同步操作。"; return; }
             operation = prior.Operation;
         }
         if (operation != "undo" && (secret.Length == 0 || password.Length == 0 || destination.S3 && id.Length == 0))
@@ -133,7 +207,7 @@ public sealed partial class MainWindow
             try { return await send(SyncCommand(destination, action, path, id, secret, password)); }
             catch (Exception error) when (error is IOException or InvalidDataException or OperationCanceledException or System.ComponentModel.Win32Exception)
             {
-                retrySync = (operation, destination.Id, selected, reviewed);
+                retrySync = (operation, destination.Id, selected, reviewed, Account());
                 throw;
             }
         }
@@ -217,6 +291,12 @@ public sealed partial class MainWindow
             }
             finally { if (profilePath != review) ReleaseCache(review); }
         }
+        catch (StorageDenied)
+        {
+            // The one-shot credentials were already cleared on dispatch. Never
+            // offer the previous push or confirmation as a network retry.
+            SyncReport.Text = "存储服务拒绝访问。请核对账号和权限，重新填写凭据。若刚才推送，请先检查状态。";
+        }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException
             or ArgumentException or OperationCanceledException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
         {
@@ -230,9 +310,16 @@ public sealed partial class MainWindow
         }
     }
 
-    private static async Task<string> SyncStatus(ProcessStartInfo start)
+    private static async Task<string> SyncStatus(ProcessStartInfo start) =>
+        (string?)(await SyncResponse(start))["status"] ?? throw new InvalidDataException();
+
+    private static async Task<JsonObject> SyncResponse(ProcessStartInfo start)
     {
         using var child = Process.Start(start) ?? throw new IOException();
+        start.Environment.Remove("CN_SYNC_PASSWORD");
+        start.Environment.Remove("CN_WEBDAV_PASSWORD");
+        start.Environment.Remove("AWS_ACCESS_KEY_ID");
+        start.Environment.Remove("AWS_SECRET_ACCESS_KEY");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         try
         {
@@ -242,10 +329,12 @@ public sealed partial class MainWindow
             string output = await stdout, error = await stderr;
             if (child.ExitCode != 0)
             {
-                if (error.Contains("sync conflict:") || error.Contains("vault revision conflict")) return "conflict";
+                if (error.TrimEnd() == "cn: unauthorized sync request") throw new StorageDenied();
+                if (error.Contains("sync conflict:") || error.Contains("vault revision conflict"))
+                    return new JsonObject { ["status"] = "conflict" };
                 throw new InvalidDataException();
             }
-            return (string?)JsonNode.Parse(output)?["status"] ?? throw new InvalidDataException();
+            return JsonNode.Parse(output)?.AsObject() ?? throw new InvalidDataException();
         }
         finally
         {
