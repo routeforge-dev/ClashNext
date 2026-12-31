@@ -98,8 +98,10 @@ my-backups --key prefs.cns` for network storage. Use the provider credentials
 and TLS options above. Files are create-only; choose a new name for each push.
 A network update requires the same key set and a fresh preview of the existing
 object. A changed account, target, version, ciphertext, selection or local edit
-invalidates confirmation. A refused or interrupted write may have reached the
-provider: preview again. An identical snapshot is not uploaded twice. This
+invalidates confirmation. Before reporting `pushed`, the client reads the
+object back and checks both the encrypted bytes and the new strong ETag.
+A refused or interrupted write may have reached the provider: preview again.
+An identical snapshot is not uploaded twice. This
 manual exchange does not update a profile checkpoint or store a plaintext copy
 of the remote preferences.
 
@@ -114,7 +116,8 @@ Use **返回配置同步** for profile actions. Switching modes clears credentia
 
 ## Data and conflicts
 
-WebDAV and S3 upload only encrypted Clash YAML (up to 16 MiB with the CLI).
+WebDAV and S3 store profiles and selected preferences in separate encrypted
+objects. Profile uploads contain Clash YAML (up to 16 MiB with the CLI).
 Native clients and standalone documents require a profile of at most 8 MiB.
 The provider can observe the object name, size and access times.
 Sync credentials are never injected into YAML. Profiles with inline passwords,
