@@ -80,7 +80,8 @@ find_tray() {
   for attempt in {1..60}; do
     items=$(gdbus call --session --dest "$watcher" --object-path /StatusNotifierWatcher \
       --method org.freedesktop.DBus.Properties.Get "$watcher" RegisteredStatusNotifierItems)
-    tray_id=$(sed -n "s|.*'\\([^']*/[^']*clashnext\\)'.*|\\1|p" <<< "$items")
+    tray_id=$(tr ',' '\n' <<< "$items" | sed -n "s|.*'\\([^']*/[^']*clashnext\\)'.*|\\1|p" |
+      awk -v old="${1:-}" '$0 != old && !found {print; found=1}')
     if [[ -n $tray_id && $tray_id != "${1:-}" ]]; then
       tray_bus=${tray_id%%/*}
       tray_path=/${tray_id#*/}
@@ -290,6 +291,27 @@ expect_menu '已连接 / 系统代理 / 全局' '已把系统代理指向'
 [[ $(proxy_mode) == "'manual'" ]]
 jq -e '.active == true and .backend == "gnome"' "$proxy_journal" >/dev/null
 [[ $("${proxy_env[@]}" gsettings get org.gnome.system.proxy.http host) == "'127.0.0.1'" ]]
+# A second real window must not mistake the live owner's journal for a crash.
+# Even its explicit recovery button must leave the first window untouched.
+cp "$proxy_journal" "$work/live-owner.json"
+(
+  previous_tray=$tray_id
+  "${proxy_env[@]}" "$binary" --listen 127.0.0.1:0 &
+  app=$!
+  trap 'kill "$app" 2>/dev/null || true; wait "$app" || [[ $? == 143 ]]' EXIT
+  activate_window '^ClashNext$'
+  find_tray "$previous_tray"
+  expect_menu '未连接 / 系统代理未确认 / 全局' '无法锁定接管记录' light
+  read -r retry_x retry_y <<< "$recovery_point"
+  xdotool mousemove --window "$window" "$retry_x" "$retry_y" click 1
+  expect_menu '未连接 / 系统代理未确认 / 全局' '恢复系统代理失败' light
+  cp "$out/proxy-unconfirmed-light.png" "$out/proxy-other-owner-light.png"
+  cmp "$proxy_journal" "$work/live-owner.json"
+  [[ $(proxy_mode) == "'manual'" ]]
+)
+xdotool windowactivate --sync "$window"
+expect_menu '已连接 / 系统代理 / 全局' '已把系统代理指向'
+echo 'LXQt live owner: second window and explicit retry preserved the active GNOME proxy and journal.'
 # A tray disconnect opens the same decision as the overview. Escape must
 # leave the listener, desktop proxy and recovery journal untouched.
 menu_click '启停窗口本地核心 / 断开连接'
