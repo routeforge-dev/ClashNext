@@ -130,6 +130,7 @@ jobs:
             done
             exit "$result"
           fi
+          python3 -I .github/scripts/preference_return.py MACOS "target/$APPLE_TARGET/debug/cn" "$RUNNER_TEMP/menu-frames"
           for theme in light dark; do
             for view in menu disconnect-question cancelled-window stopped-menu stopped-window reconnected-menu reconnected-window traffic-week node-selection-0 node-selection-1 node-selection-2; do
               png=$(jq -er --arg prefix "$view-${theme}_" '
@@ -293,6 +294,7 @@ jobs:
       - name: Launch iOS app in simulator
         if: env.APPLE_TARGET == 'aarch64-apple-ios-sim' && !inputs.widget_only
         run: |
+          CARGO_PROFILE_DEV_DEBUG=0 cargo +stable build --locked -p cn --bin cn
           mkdir -p "$RUNNER_TEMP/screens"
           for family in iPhone iPad; do
             # Exclude large iPads that already use the wide workbench in portrait.
@@ -307,6 +309,7 @@ jobs:
             xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-iOS -destination "id=$device" -derivedDataPath "$RUNNER_TEMP/derived" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$family.xcresult" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test || result=$?
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$family.xcresult" --output-path "$RUNNER_TEMP/screens/$family"
             if (( result != 0 )); then exit "$result"; fi
+            python3 -I .github/scripts/preference_return.py "$family" target/debug/cn "$RUNNER_TEMP/screens/$family"
             for theme in light dark; do
               # XCTest captures after the import action is hittable or a listener is reported.
               frames="$RUNNER_TEMP/screens/$family"

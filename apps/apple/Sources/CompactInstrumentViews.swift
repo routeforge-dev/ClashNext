@@ -225,6 +225,10 @@ struct CompactPhoneInstrumentView: View {
                             .id(index)
                     }
                     .scrollDismissesKeyboard(.interactively)
+                    .environment(\.revealSyncField, { id in
+                        // The custom toolbar and tab strip are outside this viewport.
+                        scroll.scrollTo(id, anchor: .top)
+                    })
                     .id(index == 4 ? store.selectedSection.rawValue : String(index))
                     .onChange(of: store.selectedSection, initial: true) { _, section in
                         if index == 0 && returnToConnection { scroll.scrollTo("home-connection", anchor: .center) }
