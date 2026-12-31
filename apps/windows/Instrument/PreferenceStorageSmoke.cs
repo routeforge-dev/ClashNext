@@ -188,12 +188,14 @@ public sealed partial class MainWindow
                     Check(SyncReport.Text.Contains("存储凭据") && requests == 0, "button bypassed authorization");
                     await Run(true, () => Task.FromResult(false));
                     Check(puts == 0 && SyncReport.Text.Contains("已取消"), "cancelled push wrote an object");
+                    int before = requests;
                     await Run(true, Accept);
                     Check(puts == 1 && SyncReport.Text.Contains("已核对"), "initial push or readback");
+                    Check(requests == before + 4, "expected one preview, one recheck, one PUT and one verified readback");
                     await Run(true, Reject);
                     Check(puts == 1 && SyncReport.Text.Contains("一致"), "unchanged push");
                     SetLocal(local);
-                    int before = requests;
+                    before = requests;
                     await Run(false, () =>
                     {
                         if (s3)
