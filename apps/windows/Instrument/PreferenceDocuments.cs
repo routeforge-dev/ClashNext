@@ -2,9 +2,11 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using ClashNext.Windows;
+using Microsoft.Win32.SafeHandles;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -13,7 +15,32 @@ namespace ClashNext.Instrument;
 public sealed partial class MainWindow
 {
     private sealed record PreferenceChange(string Key, string? Before, string After);
-    private sealed record PreferenceHistory(string Revision, PreferenceChange[] Changes);
+    private sealed record PreferenceHistory(SettingsFolderId Folder, string Revision, PreferenceChange[] Changes);
+
+    // FILE_ID_INFO: the volume serial number followed by a 128-bit file ID.
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct SettingsFolderId(ulong Volume, ulong Low, ulong High);
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle OpenSettingsFolder(string directory, uint access, FileShare share,
+        IntPtr security, FileMode mode, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", ExactSpelling = true, SetLastError = true)]
+    private static extern bool ReadSettingsFolder(SafeFileHandle handle, int kind, out SettingsFolderId info, uint size);
+
+    // Keep the original directory from being renamed during the actual save,
+    // not while the user is deciding. A copied file has the same content hash.
+    private SafeFileHandle HoldSettingsFolder(out SettingsFolderId id)
+    {
+        const uint readAttributes = 0x80, backupSemantics = 0x02000000;
+        const int fileIdInfo = 18;
+        var handle = OpenSettingsFolder(Path.GetDirectoryName(DnsFile)!, readAttributes, FileShare.ReadWrite,
+            IntPtr.Zero, FileMode.Open, backupSemantics, IntPtr.Zero);
+        if (!handle.IsInvalid && ReadSettingsFolder(handle, fileIdInfo, out id, (uint)Marshal.SizeOf<SettingsFolderId>()))
+            return handle;
+        handle.Dispose();
+        throw new InvalidDataException();
+    }
     private PreferenceHistory? previousPreferences;
     private bool remotePreferences;
 
@@ -226,6 +253,7 @@ public sealed partial class MainWindow
             using var media = push || target == null ? null : await OpenBackup(target,
                 ((string?)preview["vault_sha256"] ?? throw new InvalidDataException()).ToUpperInvariant());
             Check();
+            using var folder = HoldSettingsFolder(out var folderId);
             var report = await Exchange(revision);
             if (!JsonNode.DeepEquals(chosen, report["selected"]) || (bool?)report["applied"] != false ||
                 (string?)report["status"] != (push ? "pushed" : "saved")) throw new InvalidDataException();
@@ -251,7 +279,7 @@ public sealed partial class MainWindow
             LoadDns();
             if (dnsUnreadable || !dns.HasSameValues(expected)) throw new InvalidDataException();
             reviewedDns = check;
-            previousPreferences = new(SyncSlot.Hash(DnsFile, 65536), changes);
+            previousPreferences = new(folderId, SyncSlot.Hash(DnsFile, 65536), changes);
             result.Text = $"已保存并回读 {keys.Length} 项偏好，下次连接生效。";
         }
         catch (StorageDenied)
@@ -292,10 +320,16 @@ public sealed partial class MainWindow
                 if (!ReferenceEquals(history, previousPreferences) || SyncSlot.Hash(DnsFile, 65536) != history.Revision)
                     throw new InvalidDataException();
             }
-            Check();
+            using (HoldSettingsFolder(out var current))
+            {
+                if (current != history.Folder) throw new InvalidDataException();
+                Check();
+            }
             if (!await (confirm != null ? confirm() : ReviewPreferences(history.Changes, "撤销", undo: true)))
             { PreferenceReport.Text = "已取消撤销。"; return; }
             using var source = File.OpenRead(path);
+            using var folder = HoldSettingsFolder(out var confirmed);
+            if (confirmed != history.Folder) throw new InvalidDataException();
             Check();
             var next = local;
             foreach (var change in history.Changes) next = next.Edit(change.Key, change.Before);
@@ -312,6 +346,6 @@ public sealed partial class MainWindow
             PreferenceReport.Text = "已撤销偏好导入，下次连接生效。";
         }
         catch (Exception error) when (BackupFailure(error))
-        { PreferenceReport.Text = "未确认撤销。请核对本机设置和当前配置，未访问原备份。"; }
+        { PreferenceReport.Text = "未确认撤销。请核对本机设置目录、设置和当前配置，未访问原备份。"; }
     }
 }
