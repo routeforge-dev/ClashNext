@@ -230,6 +230,8 @@ async fn preference_webdav_and_s3_bind_account_ciphertext_and_etag_without_blind
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("https://{}", server.local_addr().unwrap());
         let target = format!("{origin}/devices/selected.cns");
+        let local_path = dir.join("right.json");
+        const NEWER: &str = r#"{"mode":"direct","dns.ipv6":false,"mixed-port":8103}"#;
         let task = tokio::spawn(async move {
             let mut requests = vec![("GET", 404, 0), ("GET", 404, 0)];
             if !s3 { requests.push(("PROPFIND", 207, 0)); }
@@ -248,6 +250,8 @@ async fn preference_webdav_and_s3_bind_account_ciphertext_and_etag_without_blind
                 ("GET", 200, 7), ("GET", 200, 7), ("PUT", 200, 8), ("reseal", 200, 8), // same plaintext, other bytes
                 ("GET", 200, 8), ("GET", 200, 8), ("committed", 412, 9), ("GET", 200, 9), // lost acknowledgement
                 ("GET", 200, 9), ("GET", 200, 9), ("PUT", 200, 9), // reused revision
+                ("GET", 200, 9), ("GET", 200, 9), ("PUT", 200, 10), ("local-edit", 200, 10),
+                ("GET", 200, 10), // preview the newer edit, do not upload it automatically
             ]);
             let mut stored = Vec::new();
             for (step, code, version) in requests {
@@ -258,6 +262,7 @@ async fn preference_webdav_and_s3_bind_account_ciphertext_and_etag_without_blind
                         "GET"
                     }
                     "committed" => "PUT",
+                    "local-edit" => "GET",
                     method => method,
                 };
                 let mut stream = BufReader::new(tls.accept(server.accept().await.unwrap().0).await.unwrap());
@@ -265,6 +270,7 @@ async fn preference_webdav_and_s3_bind_account_ciphertext_and_etag_without_blind
                 while !head.ends_with("\r\n\r\n") { assert_ne!(stream.read_line(&mut head).await.unwrap(), 0); }
                 let path = if method == "PROPFIND" { "/devices/" } else { "/devices/selected.cns" };
                 assert!(head.starts_with(&format!("{method} {path} HTTP/1.1\r\n")));
+                if step == "local-edit" { fs::write(&local_path, NEWER).unwrap(); }
                 assert!(head.contains(if s3 { "Authorization: AWS4-HMAC-SHA256 " } else { "Authorization: Basic " }));
                 if method == "PUT" {
                     let condition = if version == 1 { "If-None-Match: *".to_owned() } else {
@@ -327,6 +333,13 @@ async fn preference_webdav_and_s3_bind_account_ciphertext_and_etag_without_blind
         assert!(send("left.json", false).as_str().unwrap().contains("object changed"));
         assert_eq!(send("right.json", true)["status"], "pushed");
         assert!(send("left.json", false).as_str().unwrap().contains("strong ETag"));
+        let raced = send("right.json", false);
+        assert!(raced.as_str().unwrap().contains("snapshot written but local inputs changed"));
+        assert_eq!(fs::read_to_string(dir.join("right.json")).unwrap(), NEWER);
+        let fresh = push("right.json", None, true);
+        assert_eq!(fresh["before"], json!({"mode":"rule","dns.ipv6":false}));
+        assert_eq!(fresh["selected"], json!({"mode":"direct","dns.ipv6":false}));
+        assert_eq!(fresh["changed"], true);
         task.await.unwrap();
         unchanged(dir);
     }

@@ -145,9 +145,12 @@ A network update requires the same key set and a fresh preview of the existing
 object. A changed account, target, version, ciphertext, selection or local edit
 invalidates confirmation. Before reporting `pushed`, the client reads the
 object back and checks both the encrypted bytes and the new strong ETag.
-A refused or interrupted write may have reached the provider: preview again.
-An identical snapshot is not uploaded twice. This
-manual exchange does not update a profile checkpoint or store a plaintext copy
+If the CLI reports that the snapshot was written but the local inputs changed
+or became unavailable, the destination holds the version you reviewed. Check
+the newer local edits, then preview again before sending another version.
+A refused or interrupted write may also have reached the provider: preview again.
+An identical snapshot is not uploaded twice. This manual exchange does not
+update a profile checkpoint or store a plaintext copy
 of the remote preferences.
 
 ## Data and conflicts
