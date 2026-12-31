@@ -82,9 +82,15 @@ public sealed partial class MainWindow
         return path;
     }
 
-    private Task<CertificateSnapshot> ManageCertificate(CertificateSnapshot? reviewed = null) => Task.Run(async () =>
+    private const string CertificateExpired = "证书确认已失效。请刷新状态后重新核对。";
+    private sealed record CertificateApproval(CertificateSnapshot Identity, int Page, long Opened)
     {
-        byte[] request = reviewed switch
+        public bool Valid(int page, long now) => page == Page && now >= Opened && now - Opened < 60_000;
+    }
+
+    private Task<CertificateSnapshot> ManageCertificate(CertificateApproval? approval = null) => Task.Run(async () =>
+    {
+        byte[] request = approval?.Identity switch
         {
             null => "{\"op\":\"status\"}"u8.ToArray(),
             { State: "uninitialized" } => "{\"op\":\"init\"}"u8.ToArray(),
@@ -94,7 +100,11 @@ public sealed partial class MainWindow
         };
         try
         {
-            var result = await CnTool.ToolInput(request, "mitm", "manage", "--state-dir", CertificateDirectory());
+            var directory = CertificateDirectory();
+            // The worker may have been queued, or the window deactivated during path validation.
+            if (approval != null && !approval.Valid(certificatePage, Environment.TickCount64))
+                return new CertificateSnapshot("expired");
+            var result = await CnTool.ToolInput(request, "mitm", "manage", "--state-dir", directory);
             return CertificateSnapshot.Parse(result);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or
@@ -103,7 +113,8 @@ public sealed partial class MainWindow
     });
 
     private CertificateSnapshot? certificateReview;
-    private int certificatePage;
+    private volatile int certificatePage;
+    private ContentDialog? certificateDialog;
 
     private void RenderCertificate(CertificateSnapshot? snapshot, string note = "", bool allowRevoke = false)
     {
@@ -120,6 +131,7 @@ public sealed partial class MainWindow
     private void ResetCertificateReview()
     {
         certificatePage++;
+        if (certificateDialog is { IsLoaded: true } dialog) dialog.Hide();
         RenderCertificate(null);
     }
 
@@ -137,13 +149,14 @@ public sealed partial class MainWindow
     private async void ChangeCertificateClick(object sender, RoutedEventArgs e) =>
         await ChangeCertificate(async dialog => await dialog.ShowAsync() == ContentDialogResult.Primary);
 
-    private Task ChangeCertificate(Func<ContentDialog, Task<bool>> confirm) => Action(async () =>
+    private Task ChangeCertificate(Func<ContentDialog, Task<bool>> confirm, Func<long>? clock = null) => Action(async () =>
     {
         int page = certificatePage;
         if (!OnCertificatePage(page) || certificateReview is not { ChangeLabel: not null } reviewed) return;
         bool revoke = reviewed.State == "ready";
         string prompt = revoke ? "请核对要撤销的完整指纹。撤销不会移除 Windows 中已有的信任。" :
             "仅在本机创建证书，不会安装、启用证书或解密流量。";
+        prompt += " 请在 60 秒内确认。";
         if (reviewed.Fingerprint != null)
             prompt += $"\n\n{(revoke ? "当前" : "上次撤销的")}证书 SHA-256\n{reviewed.Fingerprint}";
         var dialog = new ContentDialog
@@ -153,10 +166,17 @@ public sealed partial class MainWindow
             Content = new TextBlock { Text = prompt, TextWrapping = TextWrapping.Wrap },
             PrimaryButtonText = revoke ? "确认撤销" : "确认创建", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
         };
-        if (!await confirm(dialog) || !OnCertificatePage(page)) return;
+        long Now() => clock?.Invoke() ?? Environment.TickCount64;
+        var approval = new CertificateApproval(reviewed, page, Now());
+        certificateDialog = dialog;
+        try { if (!await confirm(dialog) || !OnCertificatePage(page)) return; }
+        finally { certificateDialog = null; }
+        if (!approval.Valid(certificatePage, Now())) { RenderCertificate(null, CertificateExpired); return; }
         RenderCertificate(null);
         CertificateStatus.Text = "正在更新并核对本机证书…";
-        var result = await ManageCertificate(reviewed);
+        var result = await ManageCertificate(approval);
+        if (!OnCertificatePage(page)) return;
+        if (result.State == "expired") { RenderCertificate(null, CertificateExpired); return; }
         var current = await ManageCertificate();
         if (!OnCertificatePage(page)) return;
         RenderCertificateChange(reviewed, result, current);

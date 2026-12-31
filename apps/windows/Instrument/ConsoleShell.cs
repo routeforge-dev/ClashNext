@@ -363,6 +363,7 @@ public sealed partial class MainWindow
         {
             nodePage = 0;
             if (currentPage == "profiles") ClearSyncSecrets();
+            if (currentPage is "settings" or "mitm") ResetCertificateReview();
         }
         currentPage = (string)destination.Tag;
         var page = Pages.Single(p => p.Id == currentPage);
@@ -393,7 +394,6 @@ public sealed partial class MainWindow
         PageLabel.Text = page.English == page.Title ? "" : page.English;
         PageLabel.Visibility = Show(PageLabel.Text.Length != 0);
         Heading.Foreground = PageLabel.Foreground = DestinationInk(currentPage);
-        if (currentPage is not ("settings" or "mitm")) ResetCertificateReview();
         if (currentPage is "policies" or "settings") ReopenDns();
         foreach (Button tool in DockTools.Children)
             tool.Style = ConsoleStyle((string)tool.Tag == currentPage ? "DockCurrent" : "DockAction");

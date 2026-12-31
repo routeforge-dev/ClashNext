@@ -80,6 +80,8 @@ Both the creation result and a fresh status check must confirm the same new fing
 
 Before selecting **确认撤销**, compare the entire fingerprint. Revocation does not remove trust previously granted in Windows.
 
+Confirm within 60 seconds. If the window loses focus, you switch pages or the operation waits too long to start, select **刷新状态** and review the identity again.
+
 ## Per-user proxy ownership
 
 **Enable user proxy** opens a confirmation displaying the bound endpoint. The guard snapshots the current user’s default WinINet LAN flags and exact server string, including protocol-specific mappings. It writes a current-user DPAPI recovery record before setting those two options. The PAC URL, bypass list and dial-up entries remain outside the write set. The scope excludes WinHTTP, TUN, services and machine proxy policy.
