@@ -87,7 +87,11 @@ pub(crate) fn run(mut args: Args) -> Result<Value, String> {
         edit.check()?;
         ("unchanged", snapshot.fingerprint)
     } else if push {
-        ("pushed", Some(snapshot.upload(&selected, || edit.check())?))
+        let written = snapshot.upload(&selected, || edit.check())?;
+        // The settings locks do not cover external editors or a provider refresh.
+        // A valid remote receipt describes the snapshot, not subsequent local edits.
+        edit.check().map_err(|_| "preference snapshot written but local inputs changed or are unavailable; preview again")?;
+        ("pushed", Some(written))
     } else {
         edit.publish(&local)?;
         ("saved", snapshot.fingerprint)
