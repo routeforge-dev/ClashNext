@@ -20,12 +20,12 @@ struct ClashNextApp: App {
     }
 
     private var menuStatus: String {
-        let selected = "ClashNext / \(store.takeoverMethod.title) / \(store.connectionPhase.label)"
+        let selected = "ClashNext / \(store.takeoverMethod.title) / \(store.connectionReadout)"
         // A shortcut can bring up the VPN independently of the selected local listener.
         if store.takeoverMethod != .tun, let status = store.vpnStatus {
             let tunnel = TunnelPhase(status: status)
             if tunnel.isActive || tunnel == .disconnecting {
-                return "\(selected) / 系统 VPN / \(tunnel.title)"
+                return "\(selected) / \(store.systemTunnelStatusLabel)"
             }
         }
         return selected
@@ -67,7 +67,9 @@ struct ClashNextApp: App {
                 .renderingMode(.template)
                 .accessibilityLabel(menuRate ? "\(status) / 下载 \(rate)" : status)
                 .accessibilityIdentifier("clashnext-status-item")
-            if menuRate { Text(rate).instrumentReading(.body).accessibilityHidden(true) }
+            if store.kernelBlock == .blocked {
+                Text("已阻断").font(InstrumentType.text(.body)).accessibilityHidden(true)
+            } else if menuRate { Text(rate).instrumentReading(.body).accessibilityHidden(true) }
         }
         .menuBarExtraStyle(.window)
         #endif

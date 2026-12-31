@@ -921,6 +921,9 @@ final class InspectorTests: XCTestCase {
         }
         XCTAssertEqual(badge.label, endpointBefore)
         XCTAssertEqual(app.buttons.matching(identifier: "toggle-local-runtime").count, 1)
+        let connection = app.staticTexts["connection-state"].firstMatch
+        XCTAssertEqual(connection.label, "已连接")
+        XCTAssertFalse(app.staticTexts["kernel-block-warning"].exists)
         if !wide {
             let frame = disconnect.frame
             XCTAssertTrue(app.frame.contains(frame))
@@ -959,6 +962,7 @@ final class InspectorTests: XCTestCase {
             capture("Reconnect-not-ready", app: app)
             return XCTFail("No enabled reconnect switch at \(toggle.frame)")
         }
+        XCTAssertEqual(connection.label, "未连接")
         connect.tap()
         XCTAssertTrue(badge.waitForExistence(timeout: 10))
         XCTAssertTrue(badge.label.hasPrefix("本地监听地址 127.0.0.1:"))
@@ -971,6 +975,21 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(toggle.label, "断开")
         capture("Portable-reconnected", app: app)
         print("CN_SWITCH_GEOMETRY_SINGLE_DISCONNECT_RECONNECT_OK")
+
+        try selectTab("配置", in: app)
+        try tapEnabled("更多", in: app)
+        try tapEnabled("phone-tool-诊断", in: app)
+        let state = app.staticTexts["kernel-block-state"].firstMatch
+        let scope = app.staticTexts["kernel-block-scope"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 10))
+        XCTAssertTrue(scope.waitForExistence(timeout: 10))
+        XCTAssertEqual(state.label, "内核故障阻断：未开启")
+        XCTAssertTrue(app.frame.contains(state.frame) && app.frame.contains(scope.frame))
+        XCTAssertTrue(scope.label.contains("不提供系统级断网保护"))
+        XCTAssertTrue(scope.label.contains("严格路由"))
+        XCTAssertTrue(scope.label.contains("系统可能直连"))
+        capture("Portable-kernel-block-diagnostics", app: app)
+        print("CN_PORTABLE_KERNEL_BLOCK_DIAGNOSTICS_OK")
     }
 
     @MainActor

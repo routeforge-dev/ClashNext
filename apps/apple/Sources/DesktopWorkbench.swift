@@ -339,7 +339,7 @@ private struct DesktopDock: View {
             if width > 1100 {
                 let command = InstrumentPalette(isDark: true)
                 let rate = InstrumentPalette.saira(12, weight: 600, width: 112).monospacedDigit()
-                (Text("\(store.connectionPhase.label) │ \(store.takeoverMethod.title) │ ")
+                (Text("\(store.connectionReadout) │ \(store.takeoverMethod.title) │ ")
                     + Text("↑ \(InstrumentFormat.rate(traffic?.up_bps)) ").font(rate).foregroundColor(command.rateInk(upload: true))
                     + Text("↓ \(InstrumentFormat.rate(traffic?.down_bps))").font(rate).foregroundColor(command.rateInk(upload: false)))
                     .font(InstrumentType.fixed(12)).foregroundStyle(InstrumentPalette.commandInk.opacity(0.78))
