@@ -359,12 +359,24 @@ fn edit_candidate(initial: &str, draft: String) -> Result<Vec<u8>, String> {
     Ok(draft.into_bytes())
 }
 
+struct Comparison {
+    format: &'static str,
+    estimate: String,
+    changes: serde_json::Value,
+}
+
+impl std::fmt::Display for Comparison {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} · CNRB 映像预估 {}\n{:#}", self.format, self.estimate, self.changes)
+    }
+}
+
 fn compare_source(
     old: &Source,
     fmt: &'static str,
     bytes: impl Into<Arc<Vec<u8>>>,
     target: String,
-) -> Result<(Source, String), String> {
+) -> Result<(Source, Comparison), String> {
     let bytes = bytes.into();
     let ir = profile::parse(fmt, &bytes)?;
     let estimate = cn_rules::RuleCatalog::from_profile(&ir, None, None, None)
@@ -377,8 +389,7 @@ fn compare_source(
     if diff["status"] != "ok" {
         return Err("差异分析失败".into());
     }
-    let report = serde_json::to_string_pretty(&diff).map_err(|e| e.to_string())?;
-    Ok(((fmt, bytes), format!("{fmt} · CNRB 映像预估 {estimate}\n{report}")))
+    Ok(((fmt, bytes), Comparison { format: fmt, estimate, changes: diff }))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1224,6 +1235,7 @@ impl Dashboard {
     }
 
     fn tick(&mut self) -> Task<Message> {
+        self.certificate.expire();
         if self.proxy_confirm && self.listener_port().is_none() {
             self.proxy_confirm = false;
             self.proxy_note = "本地端口已断开，已取消系统代理请求。".into();
@@ -1449,7 +1461,8 @@ impl Dashboard {
     fn can_start(&self) -> bool {
         self.handoff.idle() && self.proxy != ProxyLease::Unconfirmed
             && !self.pins.blocked() && self.pin_confirm.is_none() && self.pending_selection.is_none()
-            && self.dns_draft.is_none() && start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting || self.service_starting)
+            && self.dns_draft.is_none() && !self.sync.choosing_preferences()
+            && start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting || self.service_starting)
     }
 
     fn can_edit_dns(&self) -> bool {
@@ -1794,7 +1807,12 @@ impl Dashboard {
             }
             Message::Certificate(event) => return self.certificate.update(event, matches!(self.page, Page::Settings | Page::Mitm)),
             Message::Requests(event) if self.page == Page::Connections => self.request_event(event),
-            Message::Feeds(event) => return self.feed_event(event),
+            Message::Feeds(event) => {
+                if matches!(event, feeds::Event::Focus(false)) && matches!(self.page, Page::Settings | Page::Mitm) {
+                    self.certificate.leave();
+                }
+                return self.feed_event(event);
+            }
             Message::Sync(event) => return self.sync_event(event),
             Message::Health(event) => self.health_event(event),
             Message::DnsName(name) if !self.query.pending => {
@@ -3453,6 +3471,7 @@ impl Dashboard {
 
     fn profile(&self) -> Column<'_, Message> {
         if self.feeds.open { return self.feed_page(); }
+        if self.sync.choosing_preferences() { return self.preference_page(); }
         if let Some(review) = self.sync_review() { return review; }
         let scope = if self.managed.is_some() { "托管配置" } else { "仅本次会话" };
         if let Some(Draft::Rules(draft)) = &self.draft { return self.rule_editor(draft, scope); }
@@ -4256,7 +4275,7 @@ mod source_tests {
         let candidate = setting_candidate(&old, "mode", "global").unwrap();
         let (preview, report) = compare_source(&old, old.0, candidate, String::new()).unwrap();
         assert_eq!(preview.1.as_slice(), b"mode: 'global' # original\r\nallow-lan: false");
-        assert!(report.contains("\"new_mode\": \"global\""));
+        assert_eq!(report.changes["new_mode"], "global");
         drop(preview);
         assert_eq!(old.1.as_slice(), bytes.as_slice());
         let lan = setting_candidate(&old, "allow-lan", "true").unwrap();
@@ -4276,7 +4295,7 @@ mod source_tests {
         let (candidate, report) = compare_source(&old, old.0, bytes, String::new()).unwrap();
         assert_eq!(candidate.0, old.0);
         assert_eq!(candidate.1.as_slice(), changed.as_bytes());
-        assert!(report.contains("\"new_mode\": \"global\""));
+        assert_eq!(report.changes["new_mode"], "global");
         assert_eq!(old.1.as_slice(), profile::DEFAULT);
     }
 }

@@ -5,6 +5,7 @@ on:
     paths:
       - 'apps/linux/**'
       - 'apps/shared/fonts/**'
+      - '.github/scripts/preference_return.py'
       - 'bins/cn/src/takeover.rs'
       - 'bins/cn/src/cui.rs'
       - 'bins/cn/src/tui.rs'
@@ -65,7 +66,14 @@ jobs:
           cargo +stable update -p ab_glyph --precise 0.2.32
           cargo +stable update -p owned_ttf_parser --precise 0.25.1
           cargo +1.82.0 build --locked --release
+          export CN_PREFERENCE_RETURNS="$RUNNER_TEMP/preference-returns"
+          mkdir -m 700 "$CN_PREFERENCE_RETURNS"
           cargo +1.82.0 test --locked --release
+      - name: Verify native exports in an independent CLI settings directory
+        working-directory: .
+        run: |
+          CARGO_PROFILE_DEV_DEBUG=0 cargo +stable build -p cn --bin cn
+          python3 -I .github/scripts/preference_return.py LINUX target/debug/cn "$RUNNER_TEMP/preference-returns"
       - name: Check real dual-stack TUN, policy and systemd recovery in isolated netns
         timeout-minutes: 5
         run: sudo /usr/bin/python3 -I ci/tun_netns.py target/release/clashnext-linux
