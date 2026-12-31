@@ -100,10 +100,14 @@ struct PortableHome: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(spacing: -4) {
+            VStack(spacing: 4) {
                 PortableDial(readings: readings, sampled: store.snapshot?.traffic.daily != nil,
                              diameter: large ? 172 : min(172, column), highlighted: $highlighted)
-                PortableConnection(store: store, requestDisconnect: requestDisconnect)
+                // Keep the switch's gesture and AX element stable while the dial
+                // refreshes. Only a different session, phase or availability changes it.
+                PortableConnection(target: store.connectionTarget, enabled: store.canToggleConnection,
+                                   store: store, requestDisconnect: requestDisconnect)
+                    .equatable()
                     .id("home-connection")
                     .accessibilityFocused($connectionFocused)
                     .onAppear {
@@ -330,22 +334,40 @@ struct PortableHome: View {
     }
 }
 
-private struct PortableConnection: View {
+private struct PortableConnection: View, Equatable {
+    let target: ConnectionSwitchTarget
+    let enabled: Bool
     let store: ClashNextStore
     let requestDisconnect: (ConnectionSwitchTarget) -> Void
+    @Environment(\.scenePhase) private var scenePhase
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.store === rhs.store && lhs.target == rhs.target && lhs.enabled == rhs.enabled
+    }
+
+    private var label: String {
+        switch target.phase {
+        case .on: "断开"
+        case .failed: "重试"
+        default: target.title(enabled: enabled)
+        }
+    }
 
     var body: some View {
-        let current = store.connectionTarget
-        let phase = current.phase
-        let method = current.method
-        let enabled = store.canToggleConnection
-        let title = current.title(enabled: enabled)
-        Button(title) {
-            if phase == .on { requestDisconnect(current) }
-            else { Task { await store.activateConnectionSwitch(current) } }
+        let phase = target.phase
+        let method = target.method
+        Button {
+            guard scenePhase == .active, target == store.connectionTarget, store.canToggleConnection else { return }
+            if phase == .on { requestDisconnect(target) }
+            else { Task { await store.activateConnectionSwitch(target) } }
+        } label: {
+            Text(target.title(enabled: enabled))
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PortablePillStyle(primary: true, expands: true)).disabled(!enabled)
-        .accessibilityLabel(phase == .on ? "断开" : (store.connectionFailure == nil ? title : "重试"))
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityActivationPoint(UnitPoint.center)
         .accessibilityValue("\(method.title)，\(phase.label)")
         .accessibilityIdentifier(method == .localPort ? "toggle-local-runtime" : "connection-switch")
     }
