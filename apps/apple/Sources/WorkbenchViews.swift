@@ -2068,11 +2068,14 @@ private struct RuntimeOverrideEditor: View {
                 ForEach(all.indices, id: \.self) { index in
                     let (label, value) = all[index]
                     let selected = matches(binding.wrappedValue, value)
-                    Button(label) { binding.wrappedValue = value }
-                        .buttonStyle(InstrumentButtonStyle(selected: selected))
-                        .accessibilityLabel("\(title)，\(label)")
-                        .accessibilityIdentifier("override-\(id)-\(label)")
-                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    Button { binding.wrappedValue = value } label: {
+                        Text(label).frame(minHeight: 36).contentShape(Rectangle())
+                    }
+                    .buttonStyle(InstrumentButtonStyle(selected: selected))
+                    .accessibilityActivationPoint(UnitPoint.center)
+                    .accessibilityLabel("\(title)，\(label)")
+                    .accessibilityIdentifier("override-\(id)-\(label)")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
         }
@@ -2108,6 +2111,10 @@ private struct RuntimeOverrideEditor: View {
         let local = entry.source == "local"
         let value = !local && store.currentProfile == nil ? "跟随订阅" : (local ? "本机 / " : "继承 / ") + format(entry.value)
         return LabeledContent(title, value: value).font(InstrumentType.text(.subheadline).monospacedDigit())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(title))
+            .accessibilityValue(Text(verbatim: value))
+            .accessibilityIdentifier("override-preview-\(title)")
     }
 
     private func reload() async {
