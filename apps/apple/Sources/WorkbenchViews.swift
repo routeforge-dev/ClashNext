@@ -1090,6 +1090,10 @@ struct LocalModuleEditor: View {
                             Text(verbatim: removal).font(InstrumentType.text(.subheadline).monospacedDigit())
                                 .accessibilityIdentifier("module-removal-summary")
                             Text("确认后将从本机模块库移除此项及其参数。当前配置不会改变。")
+                            Text("移除后剩余 \(review.report.entries.count) 个本机模块。")
+                                .font(InstrumentType.text(.subheadline).monospacedDigit())
+                                .foregroundStyle(InstrumentSecondaryInk())
+                                .accessibilityIdentifier("modules-after-removal")
                         }
                         if review.remoteIndex != nil {
                             Text("确认时将再次下载并核对内容。若来源、内容、参数、模块库或配置变化，请重新预览。")
@@ -1153,7 +1157,7 @@ struct LocalModuleEditor: View {
     }
 
     @ViewBuilder private func entries(_ report: LocalModules.Report, editable: Bool, highlight: Int? = nil) -> some View {
-        if report.entries.isEmpty { Text("此配置暂无本机模块。") }
+        if report.entries.isEmpty && editable { Text("此配置暂无本机模块。") }
         if let highlight {
             details(report.entries[highlight])
             if report.entries.count > 1 { Text("其他模块").font(InstrumentType.text(.headline)) }

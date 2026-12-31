@@ -1053,6 +1053,8 @@ final class InspectorTests: XCTestCase {
             XCTAssertEqual(confirmation.label, "确认移除")
             XCTAssertEqual(app.staticTexts["modules-review-title"].firstMatch.label, "移除第 1 项")
             XCTAssertEqual(app.staticTexts["module-removal-summary"].firstMatch.label, expected)
+            XCTAssertEqual(app.staticTexts["modules-after-removal"].firstMatch.label, "移除后剩余 0 个本机模块。")
+            XCTAssertFalse(app.staticTexts["此配置暂无本机模块。"].firstMatch.exists)
             XCTAssertFalse(remove.exists)
         }
         capture("Module-before-removal", app: app)
@@ -1068,7 +1070,9 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(app.buttons["modules-add"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(state.exists)
         XCTAssertTrue(app.staticTexts["此配置暂无本机模块。"].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["modules-after-removal"].firstMatch.exists)
         XCTAssertFalse(confirmation.exists)
+        capture("Module-after-removal", app: app)
         print("CN_MODULE_SINGLE_TAP_REVIEW_CANCEL_RELOAD_REMOVE_OK")
         XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
     }
