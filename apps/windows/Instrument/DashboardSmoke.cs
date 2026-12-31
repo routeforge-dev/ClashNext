@@ -762,9 +762,73 @@ public sealed partial class MainWindow
             throw new InvalidDataException("Measured countries outside the color palette must remain comparable");
     }
 
+    private static void ExerciseKernelBlockBoundaries()
+    {
+        // Detached samples only. The captured window always uses the actual controller response.
+        const long now = 1_700_000_000_000;
+        var snapshot = new JsonObject { ["origin"] = "live_runtime", ["sampled_unix_ms"] = now };
+        KernelBlock Read() => ReadKernelBlock(true, 2, 2, snapshot, now);
+        if (Read() != KernelBlock.Unknown) throw new InvalidDataException("Missing takeover looked disabled");
+        foreach (var invalid in new[]
+        {
+            "null", "[]", "false", "{}", """{"kill_switch":false}""", """{"kill_switch_tripped":false}""",
+            """{"kill_switch":false,"kill_switch_tripped":true}""", """{"kill_switch":"false","kill_switch_tripped":false}""",
+            """{"kill_switch":true,"kill_switch_tripped":"true"}""", """{"kill_switch":0,"kill_switch_tripped":false}""",
+            """{"kill_switch":true,"kill_switch_tripped":1}""", """{"kill_switch":null,"kill_switch_tripped":false}"""
+        })
+        {
+            snapshot["takeover"] = JsonNode.Parse(invalid);
+            var result = Read();
+            if (result != KernelBlock.Unknown || !BlockLabel(result).Contains("状态未确认"))
+                throw new InvalidDataException("Invalid kernel block flags produced a definite reading");
+        }
+        var flags = new JsonObject { ["kill_switch"] = false, ["kill_switch_tripped"] = false };
+        snapshot["takeover"] = flags;
+        if (Read() != KernelBlock.Off || !BlockLabel(Read()).EndsWith("未开启")) throw new InvalidDataException("Disabled block misreported");
+        flags["kill_switch"] = true;
+        if (Read() != KernelBlock.Armed || !BlockLabel(Read()).Contains("已开启，尚未阻断")) throw new InvalidDataException("Armed block misreported");
+        flags["kill_switch_tripped"] = true;
+        if (Read() != KernelBlock.Tripped || !BlockLabel(Read()).Contains("已阻断") || !BlockLabel(Read()).Contains("手动重置") ||
+            !BlockWarning(false).Contains("含直连") || !BlockWarning(true).Contains(ProxyRecovery) || !BlockWarning(true).Contains("手动重置") ||
+            ReadKernelBlock(false, 2, 2, snapshot, now) != KernelBlock.Disconnected ||
+            ReadKernelBlock(true, 2, 2, null, now) != KernelBlock.NoSample ||
+            ReadKernelBlock(true, 3, 2, snapshot, now) != KernelBlock.NoSample ||
+            ReadKernelBlock(true, 2, 2, snapshot, now + 6_000) != KernelBlock.NoSample ||
+            ReadKernelBlock(true, 2, 2, snapshot, now - 1) != KernelBlock.NoSample)
+            throw new InvalidDataException("Tripped reading or session freshness mismatch");
+        snapshot["origin"] = "preview";
+        if (Read() != KernelBlock.NoSample) throw new InvalidDataException("Preview reported a live kernel block");
+        Console.WriteLine("kernel-block-boundaries: off, armed, tripped, malformed, disconnected, stale, replaced and preview readings distinguished");
+    }
+
+    private async Task CaptureKernelBlock(string theme, string commit, string output)
+    {
+        await Refresh();
+        await ActivateReading(wingValues["diag"].Button);
+        if (currentPage != "diag" || !runtime.Running || !hadRuntime || guard.Active || runtime.TunActive ||
+            (bool?)SampleTakeover?["kill_switch"] != false || (bool?)SampleTakeover?["kill_switch_tripped"] != false ||
+            KernelBlockReading.Text != "内核故障阻断 │ 未开启" || !KernelBlockScope.Text.Contains("含直连") ||
+            !KernelBlockScope.Text.Contains("不提供系统级断网保护") || !KernelBlockScope.Text.Contains("系统可能直连"))
+            throw new InvalidDataException("Diagnostics did not reflect both live default flags or their kernel-only scope");
+        bool Visible(TextBlock text, RenderTargetBitmap frame, byte[] pixels)
+        {
+            var at = text.TransformToVisual(Scroller).TransformPoint(default);
+            return !text.IsTextTrimmed && at.X >= 0 && at.Y >= 0 && at.X + text.ActualWidth <= Scroller.ViewportWidth + .5 &&
+                at.Y + text.ActualHeight <= Scroller.ViewportHeight + .5 &&
+                PaintedRows(Surface, text, text.Foreground, text.FontSize * .45, frame, pixels);
+        }
+        await Capture(Surface, "kernel-block-compact", theme, commit, output, AppWindow.Size.Width, AppWindow.Size.Height,
+            (frame, pixels) => PageHeadingVisible(frame, pixels) && Visible(KernelBlockReading, frame, pixels) &&
+                Visible(KernelBlockScope, frame, pixels) && KernelBlockScope.TransformToVisual(Scroller).TransformPoint(default).Y >=
+                    KernelBlockReading.TransformToVisual(Scroller).TransformPoint(default).Y + KernelBlockReading.ActualHeight);
+        await ActivateReading(destinations["overview"]);
+        Console.WriteLine($"kernel-block/{theme}: live default off and kernel-only scope visible in compact diagnostics");
+    }
+
     private static void ExerciseReadingBoundaries()
     {
         ExerciseExitBoundaries();
+        ExerciseKernelBlockBoundaries();
         (string? Name, string Slot)[] policies =
         [
             ("Streaming", "teal"), ("AI", "magenta"), ("Final", "orange"), ("代理", "steel"), ("Proxy", "steel"),
@@ -1002,6 +1066,8 @@ public sealed partial class MainWindow
             var saved = await runtime.ReadMode();
             if (!hadRuntime || guard.Active || runtime.TunActive || runtime.SessionId != session || runtime.Listener != endpoint ||
                 (string?)snapshot["takeover"]?["listen_addr"] != endpoint || (string?)snapshot["mode"] != expectedMode ||
+                (bool?)snapshot["takeover"]?["kill_switch"] != false || (bool?)snapshot["takeover"]?["kill_switch_tripped"] != false ||
+                KernelBlockReading.Text != "内核故障阻断 │ 未开启" ||
                 saved is not { Value: "direct", Inherited: false } || SelectedMode != expectedMode ||
                 ModeReading.Text != $"运行 / {ModeLabel(expectedMode)} │ 已保存 / 直连" || HeroMode.Text != expectedMode.ToUpperInvariant() ||
                 Run.Content is not "断开连接" || !Status.Text.StartsWith($"监听中 / {endpoint} / ", StringComparison.Ordinal))
@@ -1060,6 +1126,7 @@ public sealed partial class MainWindow
         await Decide(cancel: false);
         await ReturnToOverview(stopped);
         if (hadRuntime || runtime.Running || !child.HasExited || runtime.Listener != null || sample != null ||
+            KernelBlockReading.Text != "内核故障阻断 │ 未连接" ||
             Run.Content is not "连接" || Status.Text.Contains(endpoint) || HeroMode.Text != "—" || ModeReading.Text != "运行 / — │ 已审阅 / 直连")
             throw new InvalidDataException("Tray disconnect left a running child or stale overview");
         var old = IPEndPoint.Parse(endpoint);
@@ -1099,6 +1166,7 @@ public sealed partial class MainWindow
         tray.Root.UpdateLayout();
         AssertTrayPresentation("连接失败 │ 仅本地端口");
         if (hadRuntime || runtime.Listener != null || sample != null || HeroMode.Text != "—" || !toggle.IsEnabled ||
+            KernelBlockReading.Text != "内核故障阻断 │ 未连接" ||
             toggle.Content is not "重试连接" || !Status.Text.Contains("本地内核已退出") || !reading.Text.Contains(Status.Text))
             throw new InvalidDataException("Unexpected exit looked like a clean disconnect or retained live readings");
         await Capture(tray.Root, "tray-unexpected-exit", theme, commit, output);

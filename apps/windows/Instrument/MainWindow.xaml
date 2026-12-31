@@ -701,6 +701,9 @@
               <StackPanel Spacing="8">
                 <TextBlock Text="// CORE CHECK" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource DiagnosticsInk}"/>
                 <TextBlock Text="内核体检" Style="{StaticResource Section}" Foreground="{ThemeResource DiagnosticsInk}"/>
+                <TextBlock x:Name="KernelBlockReading" Style="{StaticResource Reading}" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock x:Name="KernelBlockScope" Style="{StaticResource Caption}"
+                           Text="仅限经过本内核的流量，含直连。本应用不提供系统级断网保护，增强模式和严格路由也不例外。退出应用或隧道断开后，系统可能直连。"/>
                 <Button x:Name="Doctor" Content="运行 cn doctor" Style="{StaticResource CutButton}" Click="CheckProfile"/>
                 <TextBlock x:Name="DoctorResult" Text="等待检查" Style="{StaticResource Reading}"/>
                 <TextBlock Text="检查结果" Style="{StaticResource Section}" Foreground="{ThemeResource DiagnosticsInk}"/>

@@ -23,9 +23,12 @@ public sealed partial class MainWindow : Window
     private readonly TrayWindow tray;
     private readonly Forms.NotifyIcon icon;
     private readonly System.Drawing.Icon? ownedIcon;
-    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private const int PollSeconds = 2;
+    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(PollSeconds) };
     private readonly bool smoke = Environment.GetCommandLineArgs() is [_, "--ci-capture", _, _, _, _];
     private JsonObject? sample;
+    private ulong sampleSession;
+    private JsonObject? SampleTakeover => sample?["takeover"] as JsonObject;
     private string? profilePath, reviewedHash, ruleStore;
     private Runtime.SelectionScope? selections;
     private string identity = "尚未选择配置";
@@ -68,10 +71,17 @@ public sealed partial class MainWindow : Window
         icon.MouseClick += (_, _) => DispatcherQueue.TryEnqueue(() => tray.ShowAtTray());
         AppWindow.Closing += (window, e) => { e.Cancel = !quitting; if (!quitting) _ = Quit(); };
         Surface.Loaded += Loaded;
-        if (!smoke) Activated += (_, args) => SetForeground(args.WindowActivationState != WindowActivationState.Deactivated);
+        if (!smoke) Activated += (_, args) =>
+        {
+            bool active = args.WindowActivationState != WindowActivationState.Deactivated;
+            SetForeground(active);
+            if (active) ExpireKernelBlock();
+        };
         timer.Tick += async (_, _) =>
         {
             if (!busy && !quitting) _ = CheckDueSubscriptions(DateTimeOffset.UtcNow);
+            // A modal review or a slow operation can span several missed polls.
+            if (busy) ExpireKernelBlock();
             // Refreshing through Action disables inputs, which would steal focus while editing offline.
             if (!busy && !quitting && (hadRuntime || (SettingsPage.Visibility != Visibility.Visible && Config.Visibility != Visibility.Visible)))
                 await Action(Refresh, false);
@@ -293,15 +303,7 @@ public sealed partial class MainWindow : Window
             if (hadRuntime) await StopConnection();
             else await StartConnection();
         }
-        finally
-        {
-            connectionPhase = null;
-            if (runtime.Running)
-            {
-                if (sample != null) PaintListener(sample);
-                else Status.Text = "快照不可用";
-            }
-        }
+        finally { connectionPhase = null; }
     });
     private async Task StopConnection()
     {
@@ -465,6 +467,51 @@ public sealed partial class MainWindow : Window
             else Paint();
         }
     }
+    private enum KernelBlock { Disconnected, NoSample, Unknown, Off, Armed, Tripped }
+    private KernelBlock displayedBlock;
+
+    private static KernelBlock ReadKernelBlock(bool connected, ulong session, ulong sourceSession, JsonObject? reading, long now)
+    {
+        if (!connected) return KernelBlock.Disconnected;
+        // Only an adopted controller sample is evidence. Expire it after three missed polls.
+        if (session != sourceSession || reading?["origin"] is not JsonValue source ||
+            !source.TryGetValue<string>(out var origin) || origin != "live_runtime" ||
+            reading["sampled_unix_ms"] is not JsonValue stamp || !stamp.TryGetValue<long>(out var ms) ||
+            ms > now || ms <= now - 3 * PollSeconds * 1_000L) return KernelBlock.NoSample;
+        if (reading["takeover"] is not JsonObject takeover ||
+            takeover["kill_switch"] is not JsonValue setting || !setting.TryGetValue<bool>(out var enabled) ||
+            takeover["kill_switch_tripped"] is not JsonValue trip || !trip.TryGetValue<bool>(out var tripped))
+            return KernelBlock.Unknown;
+        return (enabled, tripped) switch
+        {
+            (false, false) => KernelBlock.Off,
+            (true, false) => KernelBlock.Armed,
+            (true, true) => KernelBlock.Tripped,
+            _ => KernelBlock.Unknown
+        };
+    }
+
+    private static string BlockLabel(KernelBlock block) => block switch
+    {
+        KernelBlock.Disconnected => "内核故障阻断 │ 未连接",
+        KernelBlock.NoSample => "内核故障阻断 │ 无有效快照，状态未确认",
+        KernelBlock.Off => "内核故障阻断 │ 未开启",
+        KernelBlock.Armed => "内核故障阻断 │ 已开启，尚未阻断",
+        KernelBlock.Tripped => "内核故障阻断 │ 已阻断。排除故障后请手动重置。",
+        _ => "内核故障阻断 │ 状态未确认"
+    };
+
+    private static string BlockWarning(bool pending) => (pending ? ProxyRecovery + "\n" : "") +
+        "经过本内核的流量（含直连）已阻断。排除故障后请手动重置。";
+
+    private KernelBlock CurrentKernelBlock(bool live) => ReadKernelBlock(hadRuntime && live, runtime.SessionId,
+        sampleSession, sample, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+    internal void ExpireKernelBlock()
+    {
+        if (!quitting && hadRuntime && displayedBlock != CurrentKernelBlock(runtime.Running)) PaintControls();
+    }
+
     private void PaintListener(JsonObject reading)
     {
         string notice = daily?.Notice ?? "今日流量未采样";
@@ -494,8 +541,6 @@ public sealed partial class MainWindow : Window
             Groups.SelectedIndex = first == null ? (groups.Length == 0 ? -1 : 0) : Array.IndexOf(groups, first);
         }
         MembersForGroup(false); PaintDashboard();
-        if (s != null) PaintListener(s);
-        else if (runtime.Running) Status.Text = "快照不可用";
         PaintControls();
     }
     private void GroupChanged(object sender, SelectionChangedEventArgs e) { MembersForGroup(true); ResetInventory(); }
@@ -518,8 +563,17 @@ public sealed partial class MainWindow : Window
     private void PaintControls()
     {
         bool live = runtime.Running, owned = live && guard.Active, pending = !owned && ProxyInUse;
+        displayedBlock = CurrentKernelBlock(live);
+        bool blocked = displayedBlock == KernelBlock.Tripped;
+        KernelBlockReading.Text = BlockLabel(displayedBlock);
+        SetWing("diag", blocked ? (observedWarnings.GetValueOrDefault() + 1).ToString() : observedWarnings?.ToString() ?? Unsampled);
         if (!live)
             Status.Text = hadRuntime ? "正在核对内核退出状态。" : profilePath == null ? "请选择配置文件后连接。" : "配置已就绪，可以连接。";
+        else if (!blocked && !pending && connectionPhase == null)
+        {
+            if (displayedBlock is KernelBlock.NoSample or KernelBlock.Disconnected) Status.Text = "快照不可用";
+            else PaintListener(sample!);
+        }
         if (connectionPhase != null) Status.Text = connectionPhase + "…";
         Run.Content = connectionPhase != null ? connectionPhase + "…" : connectionFailure != null && !hadRuntime ? "重试连接" : hadRuntime ? "断开连接" : "连接";
         if (connectionFailure != null && !hadRuntime && connectionPhase == null) Status.Text = "连接失败：" + connectionFailure;
@@ -566,19 +620,20 @@ public sealed partial class MainWindow : Window
             ReviewRewrite.IsEnabled = false;
             Status.Text = ProxyRecovery;
         }
+        if (blocked) Status.Text = BlockWarning(pending);
         PaintCaptureControls(live);
         CertificateRefresh.IsEnabled = CertificateChange.IsEnabled = !busy && !quitting;
         if (takeoverReady) PaintTakeover();
         Integration.Text = runtime.TunActive && runtime.Tun is { } tun ? $"双栈 / IF {tun.Index} · 收 {tun.Received} · 发 {tun.Sent} · 丢 {tun.Dropped} 包" :
             owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
         if (!runtime.TunActive && reviewedDns?.TunBlock is string reason) Integration.Text += "\n" + reason;
-        string state = connectionPhase ?? (pending || (hadRuntime && !live) ? "连接失败" :
+        string state = connectionPhase ?? (blocked ? "内核已阻断" : pending || (hadRuntime && !live) ? "连接失败" :
             live ? "已连接" : connectionFailure != null ? "连接失败" : "未连接");
         string scope = runtime.TunActive ? "增强模式" : owned ? "系统代理" : pending ? "等待恢复" :
             !live && SystemProxyTakeover ? "系统代理" : "仅本地端口";
         QuickScope.Text = CoreState.Text = $"{state} │ {scope}";
         ActiveProfile.Text = profilePath == null ? "导入配置" : adoptedSubscription == null ? (managedBase != null ? "托管配置" : "本地配置") : $"订阅 {adoptedSubscription.Current.Number}";
-        ProfileRuntime.Text = live ? "本地核心运行中" : "本地核心已停止";
+        ProfileRuntime.Text = blocked ? "内核已阻断" : live ? "本地核心运行中" : "本地核心已停止";
         SetWing("subscriptions", subscriptions.Count.ToString("N0"));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(Run, state);
         icon.Text = $"ClashNext / {state} / {scope}";
@@ -770,7 +825,7 @@ public sealed partial class MainWindow : Window
     }
     private void PaintDnsQuery(bool live)
     {
-        bool unavailable = (bool?)sample?["takeover"]?["dns_enabled"] == false;
+        bool unavailable = (bool?)SampleTakeover?["dns_enabled"] == false;
         if (!live || unavailable) dnsAnswer = null;
         DnsListen.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
         if (dns.Enable == false) DnsListen.IsChecked = false;
