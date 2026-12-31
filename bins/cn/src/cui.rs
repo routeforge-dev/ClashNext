@@ -275,17 +275,20 @@ mod imp {
         }
     }
 
-    fn format_node_metrics(node: &RuntimeNodeSnapshotV2, hs: &str, probe: &str) -> String {
+    fn format_node_metrics(node: &RuntimeNodeSnapshotV2, hs: &str, probe: &str, width: usize) -> String {
         let health = match node.observed_health() {
             Some(true) => "UP",
             Some(false) => "DOWN",
             None => MISSING,
         };
         let ewma = format_opt_ms(node.ewma_rtt_ms);
-        let stability = if node.success_count == 0 && node.failure_count == 0 {
-            MISSING.to_owned()
+        let (ok, fail) = (node.success_count, node.failure_count);
+        let stability = if ok == 0 && fail == 0 {
+            format!("OK/FAIL={MISSING}")
+        } else if (ok.max(1).ilog10() + fail.max(1).ilog10()) as usize + "OK/FAIL=0/0".len() > width {
+            format!("OK={ok} FAIL={fail}")
         } else {
-            format!("{}/{}", node.success_count, node.failure_count)
+            format!("OK/FAIL={ok}/{fail}")
         };
         let err = node
             .last_error
@@ -293,9 +296,35 @@ mod imp {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(MISSING);
         format!(
-            "[{}] {} HS={} PROBE={} EWMA={} OK/FAIL={} ERR={}",
+            "[{}] {} HS={} PROBE={} EWMA={} {} ERR={}",
             series::protocol_label(&node.protocol), health, hs, probe, ewma, stability, err
         )
+    }
+
+    // Break between readings, not inside a label or its value. Leave the marker
+    // gutter on continuation lines so they cannot look like another node.
+    fn member_detail(rows: &mut Vec<Row>, index: usize, text: &str, width: usize) {
+        let cells = width - 2;
+        let mut start = 0;
+        let mut used = 0;
+        let mut push = |start: usize, end: usize| {
+            rows.push(vec![
+                (Tone::Data(index), if start == 0 { "▪ " } else { "  " }.into()),
+                (Tone::Detail, field(&text[start..end], cells)),
+            ]);
+        };
+        let mut pos = 0;
+        for word in text.split(' ') {
+            let size = ratatui::text::Span::raw(word).width();
+            if used != 0 && used + size > cells {
+                push(start, pos - 1);
+                start = pos;
+                used = 0;
+            }
+            used += size + 1;
+            pos += word.len() + 1;
+        }
+        push(start, text.len());
     }
 
     fn viewport(len: usize, cursor: usize, n: usize) -> usize {
@@ -821,7 +850,7 @@ mod imp {
                         format!("活动连接 {} │ 最近采样 {age}", n.active_connections)
                     }
                 };
-                (format_node_metrics(n, &hs, &probe), address)
+                (format_node_metrics(n, &hs, &probe, w.saturating_sub(2)), address)
             } else if let Some(g) = self.snapshot.groups.get(member) {
                 (format!("[GROUP: {} -> {}]", series::group_kind_label(&g.kind), g.now), String::new())
             } else {
@@ -878,21 +907,26 @@ mod imp {
                 }
             }
             if let Some(n) = node.filter(|_| w >= 2) {
-                for (index, label) in [(series::verification(verified), &address), (series::protocol(&n.protocol), &detail)] {
-                    rows.push(vec![
-                        (Tone::Data(index), "▪ ".into()),
-                        (Tone::Detail, field(label, w - 2)),
-                    ]);
-                }
+                member_detail(&mut rows, series::verification(verified), &address, w);
+                member_detail(&mut rows, series::protocol(&n.protocol), &detail, w);
             } else {
                 rows.push(row(Tone::Detail, &detail, w));
             }
             rows
         }
 
-        fn member_rows(&self, members: &[String], w: usize, h: usize) -> Vec<Row> {
+        fn member_rows(&self, members: &[String], w: usize, h: usize, stacked: bool) -> Vec<Row> {
+            if h == 0 { return Vec::new(); }
+            let cursor = self.candidate_cursor.min(members.len().saturating_sub(1));
+            let selected = members.get(cursor).map(|m| self.member_block(cursor, m, w)).unwrap_or_default();
             let mut rows = Vec::new();
-            if w >= 72 && h > 1 {
+            if stacked {
+                let groups = (h / 3).max(1).min(self.snapshot.groups.len() + 1);
+                let reserve = if self.focus == CuiFocus::Candidates { selected.len().max(1) } else { 0 };
+                let minimum = usize::from(h > 1 || self.focus == CuiFocus::Groups);
+                rows = self.group_rows(w, groups.min(h.saturating_sub(reserve).max(minimum)));
+            }
+            if w >= 72 && h - rows.len() > selected.len().max(1) {
                 let mut title = member_columns(
                     Tone::Heading(TitleInk::Nodes),
                     w,
@@ -902,24 +936,27 @@ mod imp {
                 title.push((Tone::Heading(TitleInk::Trace), field("出口", EXIT_WIDTH)));
                 rows.push(title);
             }
-            if members.is_empty() && rows.len() < h {
-                rows.push(row(Tone::Body, "  没有匹配的成员", w));
+            if members.is_empty() {
+                if rows.len() < h { rows.push(row(Tone::Body, "  没有匹配的成员", w)); }
                 return rows;
             }
-            let stride = match w {
-                72.. => 3,
-                38.. => 5,
-                34.. => 7,
-                _ => 8,
-            };
-            let n = ((h - rows.len()) / stride).max(1);
-            let start = viewport(members.len(), self.candidate_cursor, n);
-            for (i, name) in members.iter().enumerate().skip(start) {
-                if rows.len() >= h {
-                    break;
-                }
-                let free = h - rows.len();
-                rows.extend(self.member_block(i, name, w).into_iter().take(free));
+            // Records have different heights. Fit whole preceding records only
+            // after reserving the selected one; a fixed stride can hide focus.
+            let first = rows.len();
+            let available = h - first;
+            let spare = available.saturating_sub(selected.len());
+            for i in (0..cursor).rev() {
+                let used = rows.len() - first;
+                if used >= spare || (cursor + 1 < members.len() && used >= spare / 2) { break; }
+                let block = self.member_block(i, &members[i], w);
+                if block.len() > spare - used { break; }
+                rows.extend(block.into_iter().rev());
+            }
+            rows[first..].reverse();
+            rows.extend(selected.into_iter().take(h - rows.len()));
+            for (i, name) in members.iter().enumerate().skip(cursor + 1) {
+                if rows.len() >= h { break; }
+                rows.extend(self.member_block(i, name, w).into_iter().take(h - rows.len()));
             }
             rows
         }
@@ -1015,7 +1052,7 @@ mod imp {
                 let l = (w / 4).min(32);
                 let r = w - l - 3;
                 let mut left = self.group_rows(l, budget).into_iter();
-                let mut right = self.member_rows(&members, r, budget).into_iter();
+                let mut right = self.member_rows(&members, r, budget, false).into_iter();
                 for _ in 0..left.len().max(right.len()) {
                     let mut pair = left.next().unwrap_or_else(|| row(Tone::Body, "", l));
                     pair.push((Tone::Body, " │ ".to_owned()));
@@ -1023,15 +1060,7 @@ mod imp {
                     lines.push(pair);
                 }
             } else {
-                let group_h = if budget == 1 {
-                    usize::from(self.focus == CuiFocus::Groups)
-                } else {
-                    (budget / 3).max(1).min(self.snapshot.groups.len() + 1)
-                };
-                let groups = self.group_rows(w, group_h);
-                let remaining = budget - groups.len();
-                lines.extend(groups);
-                lines.extend(self.member_rows(&members, w, remaining));
+                lines.extend(self.member_rows(&members, w, budget, true));
             }
             if h >= 7 {
                 let label = if w >= 56 { format!(" // STATUS │ {}", self.status_note) } else { self.status_note.clone() };
@@ -1744,6 +1773,35 @@ mod imp {
                     assert!(text.contains("端到端 RTT 超时"), "{text}");
                 }
             }
+        }
+
+        #[test]
+        fn narrow_picker_keeps_counts_errors_and_keyboard_focus_on_the_same_node() {
+            let mut snap = sample_snapshot();
+            let node = snap.nodes.get_mut("s2-bravo").unwrap();
+            node.last_error = Some("timed_out".into());
+            node.exit_observation = None;
+            let mut model = CuiModel::new(snap, "local".into(), Some("Main")).unwrap();
+            model.handle_key(key_press(KeyCode::Down));
+            for (cols, height) in [(48, 12), (48, 36), (72, 24), (100, 24), (114, 24), (160, 36)] {
+                let lines = model.render_lines(cols, height);
+                assert!(lines.len() < height as usize);
+                assert!(lines.iter().all(|s| ratatui::text::Span::raw(s.as_str()).width() < cols as usize));
+                let visible = lines.join("\n");
+                let (_, focused) = visible.split_once("> s2-bravo").expect("the selected row must remain visible");
+                for value in ["PROBE=超时", "EWMA=18ms", "OK/FAIL=5/1", "ERR=timed_out"] {
+                    assert!(focused.contains(value), "{cols}x{height}: {visible}");
+                }
+                assert!(!focused.contains("PROBE=19ms"));
+            }
+            let node = model.snapshot.nodes.get_mut("s2-bravo").unwrap();
+            node.success_count = u64::MAX;
+            node.failure_count = u64::MAX;
+            let lines = model.render_lines(48, 36).join("\n");
+            assert!(lines.contains(&format!("OK={}", u64::MAX)) && lines.contains(&format!("FAIL={}", u64::MAX)));
+            assert_eq!(model.handle_key(key_press(KeyCode::Enter)), CuiCommand::Confirm {
+                group: "Main".into(), member: "s2-bravo".into(),
+            });
         }
 
         #[test]

@@ -1027,6 +1027,20 @@ rules:
                 finally:
                     terminal.close()
             print("CLI nodes: 48/80/120 labeled records and aligned 160-column exit headings passed", flush=True)
+            picker = spawn_pty([cn, "cui", "--control", ctrl_addr], cols=48)
+            try:
+                screen = wait_screen(picker, "ERR=timed_out", cols=48)
+                text = "\n".join(screen.display)
+                active = text.split("> [ACTIVE] s2-bravo", 1)[1]
+                assert "PROBE=超时" in active and "EWMA=" in active, text
+                assert f"OK/FAIL={raw['success_count']}/{raw['failure_count']}" in active, text
+                assert "OK/FAI…" not in text and "ERR=timed_out" in active, text
+                capture("cui-timeout", picker, screen)
+                picker.send(b"\x1b")
+                assert picker.wait_exit() == 0
+            finally:
+                picker.close()
+            print("48-column CUI: complete probe, counts, error and active member verified", flush=True)
             assert probe("ok", 3000)["ok"]
             recovered = subprocess.check_output(nodes_cmd, timeout=TIMEOUT).decode().splitlines()
             row = next(line for line in recovered if line.startswith("s2-bravo"))
@@ -1064,7 +1078,9 @@ rules:
                 capture("tui-guard-blocked", live, screen)
                 picker = spawn_pty([cn, "cui", "--control", ctrl_addr], cols=48)
                 try:
-                    screen = wait_screen(picker, "快照：内核已阻断", cols=48)
+                    screen = wait_screen(picker, "ERR=", cols=48, occurrences=2)
+                    label_cell(screen, "快照：内核已阻断")
+                    assert len(re.findall(r"OK/FAIL=\d+/\d+", "\n".join(screen.display))) == 2, screen.display
                     capture("cui-guard-blocked", picker, screen)
                     picker.send(b"\x1b")
                     assert picker.wait_exit() == 0
