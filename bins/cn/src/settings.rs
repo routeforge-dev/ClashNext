@@ -216,7 +216,7 @@ fn profile_record(path: &Path, source: &Path) -> bool {
 
 // The subscription, global defaults and writable settings can live on
 // different volumes. Matching paths and bytes do not identify those volumes.
-#[derive(PartialEq, serde::Serialize)]
+#[derive(PartialEq)]
 struct InputDirectories {
     local: [u64; 2],
     source: [u64; 2],
