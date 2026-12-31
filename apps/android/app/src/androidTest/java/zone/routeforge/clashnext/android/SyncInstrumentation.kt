@@ -532,6 +532,24 @@ internal fun Instrumentation.exercisePreferenceDocuments() {
                 check(RuntimePreferences(root).snapshot().value == model.runtimeSettings)
                 check(BackupDocuments.read(resolver, media).contentEquals(ciphertext))
             } finally { check(resolver.delete(media, null, null) == 1) }
+            // Do not return the source fixture. Re-export the adopted DNS value and
+            // this device's distinct mode through the normal new-document path.
+            val outbound = open()
+            select(outbound, mode, dns)
+            var response: PreferenceExport? = null
+            client.act { model.submitPreferences(outbound, desktop.getString("test_password")) { response = it } }
+            val output = checkNotNull(response)
+            val destination = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, backupValues()))
+            try {
+                client.act { model.savePreferences(output, destination) }
+                check("已新建并回读" in model.feedback && model.canUndoPreferences)
+                val returned = BackupDocuments.read(resolver, destination, BackupDocuments.MAX_PREFERENCES)
+                check(returned.contentEquals(output.vault) && !returned.contentEquals(ciphertext))
+                val roundtrip = File(targetContext.filesDir, "return-$host.cns")
+                check(roundtrip.createNewFile())
+                roundtrip.writeBytes(returned)
+                Log.i("ClashNextVPN", "preference return $host: ${syncRevision(returned)}")
+            } finally { check(resolver.delete(destination, null, null) == 1) }
             adopt(open(undo = true))
             check(!model.canUndoPreferences && model.runtimeSettings == baseline && RuntimePreferences(root).snapshot().value == baseline)
             isolated()

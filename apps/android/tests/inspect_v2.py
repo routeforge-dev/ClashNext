@@ -1591,6 +1591,8 @@ def main():
     fixture.publish(profile, 0)
     fixture.publish('mode: global\nallow-lan: true\n' + profile.replace('DOMAIN,example.org,B', 'DOMAIN,updated.test,B'), 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
+    from android_preference_return import receive
+    receive(notes, fixture.PACKAGE)
     for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'profile documents:', 'session probes:',
                    'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
                    'desktop preferences Windows:', 'desktop preferences Linux:',
