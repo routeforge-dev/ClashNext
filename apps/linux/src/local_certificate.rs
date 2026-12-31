@@ -6,11 +6,27 @@ use std::{
     env, fmt, fs,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
+    sync::{Arc, Weak},
+    time::Duration,
 };
 
 const FAILED: &str = "无法核实本机证书，请检查本机存储和权限后刷新。";
 const CHANGED: &str = "证书状态已变化，请刷新并重新核对指纹。";
 const BUSY: &str = "本机证书正被使用，请稍后刷新。";
+const EXPIRED: &str = "证书确认已失效。请刷新状态后重新核对。";
+
+// CLOCK_BOOTTIME includes suspend time. A missing or regressing reading
+// must never extend the lifetime of a previously displayed decision.
+fn uptime() -> Option<Duration> {
+    let mut clock = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: clock is a valid writable timespec for the duration of this call.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut clock) } != 0 { return None; }
+    Some(Duration::new(clock.tv_sec.try_into().ok()?, clock.tv_nsec.try_into().ok()?))
+}
+
+fn current(opened: Duration, now: Option<Duration>) -> bool {
+    now.and_then(|t| t.checked_sub(opened)).is_some_and(|age| age < Duration::from_secs(60))
+}
 
 fn state_dir() -> Result<PathBuf, &'static str> {
     let absolute = |key| env::var_os(key).map(PathBuf::from).filter(|p| p.is_absolute());
@@ -72,7 +88,7 @@ enum Request {
 }
 
 impl Request {
-    fn run(self, dir: &Path) -> Reply {
+    fn run(self, dir: &Path, review: Weak<Duration>, clock: impl FnOnce() -> Option<Duration>) -> Reply {
         let status = || parse(manage_ca(dir, br#"{"op":"status"}"#));
         let body = match &self {
             Self::Status => return status(),
@@ -80,7 +96,12 @@ impl Request {
             Self::Create(Some(old)) => json!({"op":"init", "revoked_sha256":old}),
             Self::Revoke(old) => json!({"op":"revoke", "fingerprint_sha256":old}),
         };
-        let written = parse(manage_ca(dir, &serde_json::to_vec(&body).map_err(|_| FAILED)?));
+        let payload = serde_json::to_vec(&body).map_err(|_| FAILED)?;
+        // Recheck after the blocking queue and private-directory validation.
+        // Only the visible manager owns the approval; leaving drops it.
+        let now = clock();
+        if !review.upgrade().is_some_and(|opened| current(*opened, now)) { return Err(EXPIRED); }
+        let written = parse(manage_ca(dir, &payload));
         let reread = status();
         self.checked(written?, reread?)
     }
@@ -125,50 +146,65 @@ pub(super) struct Manager {
     revision: u64,
     pending: Option<u64>,
     result: Option<Reply>,
-    reviewing: bool,
+    review: Option<Arc<Duration>>,
 }
 
 impl Manager {
     pub(super) fn leave(&mut self) {
         self.revision += 1;
         self.result = None;
-        self.reviewing = false;
+        self.review = None;
+    }
+
+    pub(super) fn expire(&mut self) {
+        if self.pending.is_none() && self.review.as_ref().is_some_and(|t| !current(**t, uptime())) {
+            self.leave();
+            self.result = Some(Err(EXPIRED));
+        }
     }
 
     fn accept(&mut self, Event(id, action): Event, visible: bool) -> Option<Request> {
         if let Action::Finished(result) = action {
             if self.pending == Some(id) {
                 self.pending = None;
+                self.review = None;
                 if visible && id == self.revision { self.result = Some(result); }
             }
             return None;
         }
         if !visible || id != self.revision || self.pending.is_some() { return None; }
         let request = match action {
-            Action::Refresh => Request::Status,
-            Action::Review if !self.reviewing => {
+            Action::Refresh => {
+                self.review = None;
+                Request::Status
+            }
+            Action::Review if self.review.is_none() => {
                 if matches!(&self.result, Some(Ok(State::Empty | State::Ready { .. } | State::Revoked(Some(_))))) {
                     self.revision += 1;
-                    self.reviewing = true;
+                    self.review = uptime().map(Arc::new);
+                    if self.review.is_none() { self.result = Some(Err(EXPIRED)); }
                 }
                 return None;
             }
-            Action::Cancel if self.reviewing => {
+            Action::Cancel if self.review.is_some() => {
                 self.revision += 1;
-                self.reviewing = false;
+                self.review = None;
                 return None;
             }
-            Action::Confirm if self.reviewing => match self.result.take()? {
-                Ok(State::Empty) => Request::Create(None),
-                Ok(State::Revoked(Some(old))) => Request::Create(Some(old)),
-                Ok(State::Ready { fingerprint, .. }) => Request::Revoke(fingerprint),
-                _ => return None,
-            },
+            Action::Confirm => {
+                self.expire();
+                self.review.as_ref()?;
+                match self.result.take()? {
+                    Ok(State::Empty) => Request::Create(None),
+                    Ok(State::Revoked(Some(old))) => Request::Create(Some(old)),
+                    Ok(State::Ready { fingerprint, .. }) => Request::Revoke(fingerprint),
+                    _ => return None,
+                }
+            }
             _ => return None,
         };
         self.revision += 1;
         self.pending = Some(self.revision);
-        self.reviewing = false;
         self.result = None;
         Some(request)
     }
@@ -176,8 +212,9 @@ impl Manager {
     pub(super) fn update(&mut self, event: Event, visible: bool) -> Task<Message> {
         let Some(request) = self.accept(event, visible) else { return Task::none(); };
         let id = self.revision;
+        let review = self.review.as_ref().map(Arc::downgrade).unwrap_or_default();
         Task::perform(async move {
-            tokio::task::spawn_blocking(move || request.run(&state_dir()?)).await.unwrap_or(Err(FAILED))
+            tokio::task::spawn_blocking(move || request.run(&state_dir()?, review, uptime)).await.unwrap_or(Err(FAILED))
         }, move |reply| Message::Certificate(Event(id, Action::Finished(reply))))
     }
 
@@ -222,10 +259,10 @@ impl Manager {
             body = body.push(caption("SHA-256 指纹")).push(mono(&hex[..32])).push(mono(&hex[32..]));
         }
         if let Some(label) = label {
-            if self.reviewing {
+            if self.review.is_some() {
                 body = body.push(title(if matches!(self.result, Some(Ok(State::Ready { .. }))) {
-                    "请核对上方完整指纹。撤销后，原证书无法恢复。"
-                } else { "确定要在本机生成新证书和私钥吗？" }, 15));
+                    "请在 60 秒内核对完整指纹。撤销后，原证书无法恢复。"
+                } else { "要在本机生成新证书和私钥吗？请在 60 秒内确认。" }, 15));
                 buttons = buttons.push(action("取消", Tone::Panel, Some(event(Action::Cancel))))
                     .push(action(format!("确认{label}"), Tone::Primary, Some(event(Action::Confirm))));
             } else {
@@ -245,7 +282,7 @@ mod tests {
     }
 
     fn finish(manager: &mut Manager, request: Request, dir: &Path) {
-        let result = request.run(dir);
+        let result = request.run(dir, manager.review.as_ref().map(Arc::downgrade).unwrap_or_default(), uptime);
         assert!(press(manager, Action::Finished(result)).is_none());
     }
 
@@ -268,7 +305,7 @@ mod tests {
         assert!(press(&mut manager, Action::Cancel).is_none());
         assert!(press(&mut manager, Action::Review).is_none());
         assert!(manager.accept(cancelled, true).is_none());
-        assert!(matches!(Request::Status.run(&dir), Ok(State::Empty)));
+        assert!(matches!(Request::Status.run(&dir, Weak::new(), uptime), Ok(State::Empty)));
         let create = press(&mut manager, Action::Confirm).unwrap();
         finish(&mut manager, create, &dir);
         let Some(Ok(State::Ready { fingerprint, protected: true, valid: true, creation_unconfirmed: false })) = &manager.result else {
@@ -288,7 +325,7 @@ mod tests {
         let stale = press(&mut other, Action::Confirm).unwrap();
         finish(&mut other, stale, &dir);
         assert!(matches!(other.result, Some(Err(CHANGED))));
-        assert!(manager.result == Some(Request::Status.run(&dir)));
+        assert!(manager.result == Some(Request::Status.run(&dir, Weak::new(), uptime)));
     }
 
     #[test]
@@ -319,10 +356,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let dir = private_dir(temp.path()).unwrap();
-        let written = Request::Create(None).run(&dir).unwrap();
+        let approval = Arc::new(uptime().unwrap());
+        let written = Request::Create(None).run(&dir, Arc::downgrade(&approval), uptime).unwrap();
         let key = dir.join("ca.key.der");
         fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
-        let current = Request::Status.run(&dir).unwrap();
+        let current = Request::Status.run(&dir, Weak::new(), uptime).unwrap();
         let result = Request::Create(None).checked(written, current);
         assert!(matches!(&result, Ok(State::Ready { protected: false, valid: false, creation_unconfirmed: true, .. })));
         let mut manager = Manager { result: Some(result), ..Manager::default() };
@@ -343,14 +381,56 @@ mod tests {
         assert!(matches!(press(&mut manager, Action::Refresh), Some(Request::Status)));
         assert!(press(&mut manager, Action::Finished(Ok(State::Revoked(None)))).is_none());
         assert!(press(&mut manager, Action::Review).is_none());
-        assert!(!manager.reviewing);
+        assert!(manager.review.is_none());
         assert!(press(&mut manager, Action::Confirm).is_none());
         assert!(matches!(press(&mut manager, Action::Refresh), Some(Request::Status)));
         assert!(press(&mut manager, Action::Finished(Ok(State::Empty))).is_none());
         assert!(press(&mut manager, Action::Review).is_none());
-        assert!(manager.reviewing);
+        assert!(manager.review.is_some());
         let stale = Event(manager.revision, Action::Confirm);
         manager.leave();
+        assert!(manager.accept(stale, true).is_none());
+    }
+
+    #[test]
+    fn local_certificate_expired_or_abandoned_queue_never_mutates_the_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = private_dir(temp.path()).unwrap();
+        let mut manager = Manager::default();
+        for phase in 0..3 {
+            let refresh = press(&mut manager, Action::Refresh).unwrap();
+            finish(&mut manager, refresh, &dir);
+            let before = manager.result.clone().unwrap().unwrap();
+            assert!(matches!((phase, &before), (0, State::Empty) | (1, State::Ready { .. }) | (2, State::Revoked(Some(_)))));
+            for lost_focus in [false, true] {
+                let request = reviewed(&mut manager);
+                let opened = **manager.review.as_ref().unwrap();
+                let token = Arc::downgrade(manager.review.as_ref().unwrap());
+                let id = manager.revision;
+                if lost_focus { manager.leave(); }
+                let now = opened + Duration::from_millis(if lost_focus { 1 } else { 60_000 });
+                let reply = request.run(&dir, token, || Some(now));
+                assert!(matches!(reply, Err(EXPIRED)));
+                manager.accept(Event(id, Action::Finished(reply)), true);
+                if lost_focus { assert!(manager.result.is_none()); }
+                let refresh = press(&mut manager, Action::Refresh).unwrap();
+                finish(&mut manager, refresh, &dir);
+                assert!(manager.result.as_ref().unwrap().as_ref().unwrap() == &before);
+            }
+            let request = reviewed(&mut manager);
+            let opened = **manager.review.as_ref().unwrap();
+            let token = Arc::downgrade(manager.review.as_ref().unwrap());
+            let accepted = request.run(&dir, token, || Some(opened + Duration::from_millis(59_999)));
+            assert!(accepted.is_ok());
+            press(&mut manager, Action::Finished(accepted));
+        }
+        let opened = Duration::from_secs(1);
+        assert!(!current(opened, None));
+        assert!(!current(opened, Some(Duration::ZERO)));
+        manager.review = Some(Arc::new(uptime().unwrap() + Duration::from_secs(60)));
+        let stale = Event(manager.revision, Action::Confirm);
+        assert!(manager.accept(stale.clone(), true).is_none());
+        assert!(matches!(manager.result, Some(Err(EXPIRED))));
         assert!(manager.accept(stale, true).is_none());
     }
 

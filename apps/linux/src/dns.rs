@@ -119,6 +119,31 @@ impl Settings {
         values
     }
 
+    pub(crate) fn preference_values(&self, keys: &[String]) -> Value {
+        let mut values = json!({});
+        for key in keys {
+            if key == "mode" {
+                if let Some(mode) = self.mode { values[key] = json!(mode); }
+            } else if let Some(value) = self.local(key) { values[key] = value.clone(); }
+        }
+        values
+    }
+
+    // Missing entries are allowed only when restoring an earlier inherited value.
+    pub(crate) fn with_preferences(&self, keys: &[String], selected: &Value) -> Result<Self, &'static str> {
+        let mut next = self.clone();
+        for key in keys {
+            let value = selected.get(key).cloned();
+            if key == "mode" {
+                next.mode = value.map(serde_json::from_value).transpose().map_err(|_| INVALID)?;
+            } else if let Some(value) = value { next.values.insert(key.clone(), value); }
+            else { next.values.remove(key); }
+        }
+        Ok(next)
+    }
+
+    pub(crate) fn revision(&self) -> Option<[u8; 32]> { self.revision }
+
     pub fn local(&self, key: &str) -> Option<&Value> {
         self.values.get(key)
     }
@@ -243,26 +268,20 @@ impl Settings {
 
     fn save_preserving(&self, path: &Path, expected: &Self, format: &str, source: &[u8],
                        pins: &BTreeMap<String, String>) -> Result<Replacement, &'static str> {
+        let staged = self.stage(path, format, source, pins)?;
+        staged.publish(path, expected, || Ok(()))
+    }
+
+    pub(crate) fn stage(&self, path: &Path, format: &str, source: &[u8], pins: &BTreeMap<String, String>)
+        -> Result<Staged, &'static str> {
         let dir = path.parent().ok_or(INVALID)?;
         DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|_| INVALID)?;
-        let _lock = cn_client::runtime_config::lock_settings(path, None).map_err(|_| "设置文件正忙。")?;
-        if &Self::read(path)? != expected { return Err(CONFLICT); }
         let (config, runtime) = self.preview(format, source, pins)?;
         let bytes = serde_json::to_vec(&self.json()).map_err(|_| INVALID)?;
         if bytes.len() as u64 > LIMIT { return Err(INVALID); }
-        let write = || -> io::Result<()> {
-            // The sidecar lock covers validation through atomic replacement.
-            let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-            temp.write_all(&bytes)?;
-            temp.as_file().sync_all()?;
-            temp.persist(path)?;
-            Ok(())
-        };
-        write().map_err(|_| "无法写入应用设置。")?;
-        let unconfirmed = "写入后无法确认设置，未切换运行配置。请重新读取设置。";
-        let settings = Self::read(path).map_err(|_| unconfirmed)?;
-        if settings.revision != Some(Sha256::digest(&bytes).into()) { return Err(unconfirmed); }
-        Ok(Replacement { runtime, config, settings })
+        let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|_| "无法暂存应用设置。")?;
+        temp.write_all(&bytes).and_then(|_| temp.as_file().sync_all()).map_err(|_| "无法写入应用设置。")?;
+        Ok(Staged { temp, config, runtime, digest: Sha256::digest(&bytes).into() })
     }
 
     pub fn preview(&self, format: &str, source: &[u8], pins: &BTreeMap<String, String>)
@@ -324,6 +343,34 @@ pub struct Config {
     pub bytes: Arc<Vec<u8>>,
     pub summary: String,
     pub readback: Arc<std::collections::HashMap<&'static str, String>>,
+}
+
+// A worker may prepare the candidate, but a cancelled review must never publish it.
+pub(crate) struct Staged {
+    temp: tempfile::NamedTempFile,
+    config: Config,
+    runtime: Arc<ProxyRuntime>,
+    digest: [u8; 32],
+}
+
+impl Staged {
+    pub(crate) fn publish(self, path: &Path, expected: &Settings, check: impl FnOnce() -> Result<(), &'static str>)
+        -> Result<Replacement, &'static str> {
+        let _lock = cn_client::runtime_config::lock_settings(path, None).map_err(|_| "设置文件正忙。")?;
+        if &Settings::read(path)? != expected || Settings::read(self.temp.path())?.revision != Some(self.digest) {
+            return Err(CONFLICT);
+        }
+        check()?;
+        if expected.revision.is_some() {
+            self.temp.persist(path).map_err(|_| "无法写入应用设置。")?;
+        } else {
+            self.temp.persist_noclobber(path).map_err(|_| CONFLICT)?;
+        }
+        let unconfirmed = "写入后无法确认设置，未切换运行配置。请重新读取设置。";
+        let settings = Settings::read(path).map_err(|_| unconfirmed)?;
+        if settings.revision != Some(self.digest) { return Err(unconfirmed); }
+        Ok(Replacement { runtime: self.runtime, config: self.config, settings })
+    }
 }
 
 #[derive(Clone)]
