@@ -1171,6 +1171,7 @@ impl Dashboard {
     }
 
     fn tick(&mut self) -> Task<Message> {
+        self.certificate.expire();
         if self.proxy_confirm && self.listener_port().is_none() {
             self.proxy_confirm = false;
             self.proxy_note = "本地端口已断开，已取消系统代理请求。".into();
@@ -1719,7 +1720,12 @@ impl Dashboard {
             }
             Message::Certificate(event) => return self.certificate.update(event, matches!(self.page, Page::Settings | Page::Mitm)),
             Message::Requests(event) if self.page == Page::Connections => self.request_event(event),
-            Message::Feeds(event) => return self.feed_event(event),
+            Message::Feeds(event) => {
+                if matches!(event, feeds::Event::Focus(false)) && matches!(self.page, Page::Settings | Page::Mitm) {
+                    self.certificate.leave();
+                }
+                return self.feed_event(event);
+            }
             Message::Sync(event) => return self.sync_event(event),
             Message::Health(event) => self.health_event(event),
             Message::DnsName(name) if !self.query.pending => {
