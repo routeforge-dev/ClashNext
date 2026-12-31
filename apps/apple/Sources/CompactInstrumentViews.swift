@@ -26,14 +26,6 @@ struct CompactPhoneInstrumentView: View {
 
     private let homeWidth: CGFloat = 536
     private var capabilities: PortableCapabilities { PortableCapabilities(store) }
-    private var tab: Binding<Int> {
-        Binding(get: { store.selectedCompactTab }, set: { select($0) })
-    }
-
-    private func select(_ index: Int) {
-        if index == 5, let entry = capabilities.entry { store.selectedSection = entry }
-        else { store.selectedCompactTab = index }
-    }
 
     private func showPolicy(_ page: PortablePolicyPage) {
         policyPage = page
@@ -102,7 +94,7 @@ struct CompactPhoneInstrumentView: View {
         .onChange(of: capabilities, initial: true) { _, caps in
             guard store.selectedCompactTab == 5 else { return }
             if !caps.contains(store.selectedSection) {
-                select(0)
+                store.selectedSection = .overview
                 unavailable = true
             }
         }
@@ -110,7 +102,7 @@ struct CompactPhoneInstrumentView: View {
             if store.selectedCompactTab != 0 { pendingDisconnect = nil; returnToConnection = false }
             if section != .connections { requestRule = nil }
             if store.selectedCompactTab == 5 && !capabilities.contains(section) {
-                select(0)
+                store.selectedSection = .overview
                 unavailable = true
                 return
             }
@@ -127,7 +119,10 @@ struct CompactPhoneInstrumentView: View {
     private func workbench(_ palette: InstrumentPalette) -> some View {
         GeometryReader { area in
             VStack(spacing: 0) {
-                TabView(selection: tab) {
+                // The hidden UIKit bar only follows the route. It must not
+                // write a previous tab back when the live pages refresh.
+                let selection = store.selectedCompactTab
+                TabView(selection: .constant(selection)) {
                     page(0) {
                         if unavailable {
                             HStack {
@@ -164,11 +159,8 @@ struct CompactPhoneInstrumentView: View {
                     }
                 }
                 .toolbar(.hidden, for: .tabBar)
-                PortableTabBar(selection: tab, enhanced: capabilities.available) { index in
-                    if index == 1 { showPolicy(.groups) }
-                    else if index == 3 { store.selectedSection = .profiles }
-                    else { select(index) }
-                }
+                PortableTabBar(store: store, selection: selection, enhanced: capabilities.available, policyPage: $policyPage)
+                    .equatable()
             }
             .background(palette.canvas)
         }
