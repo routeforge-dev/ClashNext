@@ -35,8 +35,8 @@ app), not the teaching sample or a rendered module. Comments are included.
   file publication. A successful local save does not confirm cloud upload.
 - **从加密文件恢复…** opens the file picker. Choose a `.cns` document and enter
   its password. Compare the YAML and effective routing mode before accepting.
-  The app reads the same file again and rejects a changed or missing version,
-  even when the new ciphertext contains the same YAML. Reopen it to review again.
+  The app reads the same file again and rejects a changed, missing or replaced
+  document, even a byte-for-byte copy. Reopen it to review again.
 - Restore replaces only the offline session. It does not edit the original,
   start a listener or tunnel, or change any WebDAV/S3 baseline. With an existing
   profile you can review and undo the replacement once without the document.
@@ -112,8 +112,11 @@ object. An import preserves a temporary routing mode for the next connection.
 Return to the selection to undo locally, without a storage password.
 The confirmation is tied to the local settings folder, not just its name or
 contents. If the folder is moved or replaced, review the transfer again.
-Offline undo requires the original folder and saved version, but not the
-backup file or network account.
+Replacing a selected backup file also requires a fresh review, even if the
+replacement contains identical bytes. Offline undo requires the original
+settings folder and saved version, but not the backup file or network account.
+Undo removes a settings file created by the import and preserves a pre-existing
+empty settings file.
 
 Use a **separate** `.cns` file or WebDAV/S3 object for preferences. A normal
 profile backup never includes them. Choose one or more explicitly saved keys:

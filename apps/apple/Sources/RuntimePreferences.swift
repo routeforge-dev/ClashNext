@@ -492,10 +492,11 @@ struct RuntimePreferences: Sendable {
         try commit(preview(next, format: format, bytes: bytes))
     }
 
-    func commit(_ preview: Preview) throws -> Saved {
-        let saved = try replace(preview.data, expected: preview.original, approved: preview.folder) { try readFile(in: $0) }
-        return Saved(snapshot: try snapshot(from: .bytes(saved.data)), effectiveMode: preview.settings.mode.value,
-                     folder: saved.folder)
+    func commit(_ preview: Preview, restoringAbsence: Bool = false) throws -> Saved {
+        let saved = try replace(preview.data, expected: preview.original, approved: preview.folder,
+                                restoringAbsence: restoringAbsence) { try readFile(in: $0) }
+        let current = try snapshot(from: restoringAbsence ? .missing : .bytes(saved.data))
+        return Saved(snapshot: current, effectiveMode: preview.settings.mode.value, folder: saved.folder)
     }
 
     // Reuse the same no-follow, private regular-file and readback rules for host-only documents.
@@ -534,7 +535,7 @@ struct RuntimePreferences: Sendable {
     }
 
     fileprivate func replace(_ data: Data, expected: Contents, approved: Folder? = nil, verifyReadback: Bool = true,
-                             readBack: (Int32) throws -> Contents) throws -> (data: Data, folder: Folder) {
+                             restoringAbsence: Bool = false, readBack: (Int32) throws -> Contents) throws -> (data: Data, folder: Folder) {
         guard isLocal else { throw Failure.invalid }
         var directory = file.deletingLastPathComponent()
         let location = try approved ?? folder()
@@ -556,6 +557,14 @@ struct RuntimePreferences: Sendable {
         var info = stat()
         guard fstat(lock, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else { throw Failure.invalid }
         guard try readBack(parent) == expected, try folder() == bound else { throw Failure.conflict }
+        if restoringAbsence {
+            // Only undo of a first import may remove the reviewed file. Keep the
+            // same lock across the check, directory-relative deletion and readback.
+            guard case .bytes = expected, data.elementsEqual("{}".utf8) else { throw Failure.conflict }
+            guard unlinkat(parent, name, 0) == 0 else { throw Failure.invalid }
+            guard (try? readBack(parent)) == .missing, (try? folder()) == bound else { throw Failure.unconfirmed }
+            return (data, bound)
+        }
         let temporary = UUID().uuidString
         let fd = openat(parent, temporary, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
         guard fd >= 0 else { throw Failure.invalid }
