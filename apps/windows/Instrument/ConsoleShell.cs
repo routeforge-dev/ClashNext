@@ -359,7 +359,11 @@ public sealed partial class MainWindow
         // replacement page. Move it outside the shared scroller before hiding it.
         if (PageBody.IsLoaded && destination.FocusState == FocusState.Unfocused)
             destination.Focus(FocusState.Programmatic);
-        if (currentPage != (string)destination.Tag) nodePage = 0;
+        if (currentPage != (string)destination.Tag)
+        {
+            nodePage = 0;
+            if (currentPage is "settings" or "mitm") ResetCertificateReview();
+        }
         currentPage = (string)destination.Tag;
         var page = Pages.Single(p => p.Id == currentPage);
         Unavailable.IsOpen = false;
@@ -389,7 +393,6 @@ public sealed partial class MainWindow
         PageLabel.Text = page.English == page.Title ? "" : page.English;
         PageLabel.Visibility = Show(PageLabel.Text.Length != 0);
         Heading.Foreground = PageLabel.Foreground = DestinationInk(currentPage);
-        if (currentPage is not ("settings" or "mitm")) ResetCertificateReview();
         if (currentPage is "policies" or "settings") ReopenDns();
         foreach (Button tool in DockTools.Children)
             tool.Style = ConsoleStyle((string)tool.Tag == currentPage ? "DockCurrent" : "DockAction");

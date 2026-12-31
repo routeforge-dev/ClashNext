@@ -715,6 +715,42 @@ public sealed partial class MainWindow
             if (certificateReview?.State != "uninitialized" || CertificateChange.Visibility != Visibility.Visible)
                 throw new InvalidDataException("Empty certificate review unavailable");
 
+            async Task RequireFreshApproval(CertificateSnapshot before)
+            {
+                int page = certificatePage;
+                long start = Environment.TickCount64;
+                var change = new CertificateApproval(before, page, start);
+                if (!change.Valid(page, start + 59_999) || change.Valid(page, start + 60_000) ||
+                    change.Valid(page, start - 1) || change.Valid(page + 1, start))
+                    throw new InvalidDataException("Certificate approval boundary");
+                // Resolve just as the dialog expires. A real worker would see a fresh start
+                // timestamp, so this also verifies the UI-side check independently.
+                long now = start;
+                await ChangeCertificate(dialog =>
+                {
+                    now += 60_000;
+                    return Task.FromResult(((TextBlock)dialog.Content).Text.Contains("60 秒"));
+                }, () => now);
+                if (certificateReview != null || CertificateNote.Text != CertificateExpired ||
+                    CertificateChange.Visibility != Visibility.Collapsed || await ManageCertificate() != before)
+                    throw new InvalidDataException("Expired certificate dialog changed the identity");
+                var delayed = await ManageCertificate(change with { Opened = start - 60_000 });
+                if (delayed.State != "expired" || await ManageCertificate() != before)
+                    throw new InvalidDataException("Queued certificate change survived its deadline");
+                await ClickAndWait(CertificateRefresh);
+                await ChangeCertificate(_ =>
+                {
+                    SetSubscriptionActivity(false);
+                    SetSubscriptionActivity(true);
+                    return Task.FromResult(true);
+                });
+                var abandoned = await ManageCertificate(change);
+                if (certificateReview != null || abandoned.State != "expired" || await ManageCertificate() != before)
+                    throw new InvalidDataException("Certificate approval survived deactivation");
+                await ClickAndWait(CertificateRefresh);
+                if (certificateReview != before) throw new InvalidDataException("Refresh lost the original certificate");
+            }
+            await RequireFreshApproval(certificateReview);
             bool cancelled = false;
             await ChangeCertificate(async dialog =>
             {
@@ -732,6 +768,7 @@ public sealed partial class MainWindow
                 !CertificateStatus.Text.Contains("私钥保护") || !CertificateStatus.Text.Contains("身份校验"))
                 throw new InvalidDataException("Created identity not displayed in the requested theme");
             await Capture(CertificatePanel, "certificate", theme, commit, output);
+            await RequireFreshApproval(created);
 
             string prompt = "";
             await ChangeCertificate(dialog =>
@@ -747,9 +784,9 @@ public sealed partial class MainWindow
             await ChangeCertificate(async dialog =>
             {
                 if (!((TextBlock)dialog.Content).Text.Contains(original)) return false;
-                var revoked = await ManageCertificate(created);
+                var revoked = await ManageCertificate(new CertificateApproval(created, certificatePage, Environment.TickCount64));
                 if (revoked.State != "revoked" || revoked.Fingerprint != original) return false;
-                replacement = await ManageCertificate(revoked);
+                replacement = await ManageCertificate(new CertificateApproval(revoked, certificatePage, Environment.TickCount64));
                 return true;
             });
             if (replacement is not { State: "ready", Fingerprint: string next } || next == original ||
@@ -771,6 +808,8 @@ public sealed partial class MainWindow
             if (certificateReview is not { State: "revoked" } || certificateReview.Fingerprint != next ||
                 CertificateFingerprint.Text != "SHA-256\n" + next || !CertificateStatus.Text.Contains("已撤销"))
                 throw new InvalidDataException("Revoked fingerprint not read back");
+            await RequireFreshApproval(certificateReview);
+            Console.WriteLine($"local-certificate/{theme}: 59999/60000 ms, queue and deactivation rejected stale create, revoke and rotation");
             await ChangeCertificate(dialog => Task.FromResult(((TextBlock)dialog.Content).Text.Contains(next)));
             if (certificateReview is not { State: "ready", Fingerprint: string renewed } || renewed == next)
                 throw new InvalidDataException("Reviewed certificate recreation failed");
