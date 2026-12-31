@@ -585,8 +585,14 @@ final class ClashNextStore {
     private var syncSource = ProfileSync.Source.session("remote")
     private var pendingImportURL: URL?
     private var syncUndo: ProfileSync.Undo?
+    private var preferenceUndo: PreferenceBackup.Undo?
+    private(set) var preferenceReview: PreferenceBackup.Review? {
+        didSet { updateLaunchLease() }
+    }
+    private(set) var preferenceNotice = ""
     private var syncConflictSlot: String?
     private(set) var syncRetry: ProfileSyncRequest.Action?
+    private(set) var syncAccessRevoked = false
     private(set) var syncReview: ProfileSync.Review? {
         didSet { updateLaunchLease() }
     }
@@ -620,6 +626,20 @@ final class ClashNextStore {
 
     var syncUndoSession: UUID? { syncUndo == nil ? nil : sessionRevision }
 
+    private func revokeSyncAccess() {
+        syncConflictSlot = nil
+        syncRetry = nil
+        syncAccessRevoked = true
+        syncMessage = "存储服务拒绝访问。请核对账号和权限，重新填写凭据。若刚才推送，请先检查状态。"
+    }
+
+    func syncFormEdited() {
+        syncAccessRevoked = false
+        syncConflictSlot = nil
+        syncRetry = nil
+        syncMessage = nil
+    }
+
     func canCompareSync(_ request: ProfileSyncRequest) -> Bool {
         guard let syncConflictSlot, canSyncProfile, request.ready else { return false }
         return (try? request.slot(profile: syncSource.identity)) == syncConflictSlot
@@ -635,6 +655,7 @@ final class ClashNextStore {
         guard session == sessionRevision, !Task.isCancelled, request.ready, canSyncProfile, let context = syncContext,
               !compare || canCompareSync(request) else { return }
         isCheckingProfile = true
+        syncAccessRevoked = false
         syncRetry = nil
         if !compare { syncConflictSlot = nil }
         syncMessage = "正在同步…"
@@ -655,12 +676,160 @@ final class ClashNextStore {
                 syncReview = review
                 syncMessage = compare ? "已验证远端副本，仅供对照。" : ProfileSync.Status.pulled.label
             }
+        } catch where Task.isCancelled {
+            return
+        } catch ProfileSync.Failure.accessDenied {
+            if syncTicket == context.ticket { revokeSyncAccess() }
         } catch ProfileSync.Failure.stale {
             syncMessage = "配置、连接或同步版本已变化。请重新打开原文件并检查状态。"
         } catch {
             syncMessage = "同步未确认，请检查地址、凭据、加密口令和配置。推送失败后请先检查状态。"
             if !compare { syncRetry = request.action == .pull ? .pull : .status }
         }
+    }
+
+    func transferBackup(_ selection: ProfileBackup.Selection, password: String) async {
+        guard selection.session == sessionRevision, canSyncProfile, let context = syncContext,
+              !Task.isCancelled, !password.isEmpty, selection.action != .create || currentProfile != nil else { return }
+        isCheckingProfile = true
+        syncFormEdited()
+        syncMessage = selection.action == .create ? "正在加密备份…" : "正在验证加密文件…"
+        defer { isCheckingProfile = false }
+        do {
+            let review = try await ProfileBackup.transfer(selection, password: password, in: context)
+            try validateSync(context.ticket)
+            syncReview = review
+            syncMessage = review == nil ? "已新建 \(selection.filename)，未修改同步基线。" : "已验证加密文件，待审阅。"
+        } catch where Task.isCancelled {
+            return
+        } catch ProfileBackup.Failure.collision {
+            syncMessage = "同名文件已存在，未覆盖。请重新选择文件夹。"
+        } catch ProfileBackup.Failure.invalid {
+            syncMessage = selection.action == .create
+                ? "无法备份。请检查 Clash 原文，不能包含凭据、节点网卡绑定或路由标记。"
+                : "无法验证备份。请核对 .cns 文件、独立口令和配置内容。"
+        } catch ProfileSync.Failure.stale {
+            syncMessage = "原配置或会话已变化，请重新选择备份位置或文件。"
+        } catch {
+            syncMessage = "无法确认文件操作，请检查存储权限、网络或可用空间。当前配置未替换。"
+        }
+    }
+
+    var canTransferPreferences: Bool { canEditMode && offlineForReview && savedSettings != nil }
+    var hasPreferenceUndo: Bool {
+        guard let preferenceUndo else { return false }
+        return preferenceUndo.session == sessionRevision && savedSettings?.revision == preferenceUndo.revision
+    }
+
+    func transferPreferences(_ selection: ProfileBackup.Selection, password: String) async {
+        guard selection.session == sessionRevision, !selection.preferenceKeys.isEmpty, canTransferPreferences,
+              let snapshot = savedSettings, let context = syncContext, !Task.isCancelled else { return }
+        isCheckingProfile = true
+        preferenceNotice = selection.action == .create ? "正在加密所选偏好…" : "正在验证偏好备份…"
+        defer { isCheckingProfile = false }
+        do {
+            let review = try await PreferenceBackup.transfer(selection, password: password, snapshot: snapshot, context: context)
+            try validateSync(context.ticket)
+            preferenceReview = review
+            preferenceNotice = review == nil ? "已新建 \(selection.filename)。配置和同步记录未变。" : ""
+        } catch is CancellationError {
+            preferenceNotice = ""
+        } catch PreferenceBackup.Failure.unchanged {
+            preferenceNotice = "所选偏好与本机一致，无需修改。"
+        } catch ProfileBackup.Failure.collision {
+            preferenceNotice = "同名文件已存在，未覆盖。请重新选择文件夹。"
+        } catch ProfileBackup.Failure.invalid {
+            preferenceNotice = "请检查独立口令和所选项目。只能使用偏好备份，不能使用配置原文备份。"
+        } catch {
+            preferenceNotice = "未能确认文件或本机版本。请重新载入设置并选择文件。"
+        }
+    }
+
+    func reviewRemotePreferences(_ request: ProfileSyncRequest, keys: [PortablePreference],
+                                 exchange: PreferenceNetwork.Exchange = PreferenceNetwork.exchange) async {
+        guard canTransferPreferences, let snapshot = savedSettings, let context = syncContext, !Task.isCancelled else { return }
+        isCheckingProfile = true
+        preferenceNotice = "正在读取远端偏好…"
+        defer { isCheckingProfile = false }
+        do {
+            let review = try await PreferenceNetwork.review(request, keys: keys, snapshot: snapshot,
+                                                            context: context, exchange: exchange)
+            try validateSync(context.ticket)
+            preferenceReview = review
+            preferenceNotice = ""
+        } catch is CancellationError {
+            preferenceNotice = ""
+        } catch PreferenceBackup.Failure.unchanged {
+            preferenceNotice = "所选偏好与远端一致，无需写入。"
+        } catch ProfileSync.Failure.accessDenied {
+            preferenceNotice = "存储服务拒绝访问。请核对权限，重新填写账号和口令。"
+        } catch {
+            preferenceNotice = "无法审阅偏好。请核对独立存储地址、口令和所选项目，重新读取设置。"
+        }
+    }
+
+    func reviewPreferenceUndo() async {
+        guard canTransferPreferences, let undo = preferenceUndo, let snapshot = savedSettings,
+              let context = syncContext else { return }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        do {
+            let review = try await PreferenceBackup.undo(undo, snapshot: snapshot, context: context)
+            try validateSync(context.ticket)
+            preferenceReview = review
+            preferenceNotice = ""
+        } catch {
+            preferenceNotice = "配置或本机设置已变化，无法撤销先前的导入。"
+        }
+    }
+
+    func discardPreferenceReview() {
+        preferenceReview = nil
+        preferenceNotice = ""
+    }
+
+    func acceptPreferenceReview(id: UUID, request: ProfileSyncRequest? = nil,
+                                exchange: PreferenceNetwork.Exchange = PreferenceNetwork.exchange) async {
+        guard !isCheckingProfile, let review = preferenceReview, review.id == id,
+              let context = syncContext, let snapshot = savedSettings else { return }
+        isCheckingProfile = true
+        preferenceNotice = "正在核对偏好版本…"
+        defer { isCheckingProfile = false }
+        do {
+            try validateSync(review.ticket)
+            try await review.recheck(context, snapshot: snapshot, request: request, exchange: exchange)
+            try validateSync(review.ticket)
+            guard preferenceReview?.id == id else { return }
+            guard case .local(let preview) = review.publication else {
+                preferenceNotice = "已推送并回读所选偏好。未更改本机设置。"
+                preferenceReview = nil
+                return
+            }
+            // No suspension between the final ticket check and the locked local replacement.
+            let saved = try context.preferences.commit(preview)
+            savedSettings = saved.snapshot
+            if review.keys.contains(.routing) {
+                nextConnectionMode = review.temporary
+                modePending = false
+                modeFeedback = "已保存，下次连接生效。"
+            }
+            preferenceUndo = review.reverting ? nil : PreferenceBackup.Undo(session: sessionRevision,
+                revision: saved.snapshot.revision, keys: review.keys, previous: review.previous, temporary: review.ticket.temporaryMode)
+            preferenceNotice = review.reverting ? "已撤销导入。仍未连接。" : "已保存所选偏好，下次连接生效。"
+            settingsFeedback = preferenceNotice
+        } catch {
+            guard preferenceReview?.id == id else { return }
+            switch error {
+            case RuntimePreferences.Failure.unconfirmed:
+                preferenceNotice = "保存后无法确认，请重新读取设置。"
+            case ProfileSync.Failure.accessDenied:
+                preferenceNotice = "存储服务拒绝访问。请重新授权。若刚才推送，请先重新审阅以确认是否已写入。"
+            default:
+                preferenceNotice = review.uploading ? "推送结果未确认，可能已写入。请先重新审阅远端。" :
+                    "备份、配置或本机设置已变化，未采用。请重新审阅。"
+            }
+        }
+        preferenceReview = nil
     }
 
     func discardSyncReview(id: UUID) {
@@ -680,20 +849,35 @@ final class ClashNextStore {
             syncReview = review
             syncMessage = nil
         } catch {
+            if Task.isCancelled { return }
             syncMessage = "无法核对上一版或同步基线，已保留当前会话。"
         }
     }
 
-    func acceptSyncReview(id: UUID) async {
+    func acceptSyncReview(id: UUID, request: ProfileSyncRequest?,
+                          exchange: @escaping ProfileSync.Exchange = ProfileSync.exchange) async {
         guard !isCheckingProfile, let review = syncReview, review.id == id, !review.comparisonOnly else { return }
         guard canAcceptSyncReview, let context = syncContext, let check = review.preflight else {
             syncMessage = "无法确认离线配置，未应用或保存同步版本。"
             return
         }
         isCheckingProfile = true
+        syncRetry = nil
+        if !review.reverting { syncMessage = review.restoring ? "正在重新核对加密文件…" : "正在重新核对远端版本…" }
         defer { isCheckingProfile = false }
         do {
+            try validateSync(review.ticket)
             try await Task.detached(priority: .userInitiated) {
+                switch review.purpose {
+                case .adopt:
+                    guard let request else { throw ProfileSync.Failure.stale }
+                    _ = try ProfileSync.run(request, in: context, compare: false, exchange: exchange, confirming: review)
+                case .restore(let revision):
+                    guard request == nil else { throw ProfileSync.Failure.stale }
+                    do { try revision.check() } catch { throw ProfileBackup.Failure.changed }
+                case .undo: break
+                case .compare: throw ProfileSync.Failure.stale
+                }
                 try check.validate(context.preferences)
                 try context.checkSource()
             }.value
@@ -703,17 +887,21 @@ final class ClashNextStore {
             switch review.purpose {
             case .compare: return
             case .undo(let change):
-                try change.check(change.next)
+                if let change { try change.check(change.next) }
                 undo = nil
-            case .adopt(let change):
+            case .adopt, .restore:
+                let change: ProfileSync.Baseline?
+                if case .adopt(let remote) = review.purpose { change = remote } else { change = nil }
                 if let currentProfile, currentProfile.bytes != review.profile.bytes {
                     guard let currentSourceID else { throw ProfileSync.Failure.stale }
                     undo = .init(bytes: currentProfile.bytes, name: currentProfile.sourceName,
                                  sourceID: currentSourceID, baseline: change)
-                } else if let previous = syncUndo, previous.baseline.file == change.file {
+                } else if change == nil {
+                    undo = syncUndo
+                } else if let previous = syncUndo, previous.baseline?.file == change?.file {
                     undo = .init(bytes: previous.bytes, name: previous.name, sourceID: previous.sourceID, baseline: change)
                 } else { undo = nil }
-                try change.publish { try self.validateSync(review.ticket) }
+                try change?.publish { try self.validateSync(review.ticket) }
             }
             // Same actor turn as the last check and conditional rename. Unlike applyProfile,
             // this cannot reload a live listener, reject a swap, or suspend before install.
@@ -723,11 +911,28 @@ final class ClashNextStore {
             syncUndo = undo
             errorBanner = nil
             statusBanner = nil
-            syncMessage = review.reverting ? "已离线撤销，保留远端版本和同步基线。" : "已离线应用到当前会话。"
+            if review.reverting { syncMessage = "已离线撤销，保留远端版本和同步基线。" }
+            else if review.restoring { syncMessage = "已恢复到当前会话。未改动原文件或同步基线，需要长期保留请保存托管副本。" }
+            else { syncMessage = "已核对远端并应用到当前会话，未启动连接。" }
             lastTrace = nil
         } catch {
+            guard syncReview?.id == id else { return }
             syncReview = nil
-            syncMessage = "配置、连接或同步版本已变化，未应用。请重新审阅。"
+            if Task.isCancelled { return }
+            switch error {
+            case ProfileSync.Failure.accessDenied:
+                if syncTicket == review.ticket { revokeSyncAccess() }
+            case ProfileSync.Failure.unavailable:
+                syncMessage = "无法重新读取远端，未采用。请检查网络和凭据后重新拉取。"
+                syncRetry = .pull
+            case ProfileSync.Failure.remoteChanged:
+                syncMessage = "远端版本或内容已变化，未采用。请重新拉取并审阅。"
+                syncRetry = .pull
+            case ProfileBackup.Failure.changed:
+                syncMessage = "加密文件已变化、移除或无法读取，未采用。请重新选取并审阅。"
+            default:
+                syncMessage = "配置、连接或同步版本已变化，未应用。请重新审阅。"
+            }
         }
     }
 
@@ -1383,7 +1588,7 @@ final class ClashNextStore {
     var hasOnDemandRules: Bool { installedTunnelManager.map { !TunnelOnDemand.isClear($0) } ?? false }
     var profileReadyToStart: Bool {
         sourceDraft == nil && !isCheckingProfile && !pendingSourceEdit && !pendingManagedOpen
-            && pendingReplacementProfile == nil && syncReview == nil
+            && pendingReplacementProfile == nil && syncReview == nil && preferenceReview == nil
     }
 
     var canEnableOnDemand: Bool {
@@ -1972,10 +2177,10 @@ final class ClashNextStore {
         let previousCnrb = currentProfile?.compiledCnrbPath
         dnsLookup.invalidate()
         syncReview = nil
-        syncMessage = nil
         syncUndo = nil
-        syncConflictSlot = nil
-        syncRetry = nil
+        discardPreferenceReview()
+        preferenceUndo = nil
+        syncFormEdited()
         sampleSession = derivedSample || ManagedClashCopy.isSample(profile.bytes)
         openedRevision = managedRevision
         sessionRevision = UUID()

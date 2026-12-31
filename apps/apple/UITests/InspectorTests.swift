@@ -1223,6 +1223,168 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testBackupDocumentPickersCancelWithoutReplacingTheSession() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-client.takeover", "localPort"]
+        app.launch()
+        try selectTab("配置", in: app)
+        try tapEnabled("profile-import-starter", in: app)
+        try tapEnabled("profile-import-confirm", in: app)
+        let counts = app.staticTexts["profile-counts-summary"].firstMatch
+        XCTAssertTrue(counts.waitForExistence(timeout: 10))
+        let before = counts.label
+        try tapEnabled("更多", in: app)
+        for id in ["backup-create", "backup-restore"] {
+            let button = app.buttons[id].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 10))
+            for _ in 0..<4 where !button.isHittable { app.swipeUp() }
+            XCTAssertTrue(button.isHittable && button.isEnabled)
+            XCTAssertGreaterThanOrEqual(button.frame.height, minimumTouchExtent)
+            capture(id + "-entry", app: app)
+            button.tap()
+            let cancel = app.buttons["Cancel"].firstMatch
+            XCTAssertTrue(cancel.waitForExistence(timeout: 40))
+            XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            capture(id + "-picker", app: app)
+            cancel.tap()
+            XCTAssertTrue(cancel.waitForNonExistence(timeout: 10))
+            XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            XCTAssertFalse(app.secureTextFields["backup-password"].firstMatch.exists)
+            XCTAssertFalse(app.buttons["sync-confirm"].firstMatch.exists)
+        }
+        let open = app.buttons["preferences-open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        tapMakingVisible(open, in: app)
+        let route = app.buttons["preference-mode"].firstMatch
+        let restore = app.buttons["preferences-import"].firstMatch
+        XCTAssertTrue(route.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertFalse(route.isSelected)
+        XCTAssertTrue(restore.exists && !restore.isEnabled)
+        XCTAssertFalse(app.buttons["preferences-export"].firstMatch.isEnabled)
+        for name in ["mode", "ipv6", "dns.ipv6", "dns.enhanced-mode", "dns.x-clashnext-exclude-simple-hostnames"] {
+            let choice = app.buttons["preference-" + name].firstMatch
+            XCTAssertTrue(choice.exists)
+            XCTAssertGreaterThanOrEqual(choice.frame.height, minimumTouchExtent)
+        }
+        route.tap()
+        XCTAssertTrue(route.isSelected && restore.isEnabled && restore.isHittable)
+        XCTAssertFalse(app.buttons["preference-ipv6"].firstMatch.isSelected)
+        capture("Preferences-selected", app: app)
+        restore.tap()
+        let cancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(route.isSelected)
+        XCTAssertFalse(app.secureTextFields["backup-password"].firstMatch.exists)
+        let network = app.buttons["preferences-network"].firstMatch
+        tapMakingVisible(network, in: app)
+        let address = app.textFields["sync-endpoint"].firstMatch
+        XCTAssertTrue(address.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertEqual(address.label, "偏好文件 HTTPS 地址")
+        let pull = app.buttons["preferences-pull"].firstMatch
+        XCTAssertTrue(pull.exists && !pull.isEnabled)
+        XCTAssertFalse(app.buttons["preferences-push"].firstMatch.isEnabled)
+        capture("Preferences-network", app: app)
+        let s3 = app.segmentedControls.buttons["S3"].firstMatch
+        XCTAssertTrue(s3.isHittable)
+        s3.tap()
+        let key = app.textFields["sync-key"].firstMatch
+        XCTAssertTrue(key.waitForExistence(timeout: 10))
+        XCTAssertEqual(key.label, "偏好对象键")
+        XCTAssertFalse(pull.isEnabled)
+        try tapEnabled("preferences-back", in: app)
+        XCTAssertTrue(route.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(route.isSelected && restore.isEnabled)
+        XCTAssertFalse(key.exists)
+        print("CN_APPLE_PREFERENCE_NETWORK_FORM_OK")
+        try tapEnabled("preferences-close", in: app)
+        XCTAssertTrue(route.waitForNonExistence(timeout: 5))
+        let back = app.buttons["返回配置"].firstMatch
+        XCTAssertTrue(back.isHittable)
+        XCTAssertGreaterThan(back.frame.width, back.frame.height)
+        capture("Preferences-return", app: app)
+        try tapEnabled("返回配置", in: app)
+        XCTAssertTrue(counts.waitForExistence(timeout: 10))
+        XCTAssertEqual(counts.label, before)
+        XCTAssertFalse(app.staticTexts["local-runtime-active-badge"].firstMatch.exists)
+        print("CN_APPLE_BACKUP_PICKERS_CANCEL_OK")
+        print("CN_APPLE_PREFERENCE_PICKER_CANCEL_OK")
+    }
+
+    @MainActor
+    func testSyncFormClearsOldPasswordsBeforeAccountChangeCanPull() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launch()
+        if app.frame.width >= 900 { try selectTab("设置", in: app) }
+        else { try tapEnabled("home-settings", in: app) }
+        let disclosure = app.buttons["manual-profile-sync"].firstMatch
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(disclosure.frame.height, minimumTouchExtent)
+        disclosure.tap()
+        let endpoint = app.textFields["sync-endpoint"].firstMatch
+        guard endpoint.waitForExistence(timeout: 10) else {
+            capture("Sync-empty-not-presented", app: app)
+            return XCTFail("Missing WebDAV endpoint after expanding the form")
+        }
+        XCTAssertEqual(app.buttons.matching(identifier: "manual-profile-sync").count, 1)
+        XCTAssertEqual(disclosure.value as? String, "已展开")
+        XCTAssertTrue(endpoint.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertEqual(endpoint.label, "HTTPS 文件地址")
+        let labels = [("sync-account", "用户名"), ("sync-secret", "服务密码"), ("sync-password", "同步加密口令")]
+        for (id, name) in labels {
+            let matches = app.secureTextFields.matching(identifier: id)
+            XCTAssertEqual(matches.count, 1, id)
+            XCTAssertEqual(matches.firstMatch.label, name)
+        }
+        let last = app.secureTextFields["sync-password"].firstMatch
+        XCTAssertTrue(last.isHittable)
+        if app.frame.width < 900 {
+            XCTAssertLessThanOrEqual(last.frame.maxY, app.buttons["配置"].firstMatch.frame.minY)
+        }
+        capture("Sync-empty-expanded", app: app)
+        endpoint.tap()
+        endpoint.typeText("https://storage.example.invalid:8443/backup.cns\n")
+        let pull = app.buttons["sync-pull"].firstMatch
+        let destination = app.staticTexts["sync-destination"].firstMatch
+        XCTAssertTrue(pull.waitForExistence(timeout: 10))
+        XCTAssertFalse(pull.isEnabled)
+        // Synthetic input only. Do not trigger a request or capture populated fields.
+        for (id, name) in labels {
+            let field = app.secureTextFields[id].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 10), id)
+            XCTAssertTrue(field.isHittable, id)
+            XCTAssertGreaterThanOrEqual(field.frame.height, minimumTouchExtent)
+            // Return must move focus from the endpoint to the account and then
+            // to the service password. Also tap the final field directly.
+            if id == "sync-password" { field.tap() }
+            field.typeText(id == "sync-secret" ? "demo" : "demo\n")
+            XCTAssertEqual(field.label, name)
+        }
+        XCTAssertTrue(pull.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        XCTAssertTrue(destination.waitForExistence(timeout: 10))
+        XCTAssertTrue(destination.label.contains("storage.example.invalid:8443"))
+        XCTAssertFalse(destination.label.contains("backup.cns"))
+        let user = app.secureTextFields["sync-account"].firstMatch
+        XCTAssertTrue(user.isHittable)
+        user.tap()
+        XCTAssertFalse(pull.isEnabled, "An account being edited must not authorize the previous request")
+        XCTAssertFalse(destination.exists)
+        print("CN_APPLE_SYNC_ACCOUNT_FOCUS_REVOKED")
+        user.typeText("2")
+        XCTAssertTrue(destination.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(pull.isEnabled)
+        disclosure.tap()
+        XCTAssertTrue(endpoint.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(disclosure.value as? String, "已收起")
+        print("CN_APPLE_SYNC_ACCOUNT_CHANGE_REVOKED")
+    }
+
+    @MainActor
     func testLocalOverridePreviewRestartAndInheritance() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
