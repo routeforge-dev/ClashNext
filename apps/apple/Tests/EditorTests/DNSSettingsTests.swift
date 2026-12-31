@@ -435,6 +435,9 @@ final class RuntimeOverrideTests: XCTestCase {
         let port = local.localProxyPort
         XCTAssertEqual(local.connectionPhase, .on)
         let disconnect = local.connectionTarget
+        await local.refreshLiveSnapshot()
+        XCTAssertEqual(local.connectionTarget, disconnect, "A traffic refresh must not replace the displayed session")
+        XCTAssertTrue(local.canToggleConnection)
         await local.activateConnectionSwitch(connect)
         XCTAssertEqual(local.localProxyPort, port, "An old Connect button must not disconnect a newer session")
         await local.activateConnectionSwitch(.init(phase: .on, method: .tun, profile: disconnect.profile, session: disconnect.session))
