@@ -1,19 +1,26 @@
 import fs from '@ohos.file.fs';
+import systemDateTime from '@ohos.systemDateTime';
+import taskpool from '@ohos.taskpool';
+import { certificateCurrent } from './LocalCertificate';
 import util from '@ohos.util';
 import core from 'libclashnext.so';
-import { decodeText, encodeText, moduleProfile, readProfile, replaceFile, revisionOf } from './Profile';
+import { decodeText, encodeText, hashText, moduleProfile, readBoundedFile, readProfile, replaceFile, revisionOf } from './Profile';
 import { SyncFiles, syncStatus } from './SyncSlot';
 import { reviewRewrites } from './SourceEdit';
 
 @Concurrent
-export function certificateWorker(filesDir: string, request: string): string {
+export function certificateWorker(filesDir: string, request: string, opened: number): string {
   // Module-private storage, not distributedFilesDir. No BackupExtensionAbility is registered.
   if (!fs.lstatSync(filesDir).isDirectory()) throw new Error('directory');
+  if (request !== '{"op":"status"}' && (taskpool.Task.isCanceled() ||
+    !certificateCurrent(opened, systemDateTime.getUptime(systemDateTime.TimeType.STARTUP)))) {
+    return '{"status":"expired"}';
+  }
   return core.manageCa(filesDir + '/local-certificate', encodeText(request));
 }
 
 @Concurrent
-export function remoteModuleWorker(dir: string, path: string, importScope: string, sourceRevision: string,
+export function remoteModuleWorker(dir: string, path: string | ArrayBuffer, importScope: string, sourceRevision: string,
   request: string, expected: string): string {
   const profile = moduleProfile(path, importScope, sourceRevision);
   if (!fs.lstatSync(dir).isDirectory()) throw new Error('directory');
@@ -26,7 +33,7 @@ export function remoteModuleWorker(dir: string, path: string, importScope: strin
 }
 
 @Concurrent
-export function rewriteWorker(dir: string, path: string, importScope: string, sourceRevision: string,
+export function rewriteWorker(dir: string, path: string | ArrayBuffer, importScope: string, sourceRevision: string,
   revision: string, test: boolean, input: string): string {
   const profile = moduleProfile(path, importScope, sourceRevision);
   return reviewRewrites(test ? input : null, revision, (request: ArrayBuffer, expected: string): string => {
@@ -34,17 +41,72 @@ export function rewriteWorker(dir: string, path: string, importScope: string, so
   }, encodeText);
 }
 
-export interface SyncRequest {
-  action: string;
-  provider: string;
-  endpoint: string;
-  username: string;
-  secret: string;
-  password: string;
-  region: string;
-  bucket: string;
-  key: string;
-  path_style: boolean;
+@Concurrent
+export function backupWorker(restore: boolean, data: ArrayBuffer, key: ArrayBuffer, selection?: ArrayBuffer): ArrayBuffer {
+  try {
+    if (selection !== undefined) return core.preferencesBackup(restore, data, selection, key);
+    return core.profileBackup(restore, data, key);
+  } finally {
+    new Uint8Array(key).fill(0);
+    if (!restore) new Uint8Array(data).fill(0);
+  }
+}
+
+// Only system picker URIs reach these workers. No path is derived from them.
+@Concurrent
+export function readBackupWorker(uri: string): ArrayBuffer {
+  if (!uri.startsWith('file://')) throw new Error('invalid document');
+  const vault = readProfile(uri, 8 * 1024 * 1024 + 61);
+  if (vault.byteLength <= 61) throw new Error('invalid document');
+  return vault;
+}
+
+export interface PreferenceFile {
+  vault: ArrayBuffer;
+  identity: string;
+}
+
+@Concurrent
+export function readPreferenceWorker(uri: string): PreferenceFile {
+  if (!uri.startsWith('file://')) throw new Error('invalid document');
+  const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+  try {
+    const stat = fs.statSync(file.fd);
+    if (!stat.isFile() || stat.size <= 61) throw new Error('invalid preference file');
+    const vault = readBoundedFile(file.fd, stat.size, 65620);
+    // Bind the bytes and the provider's file identity from the same open handle.
+    return { vault: vault, identity: `${hashText(uri)}:${core.documentIdentity(file.fd)}:${revisionOf(vault)}` };
+  } finally {
+    fs.closeSync(file);
+  }
+}
+
+@Concurrent
+export function writeBackupWorker(uri: string, vault: ArrayBuffer): string {
+  if (!uri.startsWith('file://') || vault.byteLength <= 61 || vault.byteLength > 8 * 1024 * 1024 + 61) {
+    throw new Error('invalid document');
+  }
+  // Do not open with TRUNC: the provider may have returned a pre-existing file.
+  const file = fs.openSync(uri, fs.OpenMode.READ_WRITE | fs.OpenMode.APPEND);
+  try {
+    file.tryLock(true);
+    const stat = fs.statSync(file.fd);
+    if (!stat.isFile() || stat.size !== 0 || fs.writeSync(file.fd, vault) !== vault.byteLength) throw new Error('not empty');
+    fs.fsyncSync(file.fd);
+    if (fs.statSync(file.fd).size !== vault.byteLength) throw new Error('write not confirmed');
+  } finally {
+    fs.closeSync(file);
+  }
+  return revisionOf(readProfile(uri, 8 * 1024 * 1024 + 61));
+}
+
+@Concurrent
+export function preferenceSyncWorker(request: ArrayBuffer): string {
+  try {
+    return core.syncPreferences(request);
+  } finally {
+    new Uint8Array(request).fill(0);
+  }
 }
 
 export class PrivateSyncFiles implements SyncFiles {

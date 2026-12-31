@@ -1,7 +1,13 @@
+#ifdef CN_NODE_HOST_TEST
+#include <node_api.h>
+#else
 #include <napi/native_api.h>
+#endif
 #include "cn_profile.h"
 #include "pump.h"
 #include <errno.h>
+#include <inttypes.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
@@ -189,6 +195,92 @@ static napi_value directory_request(napi_env env, napi_callback_info info, bool 
 
 static napi_value sync_profile(napi_env env, napi_callback_info info) {
     return directory_request(env, info, false);
+}
+
+static napi_value sync_preferences(napi_env env, napi_callback_info info) {
+    napi_value args[2];
+    size_t count = 2, length;
+    void *request;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 1 ||
+        !profile_arg(env, args[0], &request, &length) || length > 65536)
+        return error(env, "Invalid preference request");
+    return owned_json(env, cn_preferences_sync_json(request, length));
+}
+
+// Taskpool only. No path, URI or credential is ever returned to the caller.
+static napi_value profile_backup(napi_env env, napi_callback_info info) {
+    napi_value args[4], result;
+    size_t count = 4, length, key_len;
+    void *input, *key, *out;
+    bool restore;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 3 ||
+        napi_get_value_bool(env, args[0], &restore) != napi_ok ||
+        napi_get_arraybuffer_info(env, args[1], &input, &length) != napi_ok || !input ||
+        napi_get_arraybuffer_info(env, args[2], &key, &key_len) != napi_ok || !key || !key_len || key_len > 1024)
+        return error(env, "Invalid backup input");
+    const size_t header = CN_PROFILE_BACKUP_OVERHEAD;
+    if (restore ? (length <= header || length > CN_MAX_PROFILE_BYTES + header) :
+                  (!length || length > CN_MAX_PROFILE_BYTES)) return error(env, "Invalid backup size");
+    size_t capacity = restore ? length - header : length + header;
+    if (napi_create_arraybuffer(env, capacity, &out, &result) != napi_ok || !out ||
+        cn_profile_backup(restore, input, length, key, key_len, out, capacity) != capacity)
+        return error(env, "Backup unavailable");
+    return result;
+}
+
+// The Rust vault accepts arbitrary bytes. Keep this text-only boundary strict
+// without materializing a second, non-erasable JS string for the password.
+static bool password_utf8(const uint8_t *p, size_t n) {
+    for (size_t i = 0; i < n;) {
+        uint8_t a = p[i++];
+        if (a < 0x80) continue;
+        if (a < 0xc2 || a > 0xf4) return false;
+        size_t rest = a < 0xe0 ? 1 : a < 0xf0 ? 2 : 3;
+        if (rest > n - i || (a == 0xe0 && p[i] < 0xa0) || (a == 0xed && p[i] >= 0xa0) ||
+            (a == 0xf0 && p[i] < 0x90) || (a == 0xf4 && p[i] >= 0x90)) return false;
+        for (size_t j = 0; j < rest; j++) if ((p[i++] & 0xc0) != 0x80) return false;
+    }
+    return true;
+}
+
+static napi_value preferences_backup(napi_env env, napi_callback_info info) {
+    napi_value args[5], result;
+    size_t count = 5, length, selection_len, key_len;
+    void *input, *selection, *key, *out;
+    bool restore;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 4 ||
+        napi_get_value_bool(env, args[0], &restore) != napi_ok ||
+        !profile_arg(env, args[1], &input, &length) || length > (restore ? 65620u : 65536u) ||
+        !profile_arg(env, args[2], &selection, &selection_len) || selection_len > 512 ||
+        !profile_arg(env, args[3], &key, &key_len) || key_len > 1024 || !password_utf8(key, key_len) ||
+        input == selection || input == key || selection == key)
+        return error(env, "Invalid preference input");
+    uint8_t buffer[512];
+    size_t used = cn_preferences_backup(restore, input, length, selection, selection_len,
+                                        key, key_len, buffer, sizeof(buffer));
+    if (!used || used > sizeof(buffer) || napi_create_arraybuffer(env, used, &out, &result) != napi_ok || !out)
+        return error(env, "Preferences unavailable");
+    memcpy(out, buffer, used);
+    return result;
+}
+
+// ArkTS Stat does not expose st_dev. Keep both identifiers at native width
+// and borrow the same descriptor that supplies the authenticated bytes.
+static napi_value document_identity(napi_env env, napi_callback_info info) {
+    napi_value args[2], result;
+    size_t count = 2;
+    double fd;
+    struct stat st;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 1 ||
+        napi_get_value_double(env, args[0], &fd) != napi_ok || !(fd >= 0 && fd <= INT32_MAX) ||
+        (int32_t)fd != fd || fstat((int32_t)fd, &st) != 0 || !S_ISREG(st.st_mode))
+        return error(env, "Invalid document handle");
+    char identity[2 * sizeof(uintmax_t) * 3 + 2];
+    int length = snprintf(identity, sizeof(identity), "%ju:%ju", (uintmax_t)st.st_dev, (uintmax_t)st.st_ino);
+    if (length <= 0 || (size_t)length >= sizeof(identity) ||
+        napi_create_string_utf8(env, identity, (size_t)length, &result) != napi_ok)
+        return error(env, "Document identity unavailable");
+    return result;
 }
 
 static napi_value manage_ca(napi_env env, napi_callback_info info) {
@@ -401,6 +493,10 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "moduleLibrary", .method = module_library },
         { .utf8name = "moduleRemote", .method = module_remote },
         { .utf8name = "syncProfile", .method = sync_profile },
+        { .utf8name = "syncPreferences", .method = sync_preferences },
+        { .utf8name = "profileBackup", .method = profile_backup },
+        { .utf8name = "preferencesBackup", .method = preferences_backup },
+        { .utf8name = "documentIdentity", .method = document_identity },
         { .utf8name = "manageCa", .method = manage_ca },
         { .utf8name = "sample", .method = sample },
         { .utf8name = "trace", .method = trace },
@@ -420,7 +516,11 @@ static napi_value init(napi_env env, napi_value exports) {
         ? exports : error(env, "Cannot register native methods");
 }
 
+#ifdef CN_NODE_HOST_TEST
+NAPI_MODULE(clashnext, init)
+#else
 static napi_module module = { .nm_version = 1, .nm_register_func = init, .nm_modname = "clashnext" };
 __attribute__((constructor, visibility("default"))) void RegisterClashNext(void) {
     napi_module_register(&module);
 }
+#endif
