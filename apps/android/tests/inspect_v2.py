@@ -177,6 +177,20 @@ def capture(name, dark, output=fixture.OUTPUT, density=2.25, *, regions=()):
             return
         time.sleep(.5)
     counts = [histogram.get(rgb, 0) for rgb in colors]
+    if regions:
+        # Only called for the already-checked profile outcome. Never archive a
+        # protected form, an outside window, keyboard candidates or a UI dump.
+        focus = fixture.adb('shell', 'dumpsys', 'window', 'displays')
+        ours = any('mCurrentFocus=' in line and fixture.PACKAGE in line and 'MainActivity' in line
+                   for line in focus.splitlines())
+        ime = re.search(r'\bmInputShown=(true|false)\b', fixture.adb('shell', 'dumpsys', 'input_method'))
+        power = re.search(r'\bmWakefulness=(\w+)', fixture.adb('shell', 'dumpsys', 'power'))
+        theme = re.search(r'Night mode: (\w+)', fixture.adb('shell', 'cmd', 'uimode', 'night'))
+        common = sorted(histogram.items(), key=lambda item: item[1], reverse=True)[:4]
+        print(f'Profile surface: foreground={ours}, ime={ime and ime[1]}, power={power and power[1]}, '
+              f'night={theme and theme[1]}, colors={common}', flush=True)
+        if ours and ime and ime[1] == 'false' and safe_preference_result(fixture.tree()):
+            (output / f'{name}-failed.png').write_bytes(png)
     raise RuntimeError(f'Missing v4 surfaces for {name}: pixels={counts}, size={frame.size}')
 
 
@@ -700,6 +714,14 @@ def exercise_preference_documents():
     print('preference documents UI: picker, empty selection, accessible rows, mode-only review, masked export, pause cancellation and offline undo verified', flush=True)
 
 
+def safe_preference_result(nodes):
+    labels = [fixture.label(n) for n in nodes if n.get('package') == fixture.PACKAGE]
+    return (any(label.startswith('无法核对远端偏好') for label in labels)
+            and '节点 1 · 策略组 2 · 规则 3' in labels
+            and not any(n.get('password') == 'true' or n.get('class') == 'android.widget.EditText' or
+                        any(text in fixture.label(n) for text in ('syntheticfixture', 'preferences.cns', '确认拉取偏好', '撤销偏好导入'))
+                        for n in nodes))
+
 def exercise_preference_cloud():
     adb, click, app = fixture.adb, fixture.click, fixture.app
     settings = 'no_backup/runtime-settings.json'
@@ -740,9 +762,7 @@ def exercise_preference_cloud():
     app('无法核对远端偏好')
     app('节点 1 · 策略组 2 · 规则 3')
     nodes = fixture.tree()
-    if private_file(settings) != before or any(n.get('password') == 'true' or n.get('class') == 'android.widget.EditText' or
-            any(text in fixture.label(n) for text in ('syntheticfixture', 'preferences.cns', '确认拉取偏好', '撤销偏好导入'))
-            for n in nodes):
+    if private_file(settings) != before or not safe_preference_result(nodes):
         raise RuntimeError('Rejected remote preference request changed local state or leaked authorization')
     # Check one unobscured result, not labels from different windows or a stale profile screenshot.
     def region(label):

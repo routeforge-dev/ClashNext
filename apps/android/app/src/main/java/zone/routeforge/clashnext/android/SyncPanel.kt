@@ -34,7 +34,6 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import java.util.UUID
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
@@ -112,18 +111,6 @@ import okio.utf8Size
         for (op in listOf(SyncOperation.Pull, SyncOperation.Push)) {
             Action("${op.title}远端偏好", Modifier.weight(1f), enabled = available) {
                 inspector.preferenceTicket()?.let { inspector.openPreferences(it, remote = op) }
-            }
-        }
-    }
-    // A local rejection can dispose the secure dialog before its IME hide request
-    // is handled. Finish the handoff on the profile window once it owns focus.
-    val hostWindow = LocalWindowInfo.current
-    val hostKeyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(inspector, hostWindow, hostKeyboard) {
-        snapshotFlow { inspector.syncSession != null }.dropWhile { !it }.collectLatest { showing ->
-            if (!showing) {
-                snapshotFlow { hostWindow.isWindowFocused }.first { it }
-                hostKeyboard?.hide()
             }
         }
     }
