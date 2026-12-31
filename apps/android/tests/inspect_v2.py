@@ -138,7 +138,7 @@ def capture_heading(name, expected, dark):
     print(f'{name}: {expected} px wordmark, open counters and clear dial verified', flush=True)
 
 
-def capture(name, dark, output=fixture.OUTPUT, density=2.25):
+def capture(name, dark, output=fixture.OUTPUT, density=2.25, *, regions=()):
     colors = [(21, 22, 28), (29, 31, 39)] if dark else [(246, 245, 240), (255, 255, 255)]
     if name.startswith('home-'):
         colors.append((214, 209, 25) if dark else (229, 223, 25))
@@ -150,6 +150,12 @@ def capture(name, dark, output=fixture.OUTPUT, density=2.25):
         if all(histogram.get(rgb, 0) > 10000 for rgb in colors):
             output.mkdir(exist_ok=True)
             (output / f'{name}.png').write_bytes(png)
+            for box, color, minimum in regions:
+                crop = frame.crop(box)
+                rgb = tuple(bytes.fromhex(color))
+                count = next((n for n, pixel in crop.getcolors(crop.width * crop.height) if pixel == rgb), 0)
+                if count < minimum:
+                    raise RuntimeError(f'Obscured region on {name}: {box} / {color}, pixels={count}')
             if name.startswith('home-'):
                 # The command strip and each of the six data underlines must be on the first screen.
                 series = ('5A8CFF', '2EC4C9', 'C9A86A', 'E64A8C', 'FF8A2A', '9B6BFF') if dark else (
@@ -170,7 +176,22 @@ def capture(name, dark, output=fixture.OUTPUT, density=2.25):
                 check_home_ink(frame, nodes, name, dark, density)
             return
         time.sleep(.5)
-    raise RuntimeError(f'Missing v4 surfaces for {name}')
+    counts = [histogram.get(rgb, 0) for rgb in colors]
+    if regions:
+        # Only called for the already-checked profile outcome. Never archive a
+        # protected form, an outside window, keyboard candidates or a UI dump.
+        focus = fixture.adb('shell', 'dumpsys', 'window', 'displays')
+        ours = any('mCurrentFocus=' in line and fixture.PACKAGE in line and 'MainActivity' in line
+                   for line in focus.splitlines())
+        ime = re.search(r'\bmInputShown=(true|false)\b', fixture.adb('shell', 'dumpsys', 'input_method'))
+        power = re.search(r'\bmWakefulness=(\w+)', fixture.adb('shell', 'dumpsys', 'power'))
+        theme = re.search(r'Night mode: (\w+)', fixture.adb('shell', 'cmd', 'uimode', 'night'))
+        common = sorted(histogram.items(), key=lambda item: item[1], reverse=True)[:4]
+        print(f'Profile surface: foreground={ours}, ime={ime and ime[1]}, power={power and power[1]}, '
+              f'night={theme and theme[1]}, colors={common}', flush=True)
+        if ours and ime and ime[1] == 'false' and safe_preference_result(fixture.tree()):
+            (output / f'{name}-failed.png').write_bytes(png)
+    raise RuntimeError(f'Missing v4 surfaces for {name}: pixels={counts}, size={frame.size}')
 
 
 def live_notice(node, mode):
@@ -619,6 +640,146 @@ def exercise_settings_replacement():
     fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
     fixture.app('本地配置')
     print('settings replacement: editor reread, stale save rejected, file unchanged', flush=True)
+
+
+def exercise_preference_documents():
+    adb, click, app = fixture.adb, fixture.click, fixture.app
+    settings = 'no_backup/runtime-settings.json'
+    before = json.loads(private_file(settings))
+    if 'mode' in before or 'dns.ipv6' in before:
+        raise RuntimeError('Preference UI requires inherited routing and DNS')
+
+    def row(text, checked=False, enabled=True):
+        def match(node):
+            if (node.get('package') != fixture.PACKAGE or node.get('checkable') != 'true'
+                    or node.get('checked') != str(checked).lower() or node.get('enabled') != str(enabled).lower()
+                    or (enabled and node.get('clickable') != 'true')):
+                return False
+            if not any(fixture.label(child) == text for child in node.iter('node')):
+                return False
+            left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+            return min(right - left, bottom - top) >= 48 * 2.25
+        return fixture.wait(match, 'accessible preference row ' + text)
+
+    def masked(node):
+        return (node.get('package') == fixture.PACKAGE and node.get('password') == 'true'
+                and node.get('class') == 'android.widget.EditText')
+
+    app('导入偏好文件', scroll=True)
+    fixture.choose('导入偏好文件', 'prefs.cns')
+    app('已选 0 项')
+    if any(masked(n) or fixture.label(n) == '解密并审阅' for n in fixture.tree()):
+        raise RuntimeError('Empty selection exposed a preference submission')
+    row('DNS IPv6 / 跟随订阅')
+    fixture.tap(row('路由模式 / 跟随订阅'))
+    row('路由模式 / 跟随订阅', checked=True)
+    fixture.tap(fixture.wait(masked, 'protected preference password', scroll=True))
+    # Test-only passphrase via stdin: never echo it through a failing command line.
+    subprocess.run(['adb', '-e', 'shell', '-T'], input=b'input text fixtureonly\n', check=True, timeout=30,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    click('解密并审阅', scroll=True)
+    app('审阅所选偏好')
+    app('当前：跟随订阅')
+    app('将写入：全局')
+    if json.loads(private_file(settings)) != before or any(masked(n) for n in fixture.tree()):
+        raise RuntimeError('Review saved preferences early or retained a credential field')
+    click('确认导入偏好')
+    app('已导入并回读所选偏好')
+    if json.loads(private_file(settings)) != {**before, 'mode': 'global'}:
+        raise RuntimeError('Mode-only UI import changed other overrides')
+    # Secure dialogs are never captured. Both images show only the profile-page outcome.
+    capture('preferences-imported', True, SYSTEM_CONTROLS)
+    click('导出偏好文件', scroll=True)
+    app('已选 0 项')
+    row('DNS IPv6 / 跟随订阅', enabled=False)
+    fixture.tap(row('路由模式 / 全局'))
+    app('再次输入口令', scroll=True)
+    if sum(masked(n) for n in fixture.tree()) != 2:
+        raise RuntimeError('Preference export requires two protected fields')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    fixture.wait(lambda n: 'launcher' in n.get('package', '').lower(), 'launcher after leaving preference form')
+    adb('shell', 'am', 'start', '-W', '--activity-single-top', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
+    app('已取消偏好操作，本机设置未改变。')
+    if any(masked(n) or fixture.label(n) == '取消偏好操作' for n in fixture.tree()):
+        raise RuntimeError('Preference form remained authorized after losing foreground')
+    click('撤销偏好导入', scroll=True)
+    app('当前：全局')
+    app('将写入：跟随订阅')
+    click('确认撤销偏好')
+    app('已离线撤销偏好导入。')
+    app('节点 1 · 策略组 2 · 规则 3')
+    if json.loads(private_file(settings)) != before:
+        raise RuntimeError('Preference undo did not restore inheritance')
+    capture('preferences-undone', True, SYSTEM_CONTROLS)
+    print('preference documents UI: picker, empty selection, accessible rows, mode-only review, masked export, pause cancellation and offline undo verified', flush=True)
+
+
+def safe_preference_result(nodes):
+    labels = [fixture.label(n) for n in nodes if n.get('package') == fixture.PACKAGE]
+    return (any(label.startswith('无法核对远端偏好') for label in labels)
+            and '节点 1 · 策略组 2 · 规则 3' in labels
+            and not any(n.get('password') == 'true' or n.get('class') == 'android.widget.EditText' or
+                        any(text in fixture.label(n) for text in ('syntheticfixture', 'preferences.cns', '确认拉取偏好', '撤销偏好导入'))
+                        for n in nodes))
+
+def exercise_preference_cloud():
+    adb, click, app = fixture.adb, fixture.click, fixture.app
+    settings = 'no_backup/runtime-settings.json'
+    before = private_file(settings)
+    click('推送远端偏好', scroll=True)
+    app('已选 0 项')
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and n.get('checkable') == 'true'
+                 and n.get('enabled') == 'false' and n.get('checked') == 'false'
+                 and any(fixture.label(child) == '路由模式 / 跟随订阅' for child in n.iter('node')),
+                 'inherited mode cannot be pushed')
+    click('取消偏好操作', scroll=True)
+    app('已取消偏好操作，本机设置未改变。')
+    click('拉取远端偏好', scroll=True)
+    app('已选 0 项')
+    if any(n.get('password') == 'true' or fixture.label(n) == '读取并审阅偏好' for n in fixture.tree()):
+        raise RuntimeError('Empty selection exposed cloud preference authorization')
+    click('路由模式 / 跟随订阅', scroll=True)
+    app('已选 1 项')
+    click('S3', scroll=True)
+    app('对象键', scroll=True)
+    app('路径式寻址', scroll=True)
+    click('取消偏好操作', scroll=True)
+    app('已取消偏好操作，本机设置未改变。')
+
+    # Submit through the ordinary secure dialog and a real JNI call. Plain HTTP is rejected
+    # before any connection. Never capture the dialog or put synthetic passwords in adb argv.
+    click('拉取远端偏好', scroll=True)
+    click('路由模式 / 跟随订阅', scroll=True)
+    click('HTTPS 文件地址', scroll=True)
+    adb('shell', 'input', 'text', 'http://127.0.0.1:1/preferences.cns')
+    for label in ('用户名', '服务密码', '同步加密口令'):
+        click(label, scroll=True)
+        fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and n.get('class') == 'android.widget.EditText'
+                     and n.get('password') == 'true' and n.get('focused') == 'true', 'protected ' + label)
+        subprocess.run(['adb', '-e', 'shell', '-T'], input=b'input text syntheticfixture\n', check=True, timeout=30,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    click('读取并审阅偏好', scroll=True)
+    app('无法核对远端偏好')
+    app('节点 1 · 策略组 2 · 规则 3')
+    nodes = fixture.tree()
+    if private_file(settings) != before or not safe_preference_result(nodes):
+        raise RuntimeError('Rejected remote preference request changed local state or leaked authorization')
+    # Check one unobscured result, not labels from different windows or a stale profile screenshot.
+    def region(label):
+        # The bottom tab follows the page heading in accessibility traversal.
+        node = next((n for n in reversed(nodes) if n.get('package') == fixture.PACKAGE and fixture.label(n).startswith(label)), None)
+        if node is None:
+            raise RuntimeError('Missing profile result region: ' + label)
+        return tuple(map(int, re.findall(r'\d+', node.get('bounds'))))
+    feedback = region('无法核对远端偏好')
+    counts = region('节点 1 · 策略组 2 · 规则 3')
+    tab = region('配置')
+    if not (feedback[1] < feedback[3] <= counts[1] < counts[3] <= tab[1] < tab[3]):
+        raise RuntimeError('Rejected review did not return to the profile above the navigation bar')
+    capture('preferences-remote-rejected', True, SYSTEM_CONTROLS,
+            regions=((feedback, 'ECEDEF', 12), (counts, 'A9ADB8', 12), (tab, 'D6D119', 1000)))
+    print('preference result: rejection, original profile and active navigation visible together', flush=True)
+    print('preference cloud UI: inherited push blocked, S3 object form, masked WebDAV, unsafe target rejected and settings read back', flush=True)
 
 
 def exercise_overrides():
@@ -1411,6 +1572,8 @@ def main():
     adb('shell', 'wm', 'size', '1080x2400')
     adb('shell', 'wm', 'density', '360')
     with ZipFile(fixture.APK) as apk:
+        if {'assets/desktop.json', 'assets/preferences.json'}.intersection(apk.namelist()):
+            raise RuntimeError('Test-only backup fixture shipped in the application')
         for path, source in [('font/hytangmeiren55w.ttf', 'HYTangMeiRen55W.ttf'),
                              ('font/clashnext_display.ttf', 'ClashNextDisplay.ttf'),
                              ('raw/clashnext_display_ofl.txt', 'ClashNextDisplay-OFL.txt')]:
@@ -1426,9 +1589,16 @@ def main():
     profile = "hosts: {v4.example: '192.0.2.44'}\n" + base + '\nrules:\n' + ''.join(
         f"  - '{rule}'\n" for rule in ast.literal_eval(rules))
     fixture.publish(profile, 0)
-    fixture.publish('mode: global\nallow-lan: true\n' + profile, 1)
+    fixture.publish('mode: global\nallow-lan: true\n' + profile.replace('DOMAIN,example.org,B', 'DOMAIN,updated.test,B'), 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
-    for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'session probes:',
+    from android_preference_return import receive
+    receive(notes, fixture.PACKAGE)
+    for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'profile documents:', 'session probes:',
+                   'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
+                   'desktop preferences Windows:', 'desktop preferences Linux:',
+                   'preference JNI WebDAV:', 'preference JNI S3:', 'preference cloud WebDAV:', 'preference cloud S3:',
+                   'preference projection WebDAV:', 'preference projection S3:',
+                   'storage denial S3:', 'storage denial WebDAV:',
                    'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'VPN route requirements:', 'VPN preflight:', 'local certificate:',
                    'cron grants:', 'cron failures:', 'rule plans:', 'module library:', 'module remote:', 'module rewrite:', 'session rewrite:'):
@@ -1459,10 +1629,36 @@ def main():
     click('跟随系统')
     click('返回配置')
     exercise_settings_replacement()
-    click('从加密备份恢复', scroll=True)
+    click('从加密文件恢复', scroll=True)
+    fixture.wait(lambda n: 'documentsui' in n.get('package', ''), 'encrypted backup system picker')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '从加密文件恢复',
+                 'profile page after cancelling the system picker')
+    if any(n.get('password') == 'true' or fixture.label(n) == '核对文件并恢复' for n in fixture.tree()):
+        raise RuntimeError('Cancelled picker opened an authorization')
+    click('从 WebDAV / S3 恢复', scroll=True)
     app('HTTPS 文件地址')
     click('S3')
-    app('路径式寻址', scroll=True)
+    def addressing(checked, scroll=False):
+        def visible(n):
+            # Compose exposes the 24 dp text as a child of the full checkable row.
+            if (n.get('package') != fixture.PACKAGE or n.get('checkable') != 'true' or n.get('checked') != checked or
+                    n.get('enabled') != 'true' or n.get('clickable') != 'true'):
+                return False
+            if not any(fixture.label(child) == '路径式寻址' for child in n.iter('node')):
+                return False
+            left, top, right, bottom = map(int, re.findall(r'\d+', n.attrib['bounds']))
+            return min(right - left, bottom - top) >= 48 * 2.25
+        return fixture.wait(visible, '48 dp S3 addressing row ' + checked, scroll=scroll)
+    first_addressing = addressing('false', scroll=True)
+    row_bottom = int(re.findall(r'\d+', first_addressing.get('bounds'))[-1])
+    if any(n.get('password') == 'true' and int(re.findall(r'\d+', n.get('bounds'))[1]) < row_bottom
+           for n in fixture.tree() if n.get('package') == fixture.PACKAGE):
+        raise RuntimeError('S3 credentials must follow the entire destination')
+    fixture.tap(first_addressing)
+    fixture.tap(addressing('true'))
+    addressing('false')
+    print('S3 addressing: full 48 dp row toggled, accessible checked state read back twice', flush=True)
     click('关闭同步', scroll=True)
     fixture.choose('导入文件', 'inspector-smoke.yaml')
     page_feedback('配置已解析，未启动连接。')
@@ -1487,6 +1683,18 @@ def main():
     if any(fixture.label(n) == '关闭同步' or n.get('password') == 'true' for n in fixture.tree()):
         raise RuntimeError('Sync form still visible after cancellation')
     print('profile sync UI: empty restore, S3 addressing, masked WebDAV credentials and cancellation verified', flush=True)
+    click('新建加密备份', scroll=True)
+    app('再次输入口令')
+    fields = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE and n.get('password') == 'true'
+              and n.get('class') == 'android.widget.EditText']
+    if len(fields) != 2:
+        raise RuntimeError('Expected two protected backup password fields')
+    click('取消文件操作', scroll=True)
+    app('已取消文件操作，当前配置未改变。')
+    app('节点 1 · 策略组 2 · 规则 3')
+    print('profile documents UI: system picker cancellation and protected export form preserved the session', flush=True)
+    exercise_preference_documents()
+    exercise_preference_cloud()
     click('编辑源文本', scroll=True)
     click('规则列表')
     app('规则总数 / 3')
@@ -1578,6 +1786,8 @@ def main():
     fixture.choose('比较新配置', 'instrument-next.yaml')
     page_feedback('请先核对差异，再决定是否替换当前配置。')
     app('模式 规则 → 全局', scroll=True)
+    app('规则 3 → 3 · 内容改变', scroll=True)
+    print('profile diff UI: same-count rule replacement visible before adoption', flush=True)
     click('保留当前配置', scroll=True)
     page_feedback('已保留当前配置。')
     app('节点 1 · 策略组 2 · 规则 3')
