@@ -528,7 +528,9 @@ public sealed class Runtime : IDisposable
             }
             catch (InvalidOperationException) when (process.HasExited) { }
             finally { job?.Dispose(); job = null; }
-            process.WaitForExit(4000); process.Dispose(); process = null;
+            // Do not release takeover ownership or permit a replacement until this child is gone.
+            if (!process.WaitForExit(4000)) throw new TimeoutException();
+            process.Dispose(); process = null;
         }
         job?.Dispose(); job = null;
         ownership?.Dispose(); ownership = null;
