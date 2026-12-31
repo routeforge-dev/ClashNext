@@ -806,6 +806,9 @@ class FixtureInstrumentation : Instrumentation() {
                     val dns = checkNotNull(DnsToday.read(inspected))
                     check(dns.total == 1L && dns.resultTotal(DnsResult.Local) == 1L && inspected.countValue("dns_cache_entries") == 0L)
                     Tunnel.publish(session, first, null, "")
+                    val takeover = first.getJSONObject("takeover")
+                    check(takeover.get("kill_switch") == false && takeover.get("kill_switch_tripped") == false)
+                    check(connectionStatus(Tunnel.state.value).guard == KernelGuard.Off)
                     previous?.let { stale ->
                         check(!Tunnel.changeCapture(stale, true))
                         Tunnel.publish(stale, first, null, "stale")
@@ -843,6 +846,7 @@ class FixtureInstrumentation : Instrumentation() {
                         check(observed.status == 400 && observed.method == "GET" && observed.rule == "MATCH[0]")
                         check(observed.chain == "DIRECT" && observed.upload > 0 && observed.download > 0)
                         val readback = checkNotNull(Tunnel.state.value.snapshot)
+                        check(connectionStatus(Tunnel.state.value).guard == KernelGuard.Off)
                         val day = checkNotNull(DailyTraffic.read(readback))
                         check(day.bytes.up > 0L && day.bytes.down > 0L && day.hourly.sumOf { it.total } == day.bytes.total)
                         check(day.exits.single().unconfirmed && day.nodes.single().label == "DIRECT")
@@ -859,6 +863,7 @@ class FixtureInstrumentation : Instrumentation() {
                     change(true)
                     Tunnel.stop(session)
                     check(Tunnel.state.value.capture == null && !Tunnel.changeCapture(session, true))
+                    check(connectionStatus(Tunnel.state.value).guard == KernelGuard.NoSnapshot)
                     previous = session
                 } finally {
                     session.closeHandle()
@@ -910,6 +915,11 @@ class FixtureInstrumentation : Instrumentation() {
                 val exit = view.requireViewById<TextView>(R.id.widget_exit)
                 check(label.currentTextColor == host.getColor(R.color.widget_ink))
                 check(label.text.toString() == reading.status.label && policy.text.toString() == reading.status.policy)
+                if (reading.status.blocked) {
+                    check(label.text.toString() == "内核已阻断" && button.text.toString() == "断开")
+                    check(exit.text.toString() == "排障后手动重置" && "已连接" !in checkNotNull(home.contentDescription))
+                    check(up.text.toString() == "↑ 未采样" && down.text.toString() == "↓ 未采样")
+                }
                 check(button.height >= dp(48) && button.width >= dp(48) && details.height >= dp(48))
                 check(details.bottom <= view.height && details.isClickable && details.isFocusable)
                 check(button.isEnabled == (state.phase != Phase.Stopping))
@@ -986,6 +996,60 @@ class FixtureInstrumentation : Instrumentation() {
         check(failure.flags and Notification.FLAG_ONGOING_EVENT == 0)
     }
 
+    // Exercise the display boundary, never set or trip a real guard. The listener can
+    // remain open in all four combinations, including a blocked DIRECT session.
+    private fun exerciseKernelGuard() {
+        val takeover = org.json.JSONObject().put("proxy_listening", true).put("tun_active", false)
+        val snapshot = org.json.JSONObject("""{"schema_version":3,"origin":"live_runtime","status":"ok","mode":"direct",
+            "traffic":{"up_bps":0,"down_bps":1500},"connections":[]}""").put("takeover", takeover)
+        val state = VpnState(Phase.Live, snapshot)
+        fun read(enabled: Any?, tripped: Any?): ConnectionStatus {
+            takeover.put("kill_switch", enabled).put("kill_switch_tripped", tripped)
+            return connectionStatus(state)
+        }
+        check(read(false, false).guard == KernelGuard.Off)
+        check(read(true, false).guard == KernelGuard.Armed)
+        check(read(false, true).guard == KernelGuard.Unknown)
+        for (invalid in listOf(null, org.json.JSONObject.NULL, "true", "false", 0, 1, org.json.JSONObject())) {
+            check(read(invalid, false).guard == KernelGuard.Unknown)
+            check(read(true, invalid).guard == KernelGuard.Unknown)
+            check(read(false, invalid).guard == KernelGuard.Unknown)
+            val partial = widgetReading(state)
+            check(partial.status.summary == "仅本地端口 · 直连" && partial.down == 1500L)
+        }
+        check(read(null, null).guard == KernelGuard.Unknown)
+        check(read(true, true).guard == KernelGuard.Blocked)
+        for (tun in listOf(false, true)) {
+            takeover.put("tun_active", tun)
+            val rejected = state.copy(note = MODE_REJECTED)
+            val blocked = widgetReading(rejected)
+            val status = blocked.status
+            check(status.blocked && status.scope == if (tun) "增强模式" else "仅本地端口")
+            check(status.tileState == Tile.STATE_INACTIVE && status.action == "断开")
+            check(status.summary == "内核已阻断 · 含直连" && "已连接" !in status.description)
+            check(blocked.up == null && blocked.down == null && blocked.exit == "未采样")
+            checkConnectionWidget(rejected)
+            if (tun) {
+                val notice = connectionNotice(targetContext, status)
+                val text = notice.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+                check("内核已阻断" in text && "直连" in text && "手动重置" in text && "已连接" !in text)
+                check(notice.actions.map { it.title } == listOf("路由模式", "断开"))
+                check("阻断" !in checkNotNull(notice.publicVersion).extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+            }
+        }
+        check(connectionStatus(state.copy(phase = Phase.Offline)).guard == KernelGuard.Disconnected)
+        for (phase in listOf(Phase.Starting, Phase.Stopping))
+            check(connectionStatus(state.copy(phase = phase)).guard == KernelGuard.NoSnapshot)
+        check(connectionStatus(VpnState(Phase.Live)).guard == KernelGuard.NoSnapshot)
+        snapshot.put("origin", "offline_profile")
+        check(connectionStatus(state).guard == KernelGuard.NoSnapshot && widgetReading(state).down == null)
+        snapshot.put("origin", "live_runtime").put("schema_version", 2)
+        check(read(true, false).guard == KernelGuard.Armed)
+        takeover.put("tun_active", false).put("proxy_listening", false)
+        check(read(false, false).guard == KernelGuard.NoSnapshot)
+        android.util.Log.i("ClashNextVPN", "kernel guard projection: strict pairs, unknown, offline, blocked DIRECT, tile, widget and notification verified")
+    }
+
     // The UI only offers valid modes, so the rejection is driven against the real cores here.
     private fun exerciseModeRejection() {
         val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
@@ -1006,10 +1070,10 @@ class FixtureInstrumentation : Instrumentation() {
                         else NativeProfile.open(vpn, runtime.bytes, runtime.vpnMtu, null), runtime)
                     fun switch(index: Int) =
                         modeNote(if (local) NativeProfile.localMode(handle, index) else NativeProfile.mode(handle, index))
-                    fun publish(note: String, command: Command.Mode? = null) {
+                    fun publish(note: String, command: Command.Mode? = null, started: Long = android.os.SystemClock.elapsedRealtime()) {
                         val snapshot = (if (local) NativeProfile.localSnapshot(handle) else NativeProfile.snapshot(handle))
                             .contract(2, "live_runtime")
-                        Tunnel.publish(session, snapshot, null, note, command)
+                        Tunnel.publish(session, snapshot, null, note, command, started)
                     }
                     session.verifyStartup(runtime, (if (local) NativeProfile.localSnapshot(handle)
                         else NativeProfile.snapshot(handle)).contract(2, "live_runtime"))
@@ -1049,11 +1113,32 @@ class FixtureInstrumentation : Instrumentation() {
                         val text = connectionNotice(targetContext, live).extras.getCharSequence(Notification.EXTRA_TEXT).toString()
                         check("已连接" in text && "增强模式 · 直连" in text && "规则" !in text && "direct" !in text)
                     }
+                    val started = android.os.SystemClock.elapsedRealtime()
+                    publish("", started = started)
+                    val deadline = started + SNAPSHOT_LIFETIME_MS
+                    Tunnel.expireSnapshot(deadline - 1)
+                    check(connectionStatus(Tunnel.state.value).guard == KernelGuard.Off)
+                    Tunnel.expireSnapshot(deadline)
+                    val expired = widgetReading(Tunnel.state.value)
+                    check(expired.status.guard == KernelGuard.NoSnapshot && expired.status.scope == null)
+                    check(expired.status.label == "未确认" && expired.status.tileState == Tile.STATE_INACTIVE)
+                    check(expired.status.action == "断开" && expired.status.sessionId == session.id)
+                    check(expired.up == null && expired.down == null && Tunnel.state.value.liveMode == null)
+                    publish("", started = started - SNAPSHOT_LIFETIME_MS)
+                    check(Tunnel.state.value.snapshot == null)
+                    val cached = (if (local) NativeProfile.localSnapshot(handle) else NativeProfile.snapshot(handle))
+                        .contract(2, "live_runtime").put("sampled_unix_ms", System.currentTimeMillis() - SNAPSHOT_LIFETIME_MS)
+                    Tunnel.publish(session, cached, null, "", readStartedAt = android.os.SystemClock.elapsedRealtime())
+                    check(connectionStatus(Tunnel.state.value).guard == KernelGuard.NoSnapshot)
+                    publish("")
+                    check(connectionStatus(Tunnel.state.value) == live)
                 } finally {
                     session.closeHandle()
                     Tunnel.finish(session, "")
                 }
+                check(connectionStatus(Tunnel.state.value).guard == KernelGuard.Disconnected)
             }
+            android.util.Log.i("ClashNextVPN", "kernel guard readback: loopback and TUN, expiry, late read, recovery and disconnect verified")
             android.util.Log.i("ClashNextVPN", "mode rejection: note shown, live mode kept, saved preference unchanged")
         } finally {
             file.delete()
@@ -2013,10 +2098,12 @@ class FixtureInstrumentation : Instrumentation() {
                 check(old.bytes.contentEquals(payload))
             } else exercisePreferenceDocuments()
             exerciseConnectionLifecycle(Profile(0, payload, org.json.JSONObject()))
+            exerciseKernelGuard()
             // A live phase alone isn't evidence of system takeover or an observed exit.
             val offline = widgetReading(VpnState())
             check(offline.status.mode == "未采样" && offline.exit == "未采样")
             val liveSnapshot = org.json.JSONObject("""{"mode":"rule","connections":[{"chains":["n1"]}],"nodes":{"n1":{"exit_observation":{"exit_ip":"203.0.113.9","observed_unix_ms":1}}}}""")
+            liveSnapshot.put("schema_version", 3).put("origin", "live_runtime").put("status", "ok")
             val rates = org.json.JSONObject().put("up_bps", 0).put("down_bps", 1500)
             liveSnapshot.put("traffic", rates)
             val unconfirmed = widgetReading(VpnState(Phase.Live, liveSnapshot))

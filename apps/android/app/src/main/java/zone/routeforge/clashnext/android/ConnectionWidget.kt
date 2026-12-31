@@ -45,7 +45,7 @@ private fun observedExit(snapshot: JSONObject): String? {
 
 internal fun widgetReading(state: VpnState): WidgetReading {
     val status = connectionStatus(state)
-    val snapshot = if (status.scope != null) state.snapshot else null
+    val snapshot = if (status.scope != null && !status.blocked) state.snapshot else null
     val traffic = snapshot?.optJSONObject("traffic")
     return WidgetReading(status, snapshot?.let(::observedExit) ?: MISSING,
         traffic?.countValue("up_bps"), traffic?.countValue("down_bps"))
@@ -72,6 +72,7 @@ internal fun connectionWidgetViews(context: Context, reading: WidgetReading): Re
     val click = connectionActionIntent(context, status)?.let { connectionAction(context, it) }
     val detail = when {
         status.failed -> "打开首页查看原因"
+        status.blocked -> "排障后手动重置"
         status.modeNotice != null -> "模式${status.modeNotice}"
         else -> "出口样本  ${reading.exit}"
     }
@@ -113,6 +114,7 @@ class ConnectionWidget : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         (context.applicationContext as ConnectionApp).watchWidgets(true)
+        Tunnel.expireSnapshot()
         render(context, widgetReading(Tunnel.state.value), appWidgetIds)
     }
 
