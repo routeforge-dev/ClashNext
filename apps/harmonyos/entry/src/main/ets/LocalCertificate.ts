@@ -7,6 +7,11 @@ interface CertificateReport {
 }
 
 const STATUS = '{"op":"status"}';
+const EXPIRED = '证书确认已过期。请刷新状态后重新核对。';
+
+export function certificateCurrent(opened: number, now: number): boolean {
+  return opened >= 0 && now >= opened && now - opened < 60000;
+}
 const FAILURE = '无法确认当前证书状态。请刷新后重新核对。';
 const TRUST = '撤销不会移除系统信任。若曾手动信任，请在系统设置中另行移除。';
 
@@ -20,6 +25,7 @@ export class CertificateView {
   action: string;
   busy: boolean;
   protectedIdentity: boolean = false;
+  expired: boolean = false;
 
   constructor(message: string = '刷新以查看本机证书。', fingerprint: string = '', action: string = '', busy: boolean = false) {
     this.message = message;
@@ -30,6 +36,11 @@ export class CertificateView {
 
   static parse(text: string): CertificateView {
     const report = JSON.parse(text) as CertificateReport;
+    if (report.status === 'expired') {
+      const result = new CertificateView(EXPIRED);
+      result.expired = true;
+      return result;
+    }
     if (report.status === 'uninitialized') return new CertificateView('尚未创建。', '', '创建');
     if (report.status === 'revoked') {
       if (report.revoked_sha256 === null) return new CertificateView('已撤销，缺少旧指纹，不能重新创建。' + TRUST);
@@ -55,7 +66,10 @@ export class CertificateReview {
   message: string;
   request: string;
 
-  constructor(view: CertificateView) {
+  readonly opened: number;
+
+  constructor(view: CertificateView, opened: number) {
+    this.opened = opened;
     this.title = view.action + '本机证书？';
     const digest = view.fingerprint;
     const label = digest ? 'SHA-256\n' + digest + '\n' : '';
@@ -66,16 +80,22 @@ export class CertificateReview {
       this.message = label + '仅在本机创建，不安装、不启用，也不会更改系统信任。';
       this.request = digest ? '{"op":"init","revoked_sha256":"' + digest + '"}' : '{"op":"init"}';
     }
+    this.message += '\n请在 60 秒内确认。';
   }
 }
 
-type CertificateCall = (request: string) => Promise<string>;
+type CertificateCall = (request: string, opened: number) => Promise<string>;
 type Display = (view: CertificateView) => void;
 
 export class LocalCertificate {
   private current: CertificateView = new CertificateView();
   private pending: CertificateReview | null = null;
   private revision: number = 0;
+  private readonly uptime: () => number;
+
+  constructor(uptime: () => number) {
+    this.uptime = uptime;
+  }
 
   reset(display: Display): void {
     this.revision++;
@@ -86,7 +106,7 @@ export class LocalCertificate {
 
   review(): CertificateReview | null {
     if (!this.current.action) return null;
-    this.pending = new CertificateReview(this.current);
+    this.pending = new CertificateReview(this.current, this.uptime());
     return this.pending;
   }
 
@@ -95,32 +115,38 @@ export class LocalCertificate {
   }
 
   async refresh(call: CertificateCall, display: Display): Promise<void> {
-    await this.run(STATUS, call, display);
+    await this.run(STATUS, call, display, -1);
   }
 
   async confirm(review: CertificateReview, call: CertificateCall, display: Display): Promise<void> {
     if (this.pending !== review) return;
-    await this.run(review.request, call, display);
+    if (!certificateCurrent(review.opened, this.uptime())) {
+      this.pending = null;
+      this.current = new CertificateView(EXPIRED);
+      display(this.current);
+      return;
+    }
+    await this.run(review.request, call, display, review.opened);
   }
 
-  private async read(request: string, call: CertificateCall): Promise<CertificateView> {
+  private async read(request: string, call: CertificateCall, opened: number): Promise<CertificateView> {
     try {
-      return CertificateView.parse(await call(request));
+      return CertificateView.parse(await call(request, opened));
     } catch (error) {
       return new CertificateView(FAILURE);
     }
   }
 
-  private async run(request: string, call: CertificateCall, display: Display): Promise<void> {
+  private async run(request: string, call: CertificateCall, display: Display, opened: number): Promise<void> {
     const revision = ++this.revision;
     this.pending = null;
     const before = this.current;
     this.current = new CertificateView('正在核对本机证书…', '', '', true);
     display(this.current);
-    let result = await this.read(request, call);
+    let result = await this.read(request, call, opened);
     if (revision !== this.revision) return;
-    if (request !== STATUS) {
-      const actual = await this.read(STATUS, call);
+    if (request !== STATUS && !result.expired) {
+      const actual = await this.read(STATUS, call, -1);
       if (revision !== this.revision) return;
       // The same certificate can outlive a permission or identity change. Keep
       // revocation available, but never confirm creation from an unsafe read.

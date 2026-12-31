@@ -22,17 +22,43 @@ import { DraftUndo, editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSessio
 import { decodeText, DNS_SETTINGS, encodeText, hashText, OBSERVATION, PROFILE, readImport,
   readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
 import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETTINGS_CONFLICT, settingsFailure,
+  PREFERENCE_FIELDS, PreferenceField, preferenceSelection, PreferenceState,
   launchFailure, LOG_LEVELS, logLevelLabel, OVERRIDES, OverrideField, SettingsPreview, vpnBlockMessage, vpnObservation } from '../DnsSettings';
 import { DnsRequest } from '../DnsQuery';
 import { READ_CAPTURE, REQUEST_REPLY, RequestInspector, RequestReply, RequestSample, START_CAPTURE, STOP_CAPTURE,
   requestDetail, requestStatus } from '../RequestCapture';
 import taskpool from '@ohos.taskpool';
-import { certificateWorker, PrivateSyncFiles, remoteModuleWorker, rewriteWorker, SyncRequest, syncWorker } from '../ProfileSync';
-import { SyncOutcome, SyncSlot } from '../SyncSlot';
+import systemDateTime from '@ohos.systemDateTime';
+import { backupWorker, certificateWorker, PrivateSyncFiles, readBackupWorker, remoteModuleWorker, rewriteWorker,
+  PreferenceFile, preferenceSyncWorker, readPreferenceWorker, syncWorker, writeBackupWorker } from '../ProfileSync';
+import { CloudInput, CloudReview, PreferenceCloud, SyncTarget } from '../PreferenceCloud';
+import { BackupDocuments, BackupReview, BackupSource, PreferenceDocuments, PreferenceReview } from '../BackupDocuments';
+import { SyncCredentials, SyncOutcome, SyncSlot } from '../SyncSlot';
 import { CertificateView, LocalCertificate } from '../LocalCertificate';
 import { PROBE_NOTICE, ProbeConsent, START_PROBES, STOP_PROBES } from '../HealthProbes';
 import { SubscriptionRow, Subscriptions } from '../Subscriptions';
 import { PrivateSubscriptions, SubscriptionDownload } from '../SubscriptionIO';
+
+interface PreferenceContext {
+  source: BackupSource | undefined;
+  sourceRevision: string;
+  vpn: string;
+  state: PreferenceState;
+}
+
+interface PreferenceOption {
+  key: string;
+  label: string;
+  enabled: boolean;
+}
+
+function preferenceLabel(value: string | boolean | undefined): string {
+  if (value === undefined) return '跟随配置';
+  if (typeof value === 'boolean') return value ? '开' : '关';
+  if (value === 'fake-ip') return '虚拟地址';
+  if (value === 'redir-host') return '真实地址';
+  return routingLabel(value);
+}
 
 interface Counts {
   rules: number;
@@ -439,6 +465,7 @@ const DNS_FIELDS: DnsField[] = [
 struct Index {
   @StorageLink('appearance') appearance: string = 'system';
   @StorageLink('openRouting') @Watch('openCard') openRouting: boolean = false;
+  @StorageLink('backupBlur') @Watch('blurPreferences') backupBlur: number = 0;
   @State active: number = 0;
   @State wideHome: boolean = false;
   @State terminalSize: number = 168;
@@ -480,7 +507,8 @@ struct Index {
   @State feedback: string = '';
   @State showTools: boolean = false;
   @State certificate: CertificateView = new CertificateView();
-  private certificates: LocalCertificate = new LocalCertificate();
+  private certificates: LocalCertificate = new LocalCertificate(() => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP));
+  private certificateTask?: taskpool.Task;
   @State dns: DnsSettings = new DnsSettings();
   @State dnsReady: boolean = false;
   @State dnsLocked: boolean = true;
@@ -513,15 +541,31 @@ struct Index {
   @State syncRetry: string = '';
   @State syncConflict: boolean = false;
   private syncOperation?: SyncSlot;
-  @State s3: boolean = false;
-  @State endpoint: string = '';
-  @State region: string = '';
-  @State bucket: string = '';
-  @State objectKey: string = '';
-  @State pathStyle: boolean = false;
-  @State syncUser: string = '';
-  @State syncSecret: string = '';
-  @State vaultPassword: string = '';
+  @State profileTarget: SyncTarget = new SyncTarget();
+  @State preferenceTarget: SyncTarget = new SyncTarget();
+  private cloud?: PreferenceCloud;
+  private cloudReview?: CloudReview;
+  private preferenceSession: string = util.generateRandomUUID();
+  @State syncAuth: SyncCredentials = new SyncCredentials();
+  private documents: BackupDocuments = new BackupDocuments();
+  private preferenceDocuments: PreferenceDocuments = new PreferenceDocuments();
+  private preferenceContext?: PreferenceContext;
+  private preferenceReview?: PreferenceReview;
+  private preferenceTimeout: number = -1;
+  @State preferenceKeys: string[] = [];
+  @State preferenceOptions: PreferenceOption[] = [];
+  @State preferenceSummary: string = '';
+  @State canUndoPreferences: boolean = false;
+  private documentEpoch: number = 0;
+  private documentUri: string = '';
+  private documentPicker?: picker.DocumentViewPicker;
+  @State temporaryDocument: boolean = false;
+  @State canUndoDocument: boolean = false;
+  @State showDocuments: boolean = false;
+  @State fileAction: string = '';
+  @State fileKey: string = '';
+  @State fileRepeat: string = '';
+  @State fileMessage: string = '';
   private session?: ProfileSession;
   @State sourceScope: string = '';
   @State showModules: boolean = false;
@@ -665,6 +709,9 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.documentPicker = undefined;
+    this.documents.reset();
+    this.preferenceDocuments.reset();
     this.hideSubscriptions();
     this.clearRequests();
     this.resetCertificate();
@@ -842,7 +889,17 @@ struct Index {
     this.publish(new ProfileSession(data, sample), counts, scope);
   }
 
-  private publish(session: ProfileSession, counts: Counts, scope: string = this.sourceScope): void {
+  private publish(session: ProfileSession, counts: Counts, scope: string = this.sourceScope,
+    document: BackupSource | undefined = undefined): void {
+    if (!document) {
+      this.documents.reset();
+      this.canUndoDocument = false;
+    }
+    this.blurPreferences();
+    this.preferenceDocuments.reset();
+    this.canUndoPreferences = false;
+    this.preferenceSession = util.generateRandomUUID();
+    this.temporaryDocument = document?.temporary ?? false;
     this.clearRewrite();
     this.sourceScope = session.sample ? '' : scope;
     this.sourceRevision = session.sample ? '' : revisionOf(session.data);
@@ -948,25 +1005,28 @@ struct Index {
 
   private clearCredentials(): void {
     this.invalidateSync();
-    this.syncUser = '';
-    this.syncSecret = '';
-    this.vaultPassword = '';
+    this.syncAuth.clear();
+    this.clearDocument();
   }
 
-  private selectProvider(s3: boolean): void {
-    this.clearCredentials();
-    this.s3 = s3;
-    this.endpoint = '';
+  private editTarget(): void {
+    this.invalidateSync();
+    this.syncAuth.clear();
+  }
+
+  private selectProvider(target: SyncTarget, s3: boolean): void {
+    if (target.s3 === s3) return;
+    this.editTarget();
+    target.s3 = s3;
+    target.endpoint = '';
+    target.region = '';
+    target.bucket = '';
+    target.objectKey = '';
+    target.pathStyle = false;
   }
 
   private async transferSync(dir: string, action: string): Promise<string> {
-    const req: SyncRequest = {
-      action: action, provider: this.s3 ? 's3' : 'webdav', endpoint: this.endpoint.trim(),
-      username: this.syncUser, secret: this.syncSecret, password: this.vaultPassword,
-      region: this.s3 ? this.region.trim() : '', bucket: this.s3 ? this.bucket.trim() : '',
-      key: this.s3 ? this.objectKey.trim() : '', path_style: this.s3 && this.pathStyle
-    };
-    const bytes = encodeText(JSON.stringify(req));
+    const bytes = encodeText(JSON.stringify(this.profileTarget.request(action, this.syncAuth)));
     try {
       const task = new taskpool.Task(syncWorker, dir, bytes);
       return await taskpool.execute(task) as string;
@@ -974,6 +1034,11 @@ struct Index {
       // Taskpool normally transfers ownership to the worker.
       if (bytes.byteLength) new Uint8Array(bytes).fill(0);
     }
+  }
+
+  private denySyncAccess(): void {
+    this.clearCredentials();
+    this.syncMessage = '存储服务拒绝访问。请核对账号和权限，重新填写凭据。若刚才推送，请先检查状态。';
   }
 
   private syncFailure(action: string): void {
@@ -994,10 +1059,7 @@ struct Index {
       this.syncMessage = '请填写有效的副本标识。';
       return;
     }
-    const endpoint = this.endpoint.trim();
-    if (action !== 'undo' && (!endpoint.startsWith('https://') || /[@?#\\\s]/.test(endpoint) ||
-        !this.syncUser || !this.syncSecret || !this.vaultPassword ||
-        (this.s3 && (!this.region.trim() || !this.bucket.trim() || !this.objectKey.trim())))) {
+    if (action !== 'undo' && !this.profileTarget.valid(this.syncAuth)) {
       this.syncMessage = '请填写无凭据的 HTTPS 地址、完整参数和口令。';
       return;
     }
@@ -1032,6 +1094,7 @@ struct Index {
       }
     } catch {
       if (this.syncOperation !== op) return;
+      if (op.accessDenied()) { this.denySyncAccess(); return; }
       this.invalidateSync();
       if (action === 'undo') this.feedback = '没有可撤销的上一版，或副本、策略已变化。';
       else this.syncFailure(action);
@@ -1046,16 +1109,17 @@ struct Index {
     const counts = this.inspect(data);
     const old = review.local;
     const undo = review.status === 'undo';
-    const target = this.s3 ? this.endpoint.trim().replace(/\/+$/, '') + '/' + this.bucket.trim() + '/' + this.objectKey.trim() :
-      this.endpoint.trim();
-    const from = undo ? '本机上一版' : (this.s3 ? 'S3' : 'WebDAV') + ' / ' + target.split('/')[2] +
+    const storage = this.profileTarget;
+    const target = storage.s3 ? storage.endpoint.trim().replace(/\/+$/, '') + '/' + storage.bucket.trim() + '/' + storage.objectKey.trim() :
+      storage.endpoint.trim();
+    const from = undo ? '本机上一版' : (storage.s3 ? 'S3' : 'WebDAV') + ' / ' + target.split('/')[2] +
       ' / 对象 ' + hashText(target).slice(0, 12);
     const comparison = old ? SourceEdit.describe(core.diff(old, data)) + `\n本地 SHA-256：${revisionOf(old)}` : '此标识没有本地副本。';
     const summary = `${from} → 副本 ${this.slot}\n${comparison}\n候选：${counts.rules} 条规则 / ${counts.groups} 个策略组 / ` +
       `${counts.nodes} 个节点\n候选 SHA-256：${revisionOf(data)}`;
     const cancel = (): void => {
       if (this.syncOperation !== op) return;
-      this.invalidateSync();
+      this.clearCredentials();
       this.syncMessage = '已保留本地副本与原同步记录。';
     };
     this.syncMessage = '';
@@ -1078,7 +1142,7 @@ struct Index {
       title: undo ? '离线撤销上次采用？' : '采用远端版本？',
       message: summary + `\n下次连接模式：${routingLabel(runtime.routing)}，保留 ${saved.names.length} 个手选策略。` +
         '默认成员可能直连。\n' + (runtime.vpnBlock ? vpnBlockMessage(runtime.vpnBlock) + '\n' : '') +
-        (undo ? '只恢复本地文件，下一次同步视为本地修改，不回退远端。' : '以明文保存到私有副本。') +
+        (undo ? '离线恢复一次，不回退远端或同步记录。下次同步视为本地修改。' : '确认时重新读取远端，版本不变才以明文保存到私有副本。') +
         '不会切换当前会话或连接 VPN。',
       cancel: cancel,
       primaryButton: { value: '取消', action: cancel },
@@ -1098,6 +1162,7 @@ struct Index {
         '当前会话未切换，请审阅并打开副本。';
     } catch {
       if (this.syncOperation !== op) return;
+      if (op.accessDenied()) { this.denySyncAccess(); return; }
       this.invalidateSync();
       this.syncMessage = '未采用。版本、策略或连接状态有变化，或复核失败，请重新审阅。';
       this.syncRetry = review.status;
@@ -1116,6 +1181,10 @@ struct Index {
   }
 
   private currentSource(): ArrayBuffer {
+    if (this.temporaryDocument && this.session) {
+      if (revisionOf(this.session.data) !== this.sourceRevision) throw new Error('stale source');
+      return this.session.data;
+    }
     if (this.managed) return this.readCopy();
     const imported = readImport(this.context.cacheDir + PROFILE);
     if (imported.scope !== this.sourceScope) throw new Error('stale source');
@@ -1190,10 +1259,16 @@ struct Index {
     return source;
   }
 
-  private readDns(): DnsSettings {
+  private readDnsText(): string | undefined {
     const path = this.context.filesDir + DNS_SETTINGS;
-    if (!fs.accessSync(path)) return new DnsSettings();
-    return DnsSettings.parse(decodeText(readProfile(path, DNS_LIMIT)));
+    if (!fs.accessSync(path)) return undefined;
+    if (!fs.lstatSync(path).isFile()) throw new Error('invalid settings file');
+    return decodeText(readProfile(path, DNS_LIMIT));
+  }
+
+  private readDns(): DnsSettings {
+    const text = this.readDnsText();
+    return text === undefined ? new DnsSettings() : DnsSettings.parse(text);
   }
 
   private runtime(source: ArrayBuffer, settings: DnsSettings): RuntimeConfig {
@@ -1226,6 +1301,7 @@ struct Index {
   }
 
   private openTools(tools: boolean = false): void {
+    this.blurPreferences();
     this.refresh();
     this.toolTab = tools;
     this.showTools = true;
@@ -1264,7 +1340,8 @@ struct Index {
     return this.dnsReady && !this.dnsLocked && !this.busy && !this.vpnAction && !this.view && !this.editing;
   }
 
-  private savePreferences(original: DnsSettings, candidate: DnsSettings, reviewed?: SettingsPreview): boolean {
+  private savePreferences(original: DnsSettings, candidate: DnsSettings, reviewed?: SettingsPreview,
+    transaction?: PreferenceReview): boolean {
     let replaced = false;
     try {
       // Serialize the entire comparison and readback on a stable inode, not the replaced JSON file.
@@ -1273,7 +1350,13 @@ struct Index {
       try {
         lock.tryLock(true);
         next = original.save(candidate, (value: DnsSettings): SettingsPreview => this.previewDns(value, true),
-          (): boolean => !this.editing && this.offline(), (): DnsSettings => this.readDns(),
+          (): boolean => !this.editing && (transaction ? transaction === this.preferenceReview &&
+            Date.now() < transaction.expires && this.vpnIdle() && this.observedSession === this.preferenceContext?.vpn &&
+            this.session === this.preferenceContext?.source?.session : this.offline()),
+          (): DnsSettings => {
+            if (!transaction) return this.readDns();
+            return new PreferenceState(this.readDnsText(), hashText).checked(replaced ? transaction.after : transaction.before.revision);
+          },
           (text: string): void => {
             replaceFile(this.context.filesDir + DNS_SETTINGS, text);
             replaced = true;
@@ -1430,7 +1513,8 @@ struct Index {
       this.edit = edit;
       this.draft = text;
       this.editing = true;
-      this.feedback = reread + (this.sampleOnly ? '示例仅在内存中修改。' : this.managed ? PLAINTEXT : '确认后更新应用缓存，不修改原文件。');
+      this.feedback = reread + (this.sampleOnly ? '示例仅在内存中修改。' : this.temporaryDocument ?
+        '只修改本次恢复的会话，确认编辑后不能再撤销文件恢复。' : this.managed ? PLAINTEXT : '确认后更新应用缓存，不修改原文件。');
     } catch (_) {
       this.feedback = '仅支持 256 KiB 以内的 UTF-8 配置。';
     }
@@ -1581,7 +1665,14 @@ struct Index {
         (data: ArrayBuffer, save: boolean): void => {
           const session = this.session;
           if (!session || session.data !== this.profile || !this.offline()) throw new Error('stale');
-          if (session.managed()) {
+          if (this.temporaryDocument) {
+            const changed: BackupSource = { session: new ProfileSession(data, false), scope: this.sourceScope,
+              slot: '', temporary: true };
+            const counts = this.inspect(data);
+            this.documents.reset();
+            this.canUndoDocument = false;
+            this.publish(changed.session, counts, changed.scope, changed);
+          } else if (session.managed()) {
             const counts = this.inspect(data);
             this.publish(this.saveCopy(session, data), counts);
           } else this.accept(data, save, !save);
@@ -1593,7 +1684,8 @@ struct Index {
       this.undo = null;
       this.comparison = '';
       this.draft = '';
-      this.feedback = apply ? (this.sampleOnly ? '已更新内存示例。' : '已更新应用内配置。') : '已保留原配置。';
+      this.feedback = apply ? (this.sampleOnly ? '已更新内存示例。' : this.temporaryDocument ?
+        '已更新本次会话，未写入原件。' : '已更新应用内配置。') : '已保留原配置。';
     } catch (error) {
       this.feedback = editFailure(error as Error, this.managed);
     }
@@ -1619,6 +1711,11 @@ struct Index {
     this.rewriteUrl = '';
   }
 
+  private moduleWorkerSource(): string | ArrayBuffer {
+    if (this.temporaryDocument) return this.currentSource().slice(0);
+    return (this.managed ? this.copyDir(this.openedSlot) : this.context.cacheDir) + PROFILE;
+  }
+
   private checkRewrite(test: boolean): void {
     const session = this.session;
     const list = this.moduleList;
@@ -1627,8 +1724,7 @@ struct Index {
       if (!this.offline()) throw new Error('offline');
       const scope = checkedScope(this.sourceScope);
       const dir = this.context.filesDir + '/modules-' + scope;
-      const path = (this.managed ? this.copyDir(this.openedSlot) : this.context.cacheDir) + PROFILE;
-      const task = new taskpool.Task(rewriteWorker, dir, path, this.managed ? '' : scope, this.sourceRevision,
+      const task = new taskpool.Task(rewriteWorker, dir, this.moduleWorkerSource(), this.managed ? '' : scope, this.sourceRevision,
         list.revision, test, test ? this.rewriteUrl : '');
       const result = await taskpool.execute(task) as string;
       if (session !== this.session || scope !== this.sourceScope || list.revision !== this.moduleList?.revision ||
@@ -1716,10 +1812,10 @@ struct Index {
     if (!this.moduleRemote || !this.showModules || this.editing || !this.offline()) throw new Error('offline');
     const scope = checkedScope(this.sourceScope);
     const dir = this.context.filesDir + '/modules-' + scope;
-    const path = (this.managed ? this.copyDir(this.openedSlot) : this.context.cacheDir) + PROFILE;
+    const input = this.moduleWorkerSource();
     this.busy = true;
     try {
-      const task = new taskpool.Task(remoteModuleWorker, dir, path, this.managed ? '' : scope,
+      const task = new taskpool.Task(remoteModuleWorker, dir, input, this.managed ? '' : scope,
         this.sourceRevision, request, expected);
       return await taskpool.execute(task) as string;
     } finally {
@@ -1831,6 +1927,471 @@ struct Index {
       this.clearModuleInput();
       this.moduleMessage = '操作未确认。请重新读取模块库，检查配置版本及 VPN 状态。';
     }
+  }
+
+  private blurPreferences(): void {
+    if (!this.preferenceContext) return;
+    this.cancelPreferences();
+  }
+
+  private cancelPreferences(): void {
+    const pushing = this.busy && this.cloudReview?.push;
+    this.clearDocument();
+    this.fileMessage = pushing ? '推送可能已写入，请重新审阅远端。' : '已取消偏好操作，请重新选择。';
+  }
+
+  private clearDocument(): void {
+    this.documentEpoch++;
+    if (this.preferenceContext) {
+      this.cloud?.cancel();
+      this.cloud = undefined;
+      this.cloudReview = undefined;
+      this.syncAuth.clear();
+      this.preferenceTarget = new SyncTarget();
+      clearTimeout(this.preferenceTimeout);
+      this.preferenceDocuments.cancel();
+      this.preferenceContext = undefined;
+      this.preferenceReview = undefined;
+      this.preferenceOptions = [];
+      this.preferenceKeys = [];
+      this.preferenceSummary = '';
+    }
+    this.fileAction = '';
+    this.fileKey = '';
+    this.fileRepeat = '';
+    this.documentUri = '';
+    this.documents.cancel();
+  }
+
+  private documentSource(): BackupSource | undefined {
+    if (!this.session) return undefined;
+    return { session: this.session, scope: this.sourceScope, slot: this.openedSlot, temporary: this.temporaryDocument };
+  }
+
+  private documentCurrent(source: BackupSource | undefined, vpn: string): boolean {
+    if (!this.showDocuments || this.active !== this.profileTab || this.editing || !this.vpnIdle() ||
+      this.observedSession !== vpn || this.session !== source?.session) return false;
+    if (!source || source.session.sample) return true;
+    return this.sourceScope === source.scope && this.openedSlot === source.slot &&
+      this.sourceRevision === revisionOf(source.session.data) &&
+      (source.temporary || sameBytes(source.session.data, this.currentSource()));
+  }
+
+  // The system picker may hide this page. It must never inherit a key or a
+  // review. Only a finished ciphertext can wait for a save destination.
+  private async pickDocument(create: boolean, preferences: boolean = false): Promise<string> {
+    const chooser = new picker.DocumentViewPicker(this.context);
+    this.documentPicker = chooser;
+    this.clearDocument();
+    try {
+      const prefix = preferences ? 'ClashNext-偏好-' : 'ClashNext-';
+      const suffix = create ? util.generateRandomUUID() + '.cns' : '';
+      const uris = create ? await chooser.save({ newFileNames: [prefix + suffix] }) :
+        await chooser.select({ maxSelectNumber: 1, fileSuffixFilters: ['.cns'] });
+      if (this.documentPicker !== chooser || uris.length !== 1) return '';
+      if (!uris[0].startsWith('file://')) throw new Error('invalid selection');
+      // A zero-length file alone need not be new. Require the fresh name as
+      // well as the locked empty-file check, without deriving a local path.
+      if (create && preferences && !uris[0].endsWith(suffix)) throw new Error('unexpected destination');
+      return uris[0];
+    } finally {
+      if (this.documentPicker === chooser) this.documentPicker = undefined;
+    }
+  }
+
+  private async openDocument(preferences: boolean = false): Promise<void> {
+    if (!this.showDocuments || !this.offline() || this.editing) return;
+    const before = this.documentSource();
+    const vpn = this.observedSession;
+    this.busy = true;
+    this.fileMessage = '';
+    try {
+      const uri = await this.pickDocument(false);
+      if (!uri) { this.fileMessage = '已取消选择，当前配置未改变。'; return; }
+      if (!this.documentCurrent(before, vpn)) throw new Error('stale');
+      if (preferences) this.beginPreferences('importPreferences', uri);
+      else {
+        this.documentUri = uri;
+        this.fileAction = 'restore';
+      }
+    } catch {
+      this.fileMessage = '未能选取加密文件，请检查文件权限和连接状态。';
+    } finally { this.busy = false; }
+  }
+
+  private async readDocument(uri: string): Promise<ArrayBuffer> {
+    return await taskpool.execute(new taskpool.Task(readBackupWorker, uri)) as ArrayBuffer;
+  }
+
+  private async transferDocument(): Promise<void> {
+    if (!this.showDocuments || !this.offline() || this.editing || !this.fileAction) return;
+    if (this.preferenceReview || (this.preferenceContext && !this.preferenceKeys.length)) return;
+    const create = this.fileAction === 'create' || this.fileAction === 'exportPreferences';
+    const before = this.documentSource();
+    const vpn = this.observedSession;
+    const uri = this.documentUri;
+    if (create && this.fileKey !== this.fileRepeat) { this.fileMessage = '两次口令不一致。'; return; }
+    if (this.fileKey.length > 1024 || this.fileKey.includes('\0')) {
+      this.fileMessage = '口令不能包含空字符或超过 1024 个 UTF-8 字节。';
+      return;
+    }
+    const key = encodeText(this.fileKey);
+    if (!key.byteLength || key.byteLength > 1024 ||
+        util.TextDecoder.create('utf-8', { ignoreBOM: true }).decodeToString(new Uint8Array(key)) !== this.fileKey) {
+      new Uint8Array(key).fill(0);
+      this.fileMessage = '请输入 1 至 1024 个 UTF-8 字节的口令。';
+      return;
+    }
+    if (this.preferenceContext) {
+      await this.transferPreferences(this.preferenceContext, key, create);
+      return;
+    }
+    this.clearDocument();
+    const epoch = this.documentEpoch;
+    this.busy = true;
+    this.fileMessage = create ? '正在加密配置…' : '正在解密并检查配置…';
+    try {
+      if (!this.documentCurrent(before, vpn)) throw new Error('stale');
+      if (create) {
+        if (!before || before.session.sample || before.slot.startsWith('@')) throw new Error('not portable');
+        // A taskpool transfer detaches the input. Never hand it the live buffer.
+        const task = new taskpool.Task(backupWorker, false, before.session.data.slice(0), key);
+        const vault = await taskpool.execute(task) as ArrayBuffer;
+        if (epoch !== this.documentEpoch || !this.documentCurrent(before, vpn)) throw new Error('stale');
+        const expected = revisionOf(vault);
+        const selected = await this.pickDocument(true);
+        if (!selected) { this.fileMessage = '已取消保存，当前配置未改变。'; return; }
+        if (!this.documentCurrent(before, vpn)) throw new Error('stale');
+        const written = await taskpool.execute(new taskpool.Task(writeBackupWorker, selected, vault)) as string;
+        if (expected !== written) throw new Error('changed');
+        this.fileMessage = '已核对新建的加密文件。云端上传状态请在存储服务中查看。';
+      } else {
+        const vault = await this.readDocument(uri);
+        if (epoch !== this.documentEpoch) return;
+        const encrypted = revisionOf(vault);
+        const task = new taskpool.Task(backupWorker, true, vault, key);
+        const data = await taskpool.execute(task) as ArrayBuffer;
+        if (epoch !== this.documentEpoch || !this.documentCurrent(before, vpn)) throw new Error('stale');
+        if (before && !before.session.sample && sameBytes(before.session.data, data)) {
+          this.fileMessage = '备份和当前配置内容相同，未切换。';
+          return;
+        }
+        const candidate: BackupSource = { session: new ProfileSession(data, false), scope: hashText('backup:' + uri),
+          slot: '', temporary: true };
+        this.reviewDocument(this.documents.review(candidate, encrypted, revisionOf), before, vpn, uri);
+      }
+    } catch {
+      this.clearDocument();
+      this.fileMessage = create ? '未能确认备份。请检查密钥字段、设备绑定、空文件和写入权限。' :
+        '未能打开备份。请核对文件、口令和当前配置。';
+    } finally {
+      if (key.byteLength) new Uint8Array(key).fill(0);
+      this.busy = false;
+    }
+  }
+
+  private preferenceCurrent(context: PreferenceContext): boolean {
+    return this.preferenceContext === context && !this.showTools && this.sourceRevision === context.sourceRevision &&
+      this.temporaryDocument === (context.source?.temporary ?? false) && this.documentCurrent(context.source, context.vpn);
+  }
+
+  private beginPreferences(action: string, uri: string = ''): void {
+    this.clearDocument();
+    this.fileMessage = '';
+    try {
+      const state = new PreferenceState(this.readDnsText(), hashText);
+      const context: PreferenceContext = { source: this.documentSource(), sourceRevision: this.sourceRevision,
+        vpn: this.observedSession, state: state };
+      this.preferenceContext = context;
+      if (!this.preferenceCurrent(context)) throw new Error('stale source');
+      if (action === 'undoPreferences') {
+        this.showPreferenceReview(this.preferenceDocuments.undo(state,
+          (value: DnsSettings): SettingsPreview => this.previewDns(value, true), hashText));
+        return;
+      }
+      const keys = PREFERENCE_FIELDS.map((field: PreferenceField) => field.key);
+      const values = JSON.parse(state.settings.preferences(keys, false)) as Record<string, string | boolean>;
+      this.preferenceOptions = PREFERENCE_FIELDS.map((field: PreferenceField): PreferenceOption => {
+        const value = values[field.key];
+        return { key: field.key, label: field.label + ' / ' + preferenceLabel(value),
+          enabled: action === 'importPreferences' || action === 'pull' || value !== undefined };
+      });
+      if ((action === 'exportPreferences' || action === 'push') && !Object.keys(values).length) {
+        this.clearDocument();
+        this.fileMessage = '这五项都跟随配置，没有可导出的本机偏好。';
+        return;
+      }
+      this.documentUri = uri;
+      this.fileAction = action;
+      if (action === 'push' || action === 'pull') this.expirePreference(context, Date.now() + 120000);
+    } catch {
+      this.clearDocument();
+      this.fileMessage = '无法读取偏好或版本已变化。请断开连接并核对本机设置。';
+    }
+  }
+
+  private showPreferenceReview(review: PreferenceReview): void {
+    const keys = JSON.parse(review.selection) as string[];
+    this.preferenceSummary = this.preferenceChanges(keys, review.before.settings.preferences(keys, false),
+      review.candidate.preferences(keys, false), false);
+    this.preferenceReview = review;
+    this.preferenceKeys = keys;
+    this.fileMessage = vpnBlockMessage(review.preview.vpnBlock);
+    this.fileAction = review.undo ? 'undoPreferences' : 'reviewPreferences';
+    if (this.preferenceContext) this.expirePreference(this.preferenceContext, review.expires);
+  }
+
+  private preferenceChanges(keys: string[], oldValues: string, newValues: string, push: boolean): string {
+    const before = JSON.parse(oldValues) as Record<string, string | boolean>;
+    const after = JSON.parse(newValues) as Record<string, string | boolean>;
+    const lines: string[] = [];
+    for (const field of PREFERENCE_FIELDS) {
+      if (keys.includes(field.key)) {
+        const prior = push && before[field.key] === undefined ? '未创建' : preferenceLabel(before[field.key]);
+        lines.push(field.label + '：' + prior + ' → ' + preferenceLabel(after[field.key]));
+      }
+    }
+    return lines.join('\n');
+  }
+
+  private expirePreference(context: PreferenceContext, expires: number): void {
+    clearTimeout(this.preferenceTimeout);
+    this.preferenceTimeout = setTimeout(() => {
+      if (this.preferenceContext !== context) return;
+      const pushing = this.busy && this.cloudReview?.push;
+      this.clearDocument();
+      this.fileMessage = pushing ? '推送结果未确认，请重新审阅远端。' : '偏好操作已过期，请重新审阅。';
+    }, Math.max(0, expires - Date.now()));
+  }
+
+  private async sendPreferences(request: string): Promise<string> {
+    const bytes = encodeText(request);
+    try {
+      if (bytes.byteLength > 65536) throw new Error('oversized request');
+      return await taskpool.execute(new taskpool.Task(preferenceSyncWorker, bytes)) as string;
+    } finally {
+      if (bytes.byteLength) new Uint8Array(bytes).fill(0);
+    }
+  }
+
+  private cloudInput(context: PreferenceContext): CloudInput {
+    if (!this.preferenceCurrent(context)) throw new Error('stale session');
+    new PreferenceState(this.readDnsText(), hashText).checked(context.state.revision);
+    return { target: this.preferenceTarget, auth: this.syncAuth, keys: this.preferenceKeys, state: context.state,
+      source: context.sourceRevision || revisionOf(this.preferenceSource(true)), session: this.preferenceSession, vpn: context.vpn };
+  }
+
+  private async exchangePreferences(): Promise<void> {
+    const context = this.preferenceContext;
+    if (!context || this.busy) return;
+    const review = this.cloudReview;
+    if (!this.preferenceTarget.valid(this.syncAuth)) {
+      this.fileMessage = '请填写不含凭据的 HTTPS 地址、完整参数和口令。';
+      return;
+    }
+    this.busy = true;
+    this.fileMessage = review ? '正在复核版本…' : '正在读取远端偏好…';
+    try {
+      if (!review) {
+        const op = new PreferenceCloud((): CloudInput => this.cloudInput(context), hashText,
+          (request: string): Promise<string> => this.sendPreferences(request), this.preferenceDocuments);
+        this.cloud = op;
+        const result = await op.preview(this.fileAction === 'push',
+          (value: DnsSettings): SettingsPreview => this.previewDns(value, true));
+        if (this.cloud !== op) return;
+        if (!result) {
+          this.clearDocument();
+          this.fileMessage = '所选偏好一致，未写入。';
+          return;
+        }
+        this.cloudReview = result;
+        this.preferenceReview = result.local;
+        this.preferenceSummary = result.target + '\n' + this.preferenceChanges(this.preferenceKeys,
+          result.before, result.selected, result.push);
+        this.fileMessage = result.local ? vpnBlockMessage(result.local.preview.vpnBlock) : '';
+        this.expirePreference(context, result.expires);
+        return;
+      }
+      const operation = this.cloud;
+      if (!operation) throw new Error('expired');
+      const status = await operation.confirm(review, (pending: PreferenceReview): boolean =>
+        this.savePreferences(pending.before.settings, pending.candidate, pending.preview, pending));
+      if (this.cloud !== operation) return;
+      if (status === 'pulled') {
+        this.canUndoPreferences = this.preferenceDocuments.canUndo();
+        this.loadPreferences();
+        this.fileMessage = '已保存并回读所选偏好。下次连接时使用，可离线撤销。';
+      } else {
+        this.fileMessage = status === 'pushed' ? '已推送并回读远端加密偏好。' : '所选偏好一致，未写入。';
+      }
+      this.clearDocument();
+    } catch (error) {
+      if (this.preferenceContext !== context) return;
+      this.clearCredentials();
+      const reason = (error as Error).message;
+      if (reason === 'preference save failed') this.fileMessage = this.routingMessage;
+      else if (reason === 'access_denied') this.fileMessage = '存储服务拒绝访问。请重新填写凭据并审阅远端。';
+      else this.fileMessage = '未确认。请核对偏好对象、所选项目、口令和本机版本，再重新审阅。';
+      if (review?.push) this.fileMessage += '推送可能已写入，请先核对远端。';
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async transferPreferences(context: PreferenceContext, key: ArrayBuffer, create: boolean): Promise<void> {
+    const keys = this.preferenceKeys.slice();
+    let choosing = false;
+    this.fileKey = '';
+    this.fileRepeat = '';
+    this.busy = true;
+    this.fileMessage = create ? '正在加密所选偏好…' : '正在核对所选偏好…';
+    try {
+      const selection = preferenceSelection(keys);
+      const current = (): boolean => this.preferenceCurrent(context) && JSON.stringify(this.preferenceKeys) === selection;
+      if (!current()) throw new Error('stale preferences');
+      const state = context.state;
+      new PreferenceState(this.readDnsText(), hashText).checked(state.revision);
+      if (create) {
+        const data = encodeText(state.settings.preferences(keys));
+        const task = new taskpool.Task(backupWorker, false, data, key, encodeText(selection));
+        const vault = await taskpool.execute(task) as ArrayBuffer;
+        if (key.byteLength) new Uint8Array(key).fill(0);
+        if (!current()) throw new Error('stale preferences');
+        const expected = revisionOf(vault);
+        choosing = true;
+        const selected = await this.pickDocument(true, true);
+        if (!selected) { this.fileMessage = '已取消导出。'; return; }
+        if (!this.documentCurrent(context.source, context.vpn) || this.sourceRevision !== context.sourceRevision) {
+          throw new Error('stale source');
+        }
+        new PreferenceState(this.readDnsText(), hashText).checked(state.revision);
+        const written = await taskpool.execute(new taskpool.Task(writeBackupWorker, selected, vault)) as string;
+        if (expected !== written) throw new Error('changed file');
+        this.fileMessage = `已新建并回读加密偏好文件，共 ${keys.length} 项。`;
+      } else {
+        const file = await taskpool.execute(new taskpool.Task(readPreferenceWorker, this.documentUri)) as PreferenceFile;
+        if (!current()) throw new Error('stale preferences');
+        const task = new taskpool.Task(backupWorker, true, file.vault, key, encodeText(selection));
+        const patch = await taskpool.execute(task) as ArrayBuffer;
+        try {
+          if (!current()) throw new Error('stale preferences');
+          new PreferenceState(this.readDnsText(), hashText).checked(state.revision);
+          this.showPreferenceReview(this.preferenceDocuments.review(state, keys, decodeText(patch), file.identity,
+            (value: DnsSettings): SettingsPreview => this.previewDns(value, true), hashText));
+        } finally { new Uint8Array(patch).fill(0); }
+      }
+    } catch (error) {
+      if (!choosing && this.preferenceContext !== context) return;
+      this.clearDocument();
+      const reason = (error as Error).message;
+      if (reason === 'unchanged preferences') this.fileMessage = '所选偏好与本机相同，无需导入。';
+      else if (reason.startsWith('stale ')) this.fileMessage = '配置或本机设置已变化，请重新选择。';
+      else this.fileMessage = create ? '导出未确认。请保留默认文件名并检查写入权限。' : '未导入。请核对偏好文件、口令与所选项目。';
+    } finally {
+      if (key.byteLength) new Uint8Array(key).fill(0);
+      this.busy = false;
+    }
+  }
+
+  private async confirmPreferences(): Promise<void> {
+    const review = this.preferenceReview;
+    const context = this.preferenceContext;
+    if (!review || !context || this.busy) return;
+    const uri = this.documentUri;
+    this.busy = true;
+    try {
+      await this.preferenceDocuments.confirm(review, (): string[] => this.preferenceKeys,
+        (): boolean => this.documentUri === uri && this.preferenceCurrent(context), async (): Promise<string> => {
+          const file = await taskpool.execute(new taskpool.Task(readPreferenceWorker, uri)) as PreferenceFile;
+          return file.identity;
+        }, (pending: PreferenceReview): boolean => this.savePreferences(pending.before.settings,
+          pending.candidate, pending.preview, pending));
+      this.canUndoPreferences = this.preferenceDocuments.canUndo();
+      this.loadPreferences();
+      this.fileMessage = (review.undo ? '已离线撤销本次偏好导入。' : '已保存并回读所选偏好。') + '下次连接时使用。';
+    } catch (error) {
+      if (review === this.preferenceReview) {
+        this.fileMessage = (error as Error).message === 'preference save failed' ? this.routingMessage :
+          '未写入。文件、设置或连接状态有变化，或预览已过期，请重新审阅。';
+      }
+    } finally {
+      if (review === this.preferenceReview) this.clearDocument();
+      this.busy = false;
+    }
+  }
+
+  private undoDocument(): void {
+    if (!this.session || !this.offline() || !this.showDocuments) return;
+    this.clearDocument();
+    try {
+      this.reviewDocument(this.documents.undo(this.session, revisionOf), this.documentSource(), this.observedSession, '');
+    } catch {
+      this.documents.cancel();
+      this.fileMessage = '没有可用的上一版，或原配置和手选策略已变化。';
+    }
+  }
+
+  private reviewDocument(review: BackupReview, before: BackupSource | undefined, vpn: string, uri: string): void {
+    const candidate = review.candidate;
+    const data = candidate.session.data;
+    const counts = this.inspect(data);
+    const saved = readSelections(this.context.filesDir, candidate.scope);
+    const settings = this.readDns();
+    const overrides = settings.json();
+    const runtime = this.runtime(data, settings);
+    const preview = JSON.parse(core.selectionPreview(runtime.bytes, saved.launch())) as Snapshot;
+    if (preview.origin !== 'live_runtime' || preview.status !== 'ok' || !preview.groups ||
+        preview.takeover.tun_active !== false || preview.mode !== runtime.routing) throw new Error('invalid preview');
+    saved.verify(preview.groups);
+    const epoch = this.documentEpoch;
+    const current = (): boolean => {
+      if (epoch !== this.documentEpoch || !this.documentCurrent(before, vpn) ||
+          !saved.matches(readSelections(this.context.filesDir, candidate.scope)) || this.readDns().json() !== overrides) return false;
+      if (candidate.temporary) return true;
+      if (candidate.session.managed()) return sameBytes(data, this.readCopy(candidate.slot));
+      const original = readImport(this.context.cacheDir + PROFILE);
+      return original.scope === candidate.scope && sameBytes(original.data, data);
+    };
+    if (!current()) throw new Error('stale');
+    const diff = before ? SourceEdit.describe(core.diff(before.session.data, data)) + '\n' : '';
+    const cancel = (): void => {
+      if (epoch !== this.documentEpoch) return;
+      this.clearDocument();
+      this.fileMessage = '已取消，当前配置未改变。';
+    };
+    this.fileMessage = '';
+    AlertDialog.show({
+      title: review.undo ? '撤销本次文件恢复？' : '从加密文件恢复？',
+      message: diff + `${counts.rules} 条规则 / ${counts.groups} 个策略组 / ${counts.nodes} 个节点\n` +
+        `配置 SHA-256：${revisionOf(data).slice(0, 16)}…\n下次连接：${routingLabel(runtime.routing)}，` +
+        `恢复 ${saved.names.length} 个手选策略。默认成员可能直连。\n` +
+        (runtime.vpnBlock ? vpnBlockMessage(runtime.vpnBlock) + '\n' : '') +
+        (review.undo ? '仅恢复上一会话，不读取备份文件。' : '确认时重新核对密文。仅替换本次会话，如需留存请另存托管副本。') +
+        '不修改原文件和远端记录，不连接 VPN。',
+      cancel: cancel, primaryButton: { value: '取消', action: cancel },
+      secondaryButton: { value: review.undo ? '确认撤销' : '确认恢复', action: () => {
+        if (epoch === this.documentEpoch) this.confirmDocument(review, before, uri, current);
+      } }
+    });
+  }
+
+  private async confirmDocument(review: BackupReview, before: BackupSource | undefined, uri: string,
+    current: () => boolean): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    const epoch = this.documentEpoch;
+    try {
+      await this.documents.confirm(review, before, current, async (): Promise<string> => revisionOf(await this.readDocument(uri)),
+        revisionOf, (source: BackupSource): void => {
+          const counts = this.inspect(source.session.data);
+          this.openedSlot = source.slot;
+          this.publish(source.session, counts, source.scope, source);
+        });
+      this.canUndoDocument = this.documents.canUndo(this.session);
+      this.fileMessage = review.undo ? '已离线撤销，原文件和同步记录未改变。' : '已恢复到本次会话，尚未连接。';
+    } catch {
+      if (epoch === this.documentEpoch) this.fileMessage = '未采用。文件、配置、手选策略或连接状态有变化，请重新审阅。';
+    } finally { this.busy = false; }
   }
 
   private async choose(): Promise<void> {
@@ -2370,7 +2931,7 @@ struct Index {
       } else if (this.active === 2) {
         Text(this.view?.active === undefined ? '活动连接 / 未采样' : `${quantity(this.view?.active)} 个活动连接`)
           .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.secondary')).textAlign(TextAlign.End)
-      } else if (this.active === this.profileTab && !this.editing && !this.showSync && !this.showModules) {
+      } else if (this.active === this.profileTab && !this.editing && !this.showSync && !this.showModules && !this.showDocuments) {
         this.smallAction('工具与设置', () => this.openTools())
       }
     }.width('100%').constraintSize({ maxWidth: 720, minHeight: 64 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -2385,6 +2946,7 @@ struct Index {
     if (this.editing) return '配置编辑中';
     if (!this.imported) return '无配置';
     if (this.sampleOnly) return '示例配置';
+    if (this.temporaryDocument) return '加密文件 / 本次会话';
     if (this.openedSlot.startsWith('@')) return '模块候选副本';
     if (this.managed) return this.openedSlot || '托管副本';
     return this.feeds.some((row: SubscriptionRow): boolean => row.scope === this.sourceScope) ? '订阅配置' : '本地配置';
@@ -3994,15 +4556,189 @@ struct Index {
   }
 
   @Builder
+  documentPassword(label: string, value: string, repeat: boolean) {
+    Column({ space: 4 }) {
+      Detail({ value: label })
+      TextInput({ text: value }).fieldStyle().type(InputType.Password).showPasswordIcon(false)
+        .enableAutoFill(false).copyOption(CopyOptions.None).accessibilityText(label)
+        .enabled(!this.busy).onChange((text: string) => {
+          if (repeat) this.fileRepeat = text;
+          else this.fileKey = text;
+          this.fileMessage = '';
+        })
+    }.alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  preferencePanel() {
+    Column({ space: 12 }) {
+      SectionTitle({ title: '偏好备份与同步', category: 'SETTINGS' })
+      if (this.preferenceSummary) {
+        Detail({ value: this.fileAction === 'push' ? '推送预览 / 远端 → 本机所选值' :
+          this.fileAction === 'pull' ? '拉取预览 / 本机 → 远端所选值' :
+          this.fileAction === 'undoPreferences' ? '撤销预览 / 当前值 → 恢复值' : '导入预览 / 当前值 → 写入值' })
+        Text(this.preferenceSummary).fontFamily(BODY).fontSize(15).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ink')).width('100%')
+        Detail({ value: this.fileAction === 'push' ? '只更新远端偏好对象，不改本机或配置副本。预览两分钟后失效。' :
+          '只更改以上偏好，适用于所有配置，不会自动连接。预览在两分钟后失效。' })
+        if (this.fileMessage) { Detail({ value: this.fileMessage }) }
+        EfAction({ label: this.fileAction === 'push' ? '确认推送所选偏好' : this.fileAction === 'pull' ? '确认保存所选偏好' :
+          this.fileAction === 'undoPreferences' ? '确认离线撤销' : '确认导入所选偏好', primary: true,
+          actionEnabled: !this.busy && !this.view && !this.vpnAction, onPress: () => {
+            if (this.cloudReview) this.exchangePreferences();
+            else this.confirmPreferences();
+          } })
+      } else if (this.fileAction) {
+        Detail({ value: this.fileAction === 'push' ? '请选择显式设置的项目。更新已有对象时，项目须与远端一致。' :
+          this.fileAction === 'pull' ? '请选择远端对象包含的项目。下方显示本机当前值。' :
+          this.fileAction === 'exportPreferences' ? '选择要导出的本机设置。跟随配置的项目不能导出。' :
+          '请选择文件里包含的项目。下方显示本机当前值，解密后可逐项核对。' })
+        ForEach(this.preferenceOptions, (item: PreferenceOption) => {
+          EfAction({ label: item.label, selected: this.preferenceKeys.includes(item.key),
+            actionEnabled: item.enabled && !this.busy, onPress: () => {
+              this.preferenceKeys = this.preferenceKeys.includes(item.key) ?
+                this.preferenceKeys.filter((key: string) => key !== item.key) : this.preferenceKeys.concat(item.key);
+              this.fileMessage = '';
+            } })
+        }, (item: PreferenceOption) => item.key)
+        Detail({ value: `已选 ${this.preferenceKeys.length} 项` })
+        if (this.fileAction === 'push' || this.fileAction === 'pull') {
+          Detail({ value: '请使用独立的偏好文件地址或对象键，不要填写配置副本地址。凭据只用于本次操作，两分钟内请完成填写。' })
+          this.storageForm(this.preferenceTarget)
+          if (this.fileMessage) { Detail({ value: this.fileMessage }) }
+          EfAction({ label: this.fileAction === 'push' ? '预览推送差异' : '预览拉取差异', primary: true,
+            actionEnabled: !this.busy && this.preferenceKeys.length > 0, onPress: () => { this.exchangePreferences(); } })
+        } else {
+          this.documentPassword('偏好文件口令', this.fileKey, false)
+          if (this.fileAction === 'exportPreferences') {
+            this.documentPassword('再次输入口令', this.fileRepeat, true)
+            Detail({ value: '请保留默认文件名，单独保管口令。忘记口令将无法恢复。' })
+          }
+          if (this.fileMessage) { Detail({ value: this.fileMessage }) }
+          EfAction({ label: this.fileAction === 'exportPreferences' ? '加密并新建偏好文件' : '解密并预览所选偏好', primary: true,
+            actionEnabled: !this.busy && this.preferenceKeys.length > 0 && !!this.fileKey &&
+              (this.fileAction !== 'exportPreferences' || !!this.fileRepeat), onPress: () => { this.transferDocument(); } })
+        }
+      } else {
+        Detail({ value: '单独迁移路由模式、IPv6 和 DNS 选项。不含配置原文、端口、账号、手选策略或 VPN 授权。' })
+        EfAction({ label: '选择偏好并导出', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+          onPress: () => { this.beginPreferences('exportPreferences'); } })
+        EfAction({ label: '从偏好文件导入', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+          onPress: () => { this.openDocument(true); } })
+        Detail({ value: 'WebDAV / S3 仅同步所选偏好，使用独立加密对象。' })
+        EfAction({ label: '推送偏好到远端', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+          onPress: () => { this.beginPreferences('push'); } })
+        EfAction({ label: '从远端拉取偏好', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+          onPress: () => { this.beginPreferences('pull'); } })
+        if (this.canUndoPreferences) {
+          EfAction({ label: '撤销本次偏好导入', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+            onPress: () => { this.beginPreferences('undoPreferences'); } })
+          Detail({ value: '本次会话内可离线撤销，无需原文件、远端服务或口令。' })
+        }
+      }
+      if (this.fileAction) {
+        EfAction({ label: '取消偏好操作', onPress: () => { this.cancelPreferences(); } })
+      }
+    }.alignItems(HorizontalAlign.Start).panel()
+  }
+
+  @Builder
+  documentPage() {
+    Column({ space: 12 }) {
+      EfAction({ label: '返回配置', onPress: () => {
+        this.documentPicker = undefined;
+        this.clearDocument();
+        this.showDocuments = false;
+      } })
+      if (!this.fileAction && this.fileMessage) { Detail({ value: this.fileMessage }) }
+      if (!this.fileAction || this.fileAction === 'create' || this.fileAction === 'restore') {
+        this.profileDocumentPanel()
+      }
+      if (this.fileAction !== 'create' && this.fileAction !== 'restore') {
+        this.preferencePanel()
+      }
+    }.width('100%').constraintSize({ maxWidth: 720 }).padding(16)
+  }
+
+  @Builder
+  profileDocumentPanel() {
+      Column({ space: 12 }) {
+        SectionTitle({ title: '加密文件备份与恢复 / 偏好同步', label: 'ENCRYPTED BACKUP', category: 'PROFILE' })
+        Detail({ value: this.sourceRevision ? `当前配置 / ${this.sourceRevision.slice(0, 12)}` : '可从加密文件恢复配置。' })
+        if (this.fileAction) {
+          this.documentPassword('文件加密口令', this.fileKey, false)
+          if (this.fileAction === 'create') {
+            this.documentPassword('再次输入口令', this.fileRepeat, true)
+            Detail({ value: '请单独保管口令，忘记口令将无法恢复。加密后再选择新文件。' })
+          }
+          EfAction({ label: this.fileAction === 'create' ? '加密并选择保存位置' : '解密并审阅', primary: true,
+            actionEnabled: !this.busy && !!this.fileKey && (this.fileAction !== 'create' || !!this.fileRepeat),
+            onPress: () => { this.transferDocument(); } })
+          EfAction({ label: '取消文件操作', onPress: () => { this.clearDocument(); this.fileMessage = '已取消。'; } })
+        } else {
+          Detail({ value: '只备份当前 Clash YAML，含注释。请勿写入密钥。本机覆写、手选策略与 VPN 授权不随文件迁移。' })
+          EfAction({ label: '新建加密备份', actionEnabled: this.imported && !this.sampleOnly && !this.busy &&
+            !this.openedSlot.startsWith('@') && !this.view && !this.vpnAction, onPress: () => {
+              this.clearDocument(); this.fileMessage = ''; this.fileAction = 'create';
+            } })
+          EfAction({ label: '从加密文件恢复', primary: true, actionEnabled: !this.busy && !this.view && !this.vpnAction,
+            onPress: () => { this.openDocument(); } })
+          if (this.canUndoDocument) {
+            EfAction({ label: '撤销本次文件恢复', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+              onPress: () => this.undoDocument() })
+          }
+        }
+        if (this.fileAction && this.fileMessage) { Detail({ value: this.fileMessage }) }
+        Detail({ value: '只切换本次会话。若要在下次启动后使用，请在配置页另存托管副本。' })
+      }.alignItems(HorizontalAlign.Start).panel()
+  }
+
+  @Builder
   syncInput(label: string, value: string, masked: boolean, update: (text: string) => void) {
     TextInput({ placeholder: label, text: value }).fieldStyle().fontFamily(CODE).accessibilityText(label)
       .type(masked ? InputType.Password : InputType.Normal).showPasswordIcon(false).enableAutoFill(false)
       .copyOption(masked ? CopyOptions.None : CopyOptions.InApp)
       .enabled(!this.busy).onChange((text: string) => {
         if (masked) this.invalidateSync();
-        else this.clearCredentials();
+        else this.editTarget();
         update(text);
       })
+  }
+
+  @Builder
+  storageForm(target: SyncTarget) {
+    Row({ space: 4 }) {
+      EfAction({ label: 'WebDAV', selected: !target.s3, actionEnabled: !this.busy,
+        onPress: () => { this.selectProvider(target, false); } }).layoutWeight(1)
+      EfAction({ label: 'S3', selected: target.s3, actionEnabled: !this.busy,
+        onPress: () => { this.selectProvider(target, true); } }).layoutWeight(1)
+    }.width('100%')
+    this.syncInput(target.s3 ? 'HTTPS 服务端点' : 'HTTPS 文件地址', target.endpoint, false,
+      (v: string) => { target.endpoint = v; })
+    if (target.s3) {
+      this.syncInput('区域 / Region', target.region, false, (v: string) => { target.region = v; })
+      this.syncInput('存储桶 / Bucket', target.bucket, false, (v: string) => { target.bucket = v; })
+      this.syncInput('对象键 / Key', target.objectKey, false, (v: string) => { target.objectKey = v; })
+      Row() {
+        Detail({ value: '路径式寻址 / Path style' }).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: target.pathStyle }).enabled(!this.busy)
+          .selectedColor($r('app.color.accent')).accessibilityText('路径式寻址')
+          .onChange((on: boolean) => {
+            if (target.pathStyle !== on) {
+              this.editTarget();
+              target.pathStyle = on;
+            }
+          })
+      }.width('100%')
+    }
+    if (!this.showDocuments) {
+      Detail({ value: '更换目标或账号、取消审阅或离开页面会清除口令。远端路径会保存在本地，请勿包含密钥。' })
+    }
+    this.syncInput(target.s3 ? 'Access Key ID' : '用户名', this.syncAuth.user, true,
+      (v: string) => { this.syncAuth.setUser(v); })
+    this.syncInput(target.s3 ? 'Secret Access Key' : '服务密码', this.syncAuth.secret, true,
+      (v: string) => { this.syncAuth.secret = v; })
+    this.syncInput('独立加密口令', this.syncAuth.password, true, (v: string) => { this.syncAuth.password = v; })
   }
 
   @Builder
@@ -4028,30 +4764,7 @@ struct Index {
       }.alignItems(HorizontalAlign.Start).panel()
       Column({ space: 12 }) {
         SectionTitle({ title: '远端设置', label: 'REMOTE VAULT', category: 'PROFILE' })
-        Row({ space: 4 }) {
-          EfAction({ label: 'WebDAV', selected: !this.s3, actionEnabled: !this.busy,
-            onPress: () => { this.selectProvider(false); } }).layoutWeight(1)
-          EfAction({ label: 'S3', selected: this.s3, actionEnabled: !this.busy,
-            onPress: () => { this.selectProvider(true); } }).layoutWeight(1)
-        }.width('100%')
-        this.syncInput(this.s3 ? 'HTTPS 服务端点' : 'HTTPS 文件地址', this.endpoint, false, (v: string) => {
-          this.endpoint = v;
-        })
-        if (this.s3) {
-          this.syncInput('区域 / Region', this.region, false, (v: string) => { this.region = v; })
-          this.syncInput('存储桶 / Bucket', this.bucket, false, (v: string) => { this.bucket = v; })
-          this.syncInput('对象键 / Key', this.objectKey, false, (v: string) => { this.objectKey = v; })
-          Row() {
-            Detail({ value: '路径式寻址 / Path style' }).layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.pathStyle }).enabled(!this.busy)
-              .selectedColor($r('app.color.accent')).accessibilityText('路径式寻址')
-              .onChange((on: boolean) => { this.pathStyle = on; this.clearCredentials(); })
-          }.width('100%')
-        }
-        Detail({ value: '凭据仅限本次会话。远端路径会保存在本地，请勿包含密钥。' })
-        this.syncInput(this.s3 ? 'Access Key ID' : '用户名', this.syncUser, true, (v: string) => { this.syncUser = v; })
-        this.syncInput(this.s3 ? 'Secret Access Key' : '服务密码', this.syncSecret, true, (v: string) => { this.syncSecret = v; })
-        this.syncInput('独立加密口令', this.vaultPassword, true, (v: string) => { this.vaultPassword = v; })
+        this.storageForm(this.profileTarget)
         if (this.slot) { Detail({ value: `同步副本 / ${this.slot}` }) }
         EfAction({ label: '检查状态', primary: true, actionEnabled: !this.busy,
           onPress: () => { this.synchronize('status'); } })
@@ -4430,7 +5143,12 @@ struct Index {
         }
         EfAction({ label: '重新打开托管副本', actionEnabled: !this.busy && !this.view && !this.vpnAction,
           onPress: () => { this.reviewCopy(true); } })
-        EfAction({ label: '手动同步 / WebDAV · S3', actionEnabled: !this.busy, onPress: () => {
+        EfAction({ label: '加密文件备份与恢复 / 偏好同步', actionEnabled: !this.busy && !this.view && !this.vpnAction, onPress: () => {
+          this.clearCredentials();
+          this.fileMessage = '';
+          this.showDocuments = true;
+        } })
+        EfAction({ label: '配置同步 / WebDAV · S3', actionEnabled: !this.busy, onPress: () => {
           this.feedback = '';
           this.showSync = true;
         } })
@@ -4881,11 +5599,22 @@ struct Index {
 
   private resetCertificate(): void {
     this.certificates.reset((view: CertificateView) => { this.certificate = view; });
+    const task = this.certificateTask;
+    this.certificateTask = undefined;
+    if (task) {
+      // Completion can win the race with dismissal. reset also discards its reply.
+      try { taskpool.cancel(task); } catch (error) { return; }
+    }
   }
 
-  private async certificateRequest(request: string): Promise<string> {
-    const task = new taskpool.Task(certificateWorker, this.context.filesDir, request);
-    return await taskpool.execute(task) as string;
+  private async certificateRequest(request: string, opened: number): Promise<string> {
+    const task = new taskpool.Task(certificateWorker, this.context.filesDir, request, opened);
+    this.certificateTask = task;
+    try {
+      return await taskpool.execute(task) as string;
+    } finally {
+      if (this.certificateTask === task) this.certificateTask = undefined;
+    }
   }
 
   private reviewCertificate(): void {
@@ -4897,7 +5626,7 @@ struct Index {
       cancel: () => this.certificates.cancel(review),
       primaryButton: { value: '取消', action: () => this.certificates.cancel(review) },
       secondaryButton: { value: '确认' + this.certificate.action, action: () => {
-        this.certificates.confirm(review, (request: string) => this.certificateRequest(request),
+        this.certificates.confirm(review, (request: string, opened: number) => this.certificateRequest(request, opened),
           (view: CertificateView) => { this.certificate = view; });
       } }
     });
@@ -4915,7 +5644,7 @@ struct Index {
           .wordBreak(WordBreak.BREAK_ALL).fontColor($r('app.color.ink'))
       }
       EfAction({ label: '刷新证书状态', actionEnabled: !this.certificate.busy, onPress: () => {
-        this.certificates.refresh((request: string) => this.certificateRequest(request),
+        this.certificates.refresh((request: string, opened: number) => this.certificateRequest(request, opened),
           (view: CertificateView) => { this.certificate = view; });
       } })
       if (this.certificate.action) {
@@ -5054,6 +5783,8 @@ struct Index {
             this.sourceEditor()
           } else if (this.showModules && this.active === this.profileTab) {
             Scroll() { this.modulePage() }.align(Alignment.Top)
+          } else if (this.showDocuments) {
+            Scroll() { this.documentPage() }.align(Alignment.Top)
           } else if (this.showSync) {
             Scroll() { this.syncPage() }.align(Alignment.Top)
           } else {
@@ -5075,6 +5806,8 @@ struct Index {
           this.showTools = false;
           this.resetCertificate();
           this.showSync = false;
+          this.documentPicker = undefined;
+          this.showDocuments = false;
           this.showModules = false;
           this.clearModuleInput();
           this.clearCredentials();

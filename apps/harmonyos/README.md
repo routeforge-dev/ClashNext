@@ -8,9 +8,15 @@ The Stage application targets API 12 on ARM64. **配置** imports a local Clash 
 
 Disconnect and review the pending version before importing. The source number identifies its saved policy choices. If a member disappeared, reopen an older version or explicitly clear that source's choices and review again. Default members may connect directly. Confirmed Clash profiles and rollback copies are plaintext in the app sandbox. Pending versions stay in memory. A live VPN sample with the matching source and version identifies the last connected copy; this does not guarantee reachability. Removing a subscription leaves the imported profile and its choices intact.
 
+**配置 → 加密文件备份与恢复** uses the system document picker while disconnected. Enter the file passphrase twice to export the reviewed Clash YAML, including comments, as a new `.cns` file. Only encrypted bytes go to the provider. Choose a new file, not a replacement; the app requires an empty writable document and verifies its contents after writing. Check any cloud upload separately. On restore, review the differences, routing and local selections. Confirmation re-reads the encrypted document and switches the offline session only. Use **撤销本次文件恢复** once to return to the preceding configuration without the backup, or **保存为托管副本** to keep a local copy. Editing or switching profiles discards the undo. Neither action rewinds WebDAV or S3.
+
 **配置 → 手动同步 / WebDAV · S3** works while disconnected. Give the private copy a local identifier. On the first device choose **从当前配置新建副本** and push; on another device choose an empty identifier and **拉取预览**. Use the same HTTPS target and separate vault password on both devices. Only the selected Clash YAML, including comments, is encrypted and sent. Keep secrets out of the document and object path. Credentials are cleared when leaving the page; the sync record and plaintext copies remain local. If a push is interrupted, check status before retrying.
 
-Review the source, changes and hashes before **确认采用**. A conflict offers **只读对照远端版本** without overwriting either side. Use a separate empty identifier to save the other version. **离线撤销上次采用** restores a replaced copy if still unedited, leaving the remote untouched and counting as a local change. Choose **审阅并打开副本** separately to switch the offline session; syncing never starts the VPN.
+Review the source, changes and hashes before **确认采用**. Rule summaries distinguish edits, reordering and simultaneous changes without displaying private rule text. Confirmation reads the object again. Changing the destination or account, cancelling a review or leaving the page clears the passwords. A conflict offers **只读对照远端版本** without overwriting either side. Use a separate empty identifier to save the other version.
+
+Access denial discards the pending review and its credentials, not the selected local copy or its undo history. Check storage permissions and enter fresh credentials. After an unconfirmed upload check status before writing again.
+
+**离线撤销上次采用** restores a replaced copy once if still unedited. A failed save keeps the previous copy available for another review. After a successful undo, editing the YAML back to its old contents does not enable the same undo again. The remote and its checkpoint remain unchanged; the restored copy counts as a local edit. Choose **审阅并打开副本** separately to switch the offline session; syncing never starts the VPN.
 
 **配置 → 定期测速** is off by default. Only trust a configuration if you are comfortable contacting its test URLs, which can include third-party or local network destinations. After consent, URL-Test, Fallback, LoadBalance and Smart groups are checked immediately and every 300 seconds for this VPN session only. **停止本次测速** ends checks; reconnecting requires new consent.
 
@@ -27,6 +33,8 @@ Under **局域网访问**, **仅本机** overrides `allow-lan` with `false` with
 In **流量明细 → 今日**, a dashed box means **未采样** (no sample), a thin line means **未到** (future), and a thick baseline means a measured zero. Only recorded hours can be selected for upload and download details.
 
 **本机证书** checks the fingerprint, key protection and identity again after creation. If the result is **操作未确认**, refresh and review it; an unsafe certificate can still be revoked. Creation does not install or trust a certificate. Revocation does not remove trust previously granted in system settings.
+
+Confirm within 60 seconds, including time in sleep or waiting for the worker. Leaving the panel discards the review. If it expires, refresh and check the identity again before changing it.
 
 **首页 → 路由模式**, **策略** and **配置 → 工具与设置** share one local routing preference. Tap **打开路由策略** on the service card to open the same controls. Disconnect the VPN, choose 规则, 全局, 直连 or 继承 and confirm the preview. Inheritance removes only the mode override. The preference survives restarts and applies across profiles without editing or syncing the subscription. A version conflict requires a fresh review. The next connection still requires normal system authorization; only a fresh extension sample supplies the running mode.
 
