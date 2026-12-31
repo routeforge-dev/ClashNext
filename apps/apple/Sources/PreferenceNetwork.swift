@@ -22,9 +22,38 @@ enum PreferenceNetwork {
         let expect_revision: String?
     }
 
+    // RuntimeSettings alone ignores unknown keys and treats null as inheritance.
+    // A remote projection must describe precisely the values shown for approval.
+    private struct Projection: Decodable {
+        struct Key: CodingKey {
+            let stringValue: String
+            var intValue: Int? { nil }
+            init?(intValue: Int) { return nil }
+            init(stringValue: String) { self.stringValue = stringValue }
+        }
+        let values: RuntimeSettings
+        let keys: Set<PortablePreference>
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: Key.self)
+            let values = try RuntimeSettings(from: decoder)
+            var seen = Set<PortablePreference>()
+            for field in fields.allKeys {
+                guard let key = PortablePreference(rawValue: field.stringValue), key.display(values) != nil else {
+                    throw ProfileSync.Failure.invalid
+                }
+                seen.insert(key)
+            }
+            if let mode = values.routingMode, RoutingModeOption(slug: mode) == nil { throw ProfileSync.Failure.invalid }
+            if let dns = values.mode, dns != "fake-ip" && dns != "redir-host" { throw ProfileSync.Failure.invalid }
+            self.values = values
+            keys = seen
+        }
+    }
+
     private struct Response: Decodable {
         let status, error, code, revision: String?
-        let before, selected: RuntimeSettings?
+        let before, selected: Projection?
         let applied, changed: Bool?
     }
 
@@ -42,7 +71,8 @@ enum PreferenceNetwork {
     private static func transfer(_ request: ProfileSyncRequest, keys: [PortablePreference],
                                  snapshot: RuntimePreferences.Snapshot, context: ProfileSync.Context,
                                  version: Version?, exchange: Exchange) throws -> Response {
-        guard request.ready, request.action != .status, !keys.isEmpty, Set(keys).count == keys.count else {
+        let requested = Set(keys)
+        guard request.ready, request.action != .status, !keys.isEmpty, requested.count == keys.count else {
             throw ProfileSync.Failure.invalid
         }
         if let version {
@@ -70,8 +100,18 @@ enum PreferenceNetwork {
         let result = try JSONDecoder().decode(Response.self, from: exchange(bytes))
         if result.code == "access_denied" { throw ProfileSync.Failure.accessDenied }
         guard result.error == nil, result.code == nil, result.applied == false,
-              let selected = result.selected, keys.allSatisfy({ $0.display(selected) != nil }),
-              request.action != .push || selected == chosen else { throw ProfileSync.Failure.remoteChanged }
+              let selected = result.selected, selected.keys == requested,
+              request.action != .push || selected.values == chosen else { throw ProfileSync.Failure.remoteChanged }
+        if version == nil {
+            guard let before = result.before, result.changed == (before.values != selected.values) else {
+                throw ProfileSync.Failure.invalid
+            }
+            if request.action == .push {
+                guard before.keys.isEmpty || before.keys == requested else { throw ProfileSync.Failure.invalid }
+            } else if before.values != chosen {
+                throw ProfileSync.Failure.stale
+            }
+        }
         try Task.checkCancellation()
         try context.checkSource()
         try context.preferences.check(snapshot)
@@ -82,7 +122,8 @@ enum PreferenceNetwork {
                        context: ProfileSync.Context, exchange: Exchange) async throws -> PreferenceBackup.Review {
         let result = try transfer(request, keys: keys, snapshot: snapshot, context: context, version: nil, exchange: exchange)
         guard result.status == "preview", let revision = result.revision, revision.utf8.count == 64,
-              let selected = result.selected, let before = result.before, let changed = result.changed else {
+              revision.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              let selected = result.selected?.values, let before = result.before?.values, let changed = result.changed else {
             throw ProfileSync.Failure.invalid
         }
         guard changed else { throw PreferenceBackup.Failure.unchanged }
@@ -101,7 +142,7 @@ enum PreferenceNetwork {
                         snapshot: RuntimePreferences.Snapshot, context: ProfileSync.Context, exchange: Exchange) async throws {
         let result = try transfer(request, keys: review.keys, snapshot: snapshot, context: context,
                                   version: version, exchange: exchange)
-        guard result.status == (version.push ? "pushed" : "pulled"), result.selected == review.selected,
+        guard result.status == (version.push ? "pushed" : "pulled"), result.selected?.values == review.selected,
               ContinuousClock.now < version.expires else { throw ProfileSync.Failure.remoteChanged }
     }
 }

@@ -360,7 +360,25 @@ final class ProfileSyncTests: XCTestCase {
                 XCTFail("A stale decision contacted storage")
                 throw ProfileSync.Failure.stale
             }
-            for change in ["account", "settings", "source", "denied", "conflict", "changed-reply"] {
+            for invalid in ["before", "selection", "unknown", "null", "mode", "changed", "token"] {
+                await store.reviewRemotePreferences(request, keys: [.routing]) { bytes in
+                    var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: review(bytes)) as? [String: Any])
+                    switch invalid {
+                    case "before": fields["before"] = ["mode":"direct"]
+                    case "selection": fields["selected"] = ["mode":"global", "ipv6":false] as [String: Any]
+                    case "unknown": fields["selected"] = ["mode":"global", "other":"ignored"]
+                    case "null": fields["selected"] = ["mode":"global", "ipv6":NSNull()] as [String: Any]
+                    case "mode": fields["selected"] = ["mode":"automatic"]
+                    case "changed": fields["changed"] = false
+                    default: fields["revision"] = String(repeating: "G", count: 64)
+                    }
+                    return try JSONSerialization.data(withJSONObject: fields)
+                }
+                XCTAssertNil(store.preferenceReview, invalid)
+                XCTAssertTrue(store.preferenceNotice.contains("无法审阅"), invalid)
+                XCTAssertEqual(try Data(contentsOf: file), original)
+            }
+            for change in ["account", "settings", "source", "denied", "conflict", "changed-reply", "unexpected-field"] {
                 await store.reviewRemotePreferences(request, keys: [.routing], exchange: review)
                 let id = try XCTUnwrap(store.preferenceReview?.id)
                 XCTAssertFalse(store.profileReadyToStart)
@@ -372,6 +390,7 @@ final class ProfileSyncTests: XCTestCase {
                 case "source": try Self.second.write(to: source, options: .atomic)
                 case "denied": response = { _ in Data(#"{"status":"pulled","code":"access_denied"}"#.utf8) }
                 case "conflict": response = { _ in Data(#"{"status":"conflict"}"#.utf8) }
+                case "unexpected-field": response = { _ in Data(#"{"status":"pulled","selected":{"mode":"global","unexpected":false},"applied":false}"#.utf8) }
                 default: response = { _ in Data(#"{"status":"pulled","selected":{"mode":"direct"},"applied":false}"#.utf8) }
                 }
                 await store.acceptPreferenceReview(id: id, request: newRequest, exchange: response)
@@ -427,6 +446,7 @@ final class ProfileSyncTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: source), Self.first)
             XCTAssertFalse(store.isSystemTunnelConnected || store.isLocalRuntimeRunning)
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("ClashNext.ProfileSync").path))
+            print("CN_APPLE_PREFERENCE_NETWORK_STRICT_PROJECTION_OK \(provider)")
             print("CN_APPLE_PREFERENCE_NETWORK_REVIEW_UNDO_OK \(provider)")
         }
     }
