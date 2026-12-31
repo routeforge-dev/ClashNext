@@ -430,6 +430,9 @@ struct RuntimeOverrideReview: Sendable {
     fileprivate let session: UUID
     fileprivate let revision: String
     fileprivate let preview: RuntimePreferences.Preview
+    // Launch options use the reviewed local overrides, not the subscription's merged values.
+    let localPort: UInt16?
+    let tunnel: TunnelParameters
     var settings: RuntimePreferences.Candidate.Settings { preview.settings }
 }
 
@@ -1019,7 +1022,8 @@ final class ClashNextStore {
                 return try preferences.preview(next)
             }.value
             settingsFeedback = ""
-            return RuntimeOverrideReview(session: draft.session, revision: draft.revision, preview: preview)
+            return RuntimeOverrideReview(session: draft.session, revision: draft.revision, preview: preview,
+                                         localPort: next.fields.mixedPort, tunnel: TunnelParameters(fields: next.fields))
         } catch let problem as RuntimeOverrideDraft.Problem {
             settingsFeedback = problem.rawValue
         } catch RuntimePreferences.Failure.lossy {

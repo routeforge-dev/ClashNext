@@ -1966,6 +1966,7 @@ struct RuntimeOverridePlane: View {
 private struct RuntimeOverrideEditor: View {
     let store: ClashNextStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var draft: RuntimeOverrideDraft?
     @State private var review: RuntimeOverrideReview?
     @State private var message = ""
@@ -1986,7 +1987,7 @@ private struct RuntimeOverrideEditor: View {
             InstrumentRule()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let review { preview(review.settings) }
+                    if let review { preview(review) }
                     else if let binding = Binding($draft) { fields(binding) }
                     else if busy { ProgressView() }
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -2114,8 +2115,20 @@ private struct RuntimeOverrideEditor: View {
         }
     }
 
-    @ViewBuilder private func preview(_ values: RuntimePreferences.Candidate.Settings) -> some View {
-        note(store.currentProfile == nil ? "未打开配置。仅校验本机覆写，继承值将在打开配置后确定。" : "以下为当前配置的合成结果，不代表运行状态。")
+    @ViewBuilder private func preview(_ review: RuntimeOverrideReview) -> some View {
+        let values = review.settings
+        let palette = InstrumentPalette(isDark: colorScheme == .dark)
+        Text("下次启动参数").font(InstrumentType.text(.headline)).foregroundStyle(palette.ink(.connections))
+            .accessibilityAddTraits(.isHeader)
+        reading("本地代理端口", review.localPort.map(String.init) ?? "系统分配", section: .connections,
+                id: "override-launch-port", numeric: review.localPort != nil)
+        reading("增强模式 MTU", String(review.tunnel.mtu), section: .connections, id: "override-launch-mtu", numeric: true)
+        reading("增强模式嗅探", review.tunnel.sniff == 0 ? "关闭" : "开启", section: .connections, id: "override-launch-sniff")
+        note("保存不会改变当前连接或授权。系统 VPN 仍需授权和系统检查，断开后不会阻止联网。")
+        InstrumentRule()
+        Text("合成配置").font(InstrumentType.text(.headline)).foregroundStyle(palette.ink(.profiles))
+            .accessibilityAddTraits(.isHeader)
+        note(store.currentProfile == nil ? "未打开配置。仅校验本机覆写，继承值将在打开配置后确定。" : "以下是订阅与本机覆写合成的值，不代表运行状态。端口、MTU 和嗅探的启动参数见上方。")
         row("混合端口", values.mixedPort) { String($0) }
         row("局域网访问", values.allowLAN) { $0 ? "要求开放" : "仅本机" }
         if values.allowLAN.value {
@@ -2136,18 +2149,32 @@ private struct RuntimeOverrideEditor: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("override-tunnel-route-warning")
         }
-        note("保存不改变当前连接或授权。三项路由开关全部开启后，系统 VPN 仍需授权和系统检查，断开后不会阻止联网。下次启动时，本地端口未覆写则随机分配；系统 VPN 未覆写则使用 MTU 1500 并开启嗅探。")
     }
 
     private func row<T: Decodable & Sendable>(_ title: String, _ entry: RuntimePreferences.Candidate.Entry<T>,
                         format: (T) -> String) -> some View {
         let local = entry.source == "local"
         let value = !local && store.currentProfile == nil ? "跟随订阅" : (local ? "本机 / " : "继承 / ") + format(entry.value)
-        return LabeledContent(title, value: value).font(InstrumentType.text(.subheadline).monospacedDigit())
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(title))
-            .accessibilityValue(Text(verbatim: value))
-            .accessibilityIdentifier("override-preview-\(title)")
+        return reading(title, value, section: local ? .profiles : .settings, id: "override-preview-\(title)")
+    }
+
+    private func reading(_ title: String, _ value: String, section: WorkbenchSection, id: String,
+                         numeric: Bool = false) -> some View {
+        let label = Text(title).font(InstrumentType.text(.subheadline))
+        let content = Group {
+            if numeric { Text(verbatim: value).instrumentReading(.subheadline) }
+            else { Text(verbatim: value).font(InstrumentType.text(.subheadline)) }
+        }.foregroundStyle(InstrumentPalette(isDark: colorScheme == .dark).ink(section))
+        return ViewThatFits(in: .horizontal) {
+            HStack { label; Spacer(minLength: 12); content }
+            VStack(alignment: .leading, spacing: 3) { label; content }
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(verbatim: value))
+        .accessibilityIdentifier(id)
     }
 
     private func reload() async {

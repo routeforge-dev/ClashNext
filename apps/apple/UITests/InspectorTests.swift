@@ -1383,6 +1383,14 @@ final class InspectorTests: XCTestCase {
             let lan = app.descendants(matching: .any)["override-preview-局域网访问"].firstMatch
             let log = app.descendants(matching: .any)["override-preview-日志级别"].firstMatch
             XCTAssertTrue(lan.waitForExistence(timeout: 10))
+            let readings = app.descendants(matching: .any)
+            for (id, expected) in [("override-launch-port", "系统分配"), ("override-launch-mtu", "1500"),
+                                   ("override-launch-sniff", "开启")] {
+                let entry = readings[id].firstMatch
+                XCTAssertEqual(entry.value as? String, expected, id)
+                XCTAssertTrue(app.frame.contains(entry.frame), id)
+                XCTAssertGreaterThan(entry.frame.height, 0, id)
+            }
             let access = try XCTUnwrap(lan.value as? String)
             let level = try XCTUnwrap(log.value as? String)
             if local {
@@ -1431,6 +1439,7 @@ final class InspectorTests: XCTestCase {
         XCTAssertFalse(selected["override-allow-lan-仅本机"].exists)
         capture("Local-inherited", app: app)
         print("CN_OVERRIDE_SELECTION_PREVIEW_RESTART_INHERIT_OK")
+        print("CN_APPLE_OVERRIDE_LAUNCH_PARAMETERS_OK")
     }
 
     @MainActor
