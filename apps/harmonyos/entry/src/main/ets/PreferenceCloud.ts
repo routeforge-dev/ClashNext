@@ -126,7 +126,7 @@ export class PreferenceCloud {
     if (!input.target.valid(input.auth)) throw new Error('incomplete target');
     const request: Transfer = { storage: input.target.request(push ? 'push' : 'pull', input.auth),
       selection: input.keys, local: input.state.settings.preferences(input.keys, push),
-      context: this.digest(JSON.stringify([input.source, input.session, input.vpn, input.state.revision || 'absent'])) };
+      context: this.digest(JSON.stringify([input.source, input.session, input.vpn, input.state.revision])) };
     // Private comparison only. Never send the credential-dependent digest as context.
     const binding = this.digest(JSON.stringify(request));
     if (this.binding && this.binding !== binding) throw new Error('changed inputs');
