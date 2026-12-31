@@ -175,7 +175,7 @@ public sealed partial class MainWindow
         DnsDiscard.IsEnabled = offline;
         DnsStatus.Text = dnsUnreadable ? "无法读取应用偏好，已阻止连接。请检查应用设置文件。" :
             profilePath == null ? "选择配置后可校验覆写。" : dirty ? "尚未保存。保存或放弃后可切换选项和连接。" :
-            runtime.Running ? (bool?)sample?["takeover"]?["dns_enabled"] switch
+            runtime.Running ? (bool?)SampleTakeover?["dns_enabled"] switch
             {
                 true => "当前连接的 DNS 已生效。断开后可修改。",
                 false => "当前连接未启用 DNS。断开后可修改。",

@@ -78,6 +78,7 @@ public sealed partial class TrayWindow : Window
         int width = Math.Min(area.Width - 16, (int)(432 * scale));
         int height = Math.Min(area.Height - 16, (int)(664 * scale));
         AppWindow.MoveAndResize(new RectInt32(area.Right - width - 8, area.Bottom - height - 8, width, height));
+        owner.ExpireKernelBlock();
         owner.PaintTray();
         AppWindow.Show(); Activate();
         DismissButton.Focus(FocusState.Programmatic);
