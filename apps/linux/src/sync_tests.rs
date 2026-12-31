@@ -500,7 +500,7 @@ async fn linux_preferences_desktop_files_reject_swaps_and_undo_only_aaaa_without
 async fn linux_preferences_https_rechecks_writes_and_undo_never_contacts_storage() {
     use cn_client::runtime_config::portable::Preferences;
     use cn_ir::model::RoutingMode;
-    use preferences::{Plan, Reply, UNCONFIRMED};
+    use preferences::{Plan, Reply, UNCONFIRMED, WRITTEN_STALE};
     use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::TcpListener, time::{timeout, Duration}};
     for s3 in [false, true] {
         let chain = cn_dns::test_pki::issue_localhost_chain("prefs.test", [51; 32], [52; 32]);
@@ -511,6 +511,9 @@ async fn linux_preferences_https_rechecks_writes_and_undo_never_contacts_storage
         form.roots = Some(chain.root_store());
         form.values[0] = if s3 { origin } else { format!("{origin}/cn-backups/prefs.cns") };
         form.values[4] = "prefs.cns".into();
+        let left = tempfile::tempdir().unwrap();
+        let settings = left.path().join("dns-overrides.json");
+        const NEWER: &[u8] = br#"{"mode":"direct","ipv6":false,"mixed-port":7999}"#;
         let acceptor = tokio_rustls::TlsAcceptor::from(chain.server_config());
         let server = tokio::spawn(async move {
             let mut requests = vec![("GET", 404, 0), ("GET", 404, 0)];
@@ -521,14 +524,19 @@ async fn linux_preferences_https_rechecks_writes_and_undo_never_contacts_storage
                 ("GET", 200, 3), ("GET", 200, 3), ("PUT", 200, 4), ("reseal", 200, 4), // different bytes
                 ("GET", 200, 4), ("GET", 200, 4), ("PUT", 200, 5), ("GET", 200, 5), // verified
                 ("GET", 200, 5), ("GET", 200, 5), // second window imports only the mode
+                ("GET", 200, 5), ("GET", 200, 5), ("PUT", 200, 6), ("local-edit", 200, 6),
             ]);
             let mut stored = Vec::new();
             for (step, status, version) in requests {
-                let method = if step == "reseal" {
-                    let clear = cn_sync::decrypt(&stored, PASS.as_bytes()).unwrap();
-                    stored = cn_sync::encrypt(&clear, PASS.as_bytes()).unwrap();
-                    "GET"
-                } else { step };
+                let method = match step {
+                    "reseal" => {
+                        let clear = cn_sync::decrypt(&stored, PASS.as_bytes()).unwrap();
+                        stored = cn_sync::encrypt(&clear, PASS.as_bytes()).unwrap();
+                        "GET"
+                    }
+                    "local-edit" => "GET",
+                    method => method,
+                };
                 let tls = acceptor.accept(listener.accept().await.unwrap().0).await.unwrap();
                 let mut stream = BufReader::new(tls);
                 let mut head = String::new();
@@ -537,6 +545,7 @@ async fn linux_preferences_https_rechecks_writes_and_undo_never_contacts_storage
                 }
                 let path = if method == "PROPFIND" { "/cn-backups/" } else { "/cn-backups/prefs.cns" };
                 assert!(head.starts_with(&format!("{method} {path} HTTP/1.1\r\n")));
+                if step == "local-edit" { fs::write(&settings, NEWER).unwrap(); }
                 assert!(head.contains(if s3 { "Authorization: AWS4-HMAC-SHA256 " } else { "Authorization: Basic " }));
                 if method == "PUT" {
                     let condition = if version == 1 { "If-None-Match: *".to_owned() }
@@ -547,7 +556,7 @@ async fn linux_preferences_https_rechecks_writes_and_undo_never_contacts_storage
                     stored.resize(n, 0);
                     stream.read_exact(&mut stored).await.unwrap();
                     let clear = cn_sync::decrypt(&stored, PASS.as_bytes()).unwrap();
-                    let mode = if matches!(version, 1 | 4) { "rule" } else { "global" };
+                    let mode = if matches!(version, 1 | 4 | 6) { "rule" } else { "global" };
                     assert_eq!(Preferences::decode(&clear).unwrap().values(), &serde_json::json!({"mode":mode, "ipv6":false}));
                 }
                 let body = if method == "GET" && status == 200 { stored.as_slice() } else { &[] };
@@ -557,7 +566,6 @@ async fn linux_preferences_https_rechecks_writes_and_undo_never_contacts_storage
                 let _ = stream.shutdown().await;
             }
         });
-        let left = tempfile::tempdir().unwrap();
         let right = tempfile::tempdir().unwrap();
         let sender = session(left.path(), A);
         let receiver = session(right.path(), B);
@@ -596,6 +604,8 @@ async fn linux_preferences_https_rechecks_writes_and_undo_never_contacts_storage
             let restored = rollback.commit(&stage).unwrap();
             assert_eq!(restored.settings.mode, Some(RoutingMode::Rule));
             assert_eq!(restored.config.port, 7201);
+            assert_eq!(push("rule").unwrap().prepare(&form).err(), Some(WRITTEN_STALE));
+            assert_eq!(fs::read(&sender.settings_path).unwrap(), NEWER);
             Ok(())
         }).await.unwrap();
         timeout(Duration::from_secs(5), server).await.expect("missing preference request").unwrap();
