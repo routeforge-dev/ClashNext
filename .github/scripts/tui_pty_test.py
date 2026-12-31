@@ -393,7 +393,7 @@ def spawn_pty(argv: list[str], cols: int = 120, rows: int = 36, *, colors: dict[
     return session(argv, cols=cols, rows=rows, colors=colors)
 
 
-def wait_screen(session, marker: str, cols: int = 120, rows: int = 36):
+def wait_screen(session, marker: str, cols: int = 120, rows: int = 36, *, occurrences: int = 1):
     """Match visible cells after Ratatui's incremental cursor updates."""
     import pyte
 
@@ -406,7 +406,7 @@ def wait_screen(session, marker: str, cols: int = 120, rows: int = 36):
         visible = "\n".join(
             "".join(screen.buffer[y][x].data for x in range(cols)) for y in range(rows)
         )
-        if marker in visible:
+        if visible.count(marker) >= occurrences:
             if marker == "[OBSERVED / 已观测]":
                 print(f"{sys.platform} route inspector ({cols}x{rows})", flush=True)
                 sys.stdout.buffer.write((visible + "\n").encode("utf-8"))
@@ -1003,12 +1003,29 @@ rules:
                         assert row.split()[4] == "超时" and row.split()[5].endswith("ms"), row
                         col = screen.display[0].index("EWMA_RTT")
                         assert screen.buffer[y][col].data.isdigit(), row
+                        assert y == 2 and screen.display[1].startswith(first_name), screen.display[:4]
+                        for title, value in [("EXIT_STATUS", "未核验"), ("EXIT_IP / ASN", "-")]:
+                            col = screen.display[0].index(title)
+                            assert screen.buffer[y][col].data == value[0], (title, row)
                     capture(mode + "-timeout", terminal, screen)
                     if mode != "nodes":
                         terminal.send(b"q" if mode == "tui" else b"\x1b")
                     assert terminal.wait_exit() == 0
                 finally:
                     terminal.close()
+            for cols in (48, 80, 120):
+                terminal = spawn_pty(nodes_cmd, cols=cols, colors={"NO_COLOR": "1"})
+                try:
+                    screen = wait_screen(terminal, "EXIT_IP / ASN=-", cols=cols, occurrences=2)
+                    text = "\n".join(screen.display)
+                    assert "NODE=" + first_name in text and "NODE=s2-bravo" in text, text
+                    assert "PROBE_RTT=超时" in text and text.count("EXIT_STATUS=未核验") == 2, text
+                    assert "LAST_ERR=timed_out" in text and "EWMA_RTT=" in text and "DISCONNECTS=" in text, text
+                    capture("nodes-timeout", terminal, screen)
+                    assert terminal.wait_exit() == 0
+                finally:
+                    terminal.close()
+            print("CLI nodes: 48/80/120 labeled records and aligned 160-column exit headings passed", flush=True)
             assert probe("ok", 3000)["ok"]
             recovered = subprocess.check_output(nodes_cmd, timeout=TIMEOUT).decode().splitlines()
             row = next(line for line in recovered if line.startswith("s2-bravo"))
