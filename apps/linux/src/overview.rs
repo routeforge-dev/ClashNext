@@ -130,7 +130,10 @@ impl Dashboard {
             .spacing(4).align_y(Center);
         let mut controls = column![button, status]
             .align_x(Center).spacing(5);
-        if self.takeover_scope() == "仅本地端口" {
+        if self.guard_reading() == Some(cn_client::RuntimeGuard::Blocked) {
+            controls = controls.push(row![status_chip("内核已阻断", true),
+                caption("包括直连。排除故障后请在控制端重置。")].spacing(8).align_y(Center));
+        } else if self.takeover_scope() == "仅本地端口" {
             controls = controls.push(caption("仅手动填写此地址的应用经过 ClashNext。").size(12));
         }
         if self.proxy == ProxyLease::Unconfirmed || !self.handoff.idle() {
