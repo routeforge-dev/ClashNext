@@ -21,6 +21,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONException
@@ -107,7 +108,7 @@ internal class LocalCertificates(private val now: () -> Long = android.os.System
         private set
     var busy by mutableStateOf(false)
         private set
-    private var closed = false
+    @Volatile private var closed = false
 
     fun startReview() {
         val current = status ?: return
@@ -137,9 +138,12 @@ internal class LocalCertificates(private val now: () -> Long = android.os.System
                     val dir = File(root, "local-ca").absolutePath.encodeToByteArray()
                     fun send(request: ByteArray) = CertificateStatus.parse(NativeProfile.manageCa(dir, request))
                     if (expected == null) return@withContext send(statusRequest)
-                    // Include time spent waiting for an IO worker, not time after the change began.
-                    if (!expected.validAt(now())) return@withContext CertificateStatus.Expired
-                    val result = send(expected.request())
+                    // Leaving the page can revoke approval while queued or opening the directory.
+                    // Once native mutation starts, always read back the committed identity.
+                    val request = expected.request()
+                    ensureActive()
+                    if (!expected.validAt(now()) || closed) return@withContext CertificateStatus.Expired
+                    val result = send(request)
                     expected.readback(result, send(statusRequest))
                 } catch (_: SecurityException) { CertificateStatus.Failed }
             }
