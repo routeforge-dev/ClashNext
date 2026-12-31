@@ -198,6 +198,22 @@ impl ModeStore for Input {
 
 const CONFLICT: &str = "settings conflict: not saved";
 
+// Resolve the parent independently of the leaf: a first import has no file yet.
+fn destination(path: &Path) -> io::Result<PathBuf> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    Ok(fs::canonicalize(profile_dir(path))?.join(name))
+}
+
+fn profile_record(path: &Path, source: &Path) -> bool {
+    if path.parent() != source.parent() { return false; }
+    let (Some(name), Some(profile)) = (path.file_name(), source.file_name()) else { return false; };
+    let name = name.as_encoded_bytes();
+    let profile = profile.as_encoded_bytes();
+    let same = |a: &[u8], b: &[u8]| if cfg!(any(windows, target_os = "macos")) { a.eq_ignore_ascii_case(b) } else { a == b };
+    name.len() > profile.len() && same(&name[..profile.len()], profile)
+        && [b".sync.json".as_slice(), b".bak"].iter().any(|suffix| same(&name[profile.len()..], suffix))
+}
+
 struct Edit<'a> {
     input: &'a Input,
     source: PathBuf,
@@ -206,6 +222,7 @@ struct Edit<'a> {
     original: Value,
     bytes: Vec<u8>,
     global: Option<Value>,
+    global_path: Option<PathBuf>,
     _lock: SettingsLock,
     _global_lock: Option<SettingsLock>,
 }
@@ -213,24 +230,29 @@ struct Edit<'a> {
 impl<'a> Edit<'a> {
     fn open(input: &'a Input) -> Result<Self, String> {
         let source = fs::canonicalize(&input.profile).map_err(|_| "cannot open profile")?;
-        let dir = fs::canonicalize(profile_dir(&input.settings_file)).map_err(|_| "invalid settings directory")?;
-        let path = dir.join(input.settings_file.file_name().ok_or("invalid settings path")?);
+        let path = destination(&input.settings_file).map_err(|_| "invalid settings path")?;
+        // Profile sync places both records beside the user-supplied path, which
+        // can itself be an alias. Neither name is available for a settings file.
+        if profile_record(&path, &source) || profile_record(&path, &destination(&input.profile).map_err(|_| CONFLICT)?) {
+            return Err("settings must be separate from the profile checkpoint and backup".into());
+        }
         if path == source || fs::canonicalize(&path).is_ok_and(|p| p == source) {
             return Err("settings must be separate from the subscription".into());
         }
-        let global_lock = if let Some(shared) = &input.global_settings_file {
-            let global_path = fs::canonicalize(shared).map_err(|_| "cannot open global settings")?;
-            if global_path == source || global_path == path || fs::canonicalize(&path).is_ok_and(|p| p == global_path) {
+        let global_path = input.global_settings_file.as_deref().map(fs::canonicalize).transpose()
+            .map_err(|_| "cannot open global settings")?;
+        let global_lock = if let Some(shared) = &global_path {
+            if *shared == source || *shared == path || fs::canonicalize(&path).is_ok_and(|p| p == *shared) {
                 return Err("global settings must use a separate file".into());
             }
-            Some(cn_client::runtime_config::lock_settings(&global_path, Some(&source))?)
+            Some(cn_client::runtime_config::lock_settings(shared, Some(&source))?)
         } else { None };
         let lock = cn_client::runtime_config::lock_settings(&path, Some(&source))?;
         let existing = path.try_exists().map_err(|_| "cannot inspect settings")?;
         let original = local_or_empty(&path)?;
         let bytes = profile_bytes(&input.profile)?;
         let global = input.global()?;
-        Ok(Self { input, source, path, existing, original, bytes, global, _lock: lock, _global_lock: global_lock })
+        Ok(Self { input, source, path, existing, original, bytes, global, global_path, _lock: lock, _global_lock: global_lock })
     }
 
     fn revision(&self, local: &Value) -> String {
@@ -241,9 +263,18 @@ impl<'a> Edit<'a> {
         self.input.compose(&self.bytes, &layers(self.global.as_ref(), local))
     }
 
-    fn check(&self) -> Result<(), String> {
-        if self.path.try_exists().map_err(|_| "cannot inspect settings")? != self.existing
+    fn check_locations(&self) -> Result<(), String> {
+        if destination(&self.input.settings_file).map_err(|_| CONFLICT)? != self.path
             || fs::canonicalize(&self.input.profile).map_err(|_| CONFLICT)? != self.source
+            || self.input.global_settings_file.as_deref().map(fs::canonicalize).transpose().map_err(|_| CONFLICT)? != self.global_path {
+            return Err(CONFLICT.into());
+        }
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), String> {
+        self.check_locations()?;
+        if self.path.try_exists().map_err(|_| "cannot inspect settings")? != self.existing
             || profile_bytes(&self.input.profile)? != self.bytes
             || local_or_empty(&self.path)? != self.original || self.input.global()? != self.global {
             return Err(CONFLICT.into());
@@ -262,7 +293,8 @@ impl<'a> Edit<'a> {
         } else {
             tmp.persist_noclobber(&self.path).map_err(|_| "settings changed")?;
         }
-        let saved = read_settings(&self.path).map_err(|_| "settings replaced; readback failed")?;
+        self.check_locations().map_err(|_| "settings replaced; input location changed")?;
+        let saved = read_settings(&self.input.settings_file).map_err(|_| "settings replaced; readback failed")?;
         if &saved != local { return Err("settings replaced; readback mismatch".into()); }
         Ok(())
     }
@@ -290,6 +322,7 @@ fn save(args: SetArgs, apply: Option<(&ProxyRuntime, RoutingMode)>) -> Result<Va
     if apply.is_some_and(|(_, mode)| result.ir.mode != mode) { return Err("invalid candidate mode".into()); }
     if args.preview {
         let before = edit.compose(&edit.original)?;
+        edit.check()?;
         return Ok(json!({"status":"preview", "key":args.key, "revision":revision,
             "changed":edit.original != local, "inherited":args.inherit, "before":before.effective,
             "effective":result.effective, "runtime_revision":result.revision(), "applied":false}));
@@ -304,4 +337,32 @@ fn save(args: SetArgs, apply: Option<(&ProxyRuntime, RoutingMode)>) -> Result<Va
     Ok(json!({"status":"saved", "key":args.key, "inherited":args.inherit,
               "revision":edit.revision(&local),
               "runtime_revision":result.revision(), "effective":result.effective, "applied":false}))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn pending_settings_edit_does_not_publish_into_a_detached_directory() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let input = Input { profile: root.join("profile.yaml"), format: Format::Clash,
+        settings_file: root.join("active/local.json"), global_settings_file: None, state_dir: None };
+    fs::write(&input.profile, "rules: ['MATCH,REJECT']\n").unwrap();
+    for name in ["first", "second"] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("local.json"), "{}").unwrap();
+    }
+    let link = root.join("active");
+    symlink("first", &link).unwrap();
+    let edit = Edit::open(&input).unwrap();
+    fs::remove_file(&link).unwrap();
+    symlink("second", &link).unwrap();
+    let next = json!({"mode":"direct"});
+    assert_eq!(edit.publish(&next).unwrap_err(), CONFLICT);
+    assert_eq!(fs::read(root.join("first/local.json")).unwrap(), b"{}");
+    assert_eq!(fs::read(&input.settings_file).unwrap(), b"{}");
+    drop(edit);
+    Edit::open(&input).unwrap().publish(&next).unwrap();
+    assert_eq!(read_settings(&input.settings_file).unwrap(), next);
+    assert_eq!(fs::read(root.join("first/local.json")).unwrap(), b"{}");
 }

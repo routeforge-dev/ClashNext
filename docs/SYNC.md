@@ -98,7 +98,10 @@ my-backups --key prefs.cns` for network storage. Use the provider credentials
 and TLS options above. Files are create-only; choose a new name for each push.
 A network update requires the same key set and a fresh preview of the existing
 object. A changed account, target, version, ciphertext, selection or local edit
-invalidates confirmation. Before reporting `pushed`, the client reads the
+invalidates confirmation. If a settings directory link now points elsewhere,
+review again even if the files look identical. Do not use the profile's
+`.sync.json` checkpoint or `.bak` recovery file as a settings file.
+Before reporting `pushed`, the client reads the
 object back and checks both the encrypted bytes and the new strong ETag.
 If the CLI reports that the snapshot was written but the local inputs changed
 or became unavailable, the destination holds the version you reviewed. Check
