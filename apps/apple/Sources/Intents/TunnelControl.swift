@@ -161,6 +161,13 @@ struct TunnelEntry: TimelineEntry, Sendable {
     var phase: TunnelPhase? { observation?.phase }
     let readout: TunnelReadout?
 
+    // Keep action identity tied to NetworkExtension, not to the changing sample.
+    var isKernelBlocked: Bool { readout?.kernelBlock == .blocked }
+    var statusTitle: String? { isKernelBlocked ? "内核已阻断" : phase?.title }
+    var shortcutStatus: String {
+        isKernelBlocked ? KernelBlockState.warning : (phase ?? .unavailable).title
+    }
+
     init(date: Date, observation: TunnelObservation?) {
         self.date = date
         self.observation = observation

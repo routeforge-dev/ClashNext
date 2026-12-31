@@ -341,7 +341,7 @@ enum TakeoverMethod: String, CaseIterable, Identifiable, Sendable {
 
     var scope: String {
         switch self {
-        case .tun: "范围：整台设备的流量都经过 ClashNext。"
+        case .tun: "范围：系统 VPN 连接期间，接管系统交给隧道的流量。"
         case .localPort: "范围：只有手动指向 127.0.0.1 端口的应用，不接管整台设备。"
         #if os(macOS) && CN_MACOS_DIRECT
         case .systemProxy: "范围：遵守系统代理设置的应用经 127.0.0.1 本地端口转发；不读系统代理的程序不受影响。断开或退出时恢复原设置。"
@@ -470,6 +470,10 @@ enum ConnectionPhase: Equatable, Sendable {
         case .stopping: "正在断开"
         case .failed: "连接失败"
         }
+    }
+
+    func readout(_ block: KernelBlockState) -> String {
+        self == .on && block == .blocked ? "内核已阻断" : label
     }
 }
 
@@ -1481,6 +1485,27 @@ final class ClashNextStore {
         return review
     }
     private(set) var snapshot: RuntimeSnapshotV2?
+
+    // Match refreshLiveSnapshot's source, not a draft takeover or profile.
+    var kernelBlock: KernelBlockState {
+        if isSystemTunnelConnected {
+            guard let connection = installedTunnelManager?.connection, connection.status == .connected,
+                  connection.connectedDate == tunnelConnectedDate else { return .unconfirmed }
+            return .current(snapshot, session: .tunnel(tunnelConnectedDate))
+        }
+        return .current(snapshot, session: isLocalRuntimeRunning ? .local(localProxyPort) : .disconnected)
+    }
+
+    var connectionReadout: String {
+        // A separately started VPN does not report the local switch's state.
+        if isSystemTunnelConnected && takeoverMethod != .tun { return connectionPhase.label }
+        return connectionPhase.readout(kernelBlock)
+    }
+
+    var kernelBlockSummary: String {
+        let prefix = isSystemTunnelConnected ? "系统隧道 / " : ""
+        return prefix + kernelBlock.summary
+    }
     private(set) var lastMemoryTrimSummary: String?
     @ObservationIgnored private var captureObserver = UUID()
     @ObservationIgnored private var pollSequence: UInt64 = 0
@@ -1660,7 +1685,9 @@ final class ClashNextStore {
         vpnStatus == .connected
     }
 
-    var systemTunnelStatusLabel: String { systemTunnelStatus.title }
+    var systemTunnelStatusLabel: String {
+        isSystemTunnelConnected && kernelBlock == .blocked ? "系统 VPN / 内核已阻断" : systemTunnelStatus.title
+    }
 
     // Preserve the diagnostic export independently from localized menu labels.
     private var systemTunnelStatus: (title: String, diagnostic: String) {

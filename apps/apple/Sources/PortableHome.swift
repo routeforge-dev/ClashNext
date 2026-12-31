@@ -50,6 +50,7 @@ struct PortableHome: View {
             if case .failed(let reason) = store.connectionPhase {
                 Text(reason).font(InstrumentType.text(.footnote)).padding(.bottom, 8)
             }
+            KernelBlockNotice(store: store)
             InstrumentRule()
             information
             legend(readings)
@@ -104,9 +105,9 @@ struct PortableHome: View {
                 PortableDial(readings: readings, sampled: store.snapshot?.traffic.daily != nil,
                              diameter: large ? 172 : min(172, column), highlighted: $highlighted)
                 // Keep the switch's gesture and AX element stable while the dial
-                // refreshes. Only a different session, phase or availability changes it.
+                // refreshes. A confirmed block changes only its spoken status.
                 PortableConnection(target: store.connectionTarget, enabled: store.canToggleConnection,
-                                   store: store, requestDisconnect: requestDisconnect)
+                                   readout: store.connectionReadout, store: store, requestDisconnect: requestDisconnect)
                     .equatable()
                     .id("home-connection")
                     .accessibilityFocused($connectionFocused)
@@ -123,7 +124,7 @@ struct PortableHome: View {
     }
 
     @ViewBuilder private var stateLabels: some View {
-        Text(store.connectionPhase.label).font(InstrumentType.text(.subheadline).bold())
+        Text(store.connectionReadout).font(InstrumentType.text(.subheadline).bold())
             .accessibilityIdentifier("connection-state").accessibilityAddTraits(.isHeader)
         let ink = store.connectionPhase == .on ? palette.inkPrimary : palette.inkSecondary
         QuickTakeoverMenu(store: store, compact: true)
@@ -337,12 +338,13 @@ struct PortableHome: View {
 private struct PortableConnection: View, Equatable {
     let target: ConnectionSwitchTarget
     let enabled: Bool
+    let readout: String
     let store: ClashNextStore
     let requestDisconnect: (ConnectionSwitchTarget) -> Void
     @Environment(\.scenePhase) private var scenePhase
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.store === rhs.store && lhs.target == rhs.target && lhs.enabled == rhs.enabled
+        lhs.store === rhs.store && lhs.target == rhs.target && lhs.enabled == rhs.enabled && lhs.readout == rhs.readout
     }
 
     private var label: String {
@@ -368,7 +370,7 @@ private struct PortableConnection: View, Equatable {
         .buttonStyle(PortablePillStyle(primary: true, expands: true)).disabled(!enabled)
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityActivationPoint(UnitPoint.center)
-        .accessibilityValue("\(method.title)，\(phase.label)")
+        .accessibilityValue("\(method.title)，\(readout)")
         .accessibilityIdentifier(method == .localPort ? "toggle-local-runtime" : "connection-switch")
     }
 }
