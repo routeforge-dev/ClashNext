@@ -26,11 +26,11 @@ extension XCTestCase {
     // published file again, not a buffer produced by the encryption function.
     func collectReturn(_ output: ProfileBackup.Selection, host: String, original: Data) throws {
         let file = output.url.appendingPathComponent(output.filename)
-        let data = try ProfileBackup.read(file, maximum: 512)
+        let (data, revision) = try ProfileBackup.read(file, maximum: 512)
         XCTAssertNotEqual(data, original)
         XCTAssertTrue(data.starts(with: "CNS1".utf8))
         let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.data")
-        attachment.name = "return-\(host)-\(data.sha256Hex)"
+        attachment.name = "return-\(host)-\(revision.digest)"
         attachment.lifetime = .keepAlways
         add(attachment)
         try FileManager.default.removeItem(at: file)
@@ -79,6 +79,15 @@ final class MacPreferenceTests: XCTestCase {
             } catch ProfileBackup.Failure.changed {}
             try prefs.check(start)
             try data.write(to: input.url, options: .atomic)
+            let copied = try await PreferenceBackup.transfer(input, password: fixtures.test_password, snapshot: start, context: context)
+            let prior = try XCTUnwrap(copied)
+            try data.write(to: input.url, options: .atomic)
+            do {
+                try await prior.recheck(context, snapshot: start, request: nil, exchange: PreferenceNetwork.exchange)
+                XCTFail("A byte-identical replacement reused the old approval")
+            } catch ProfileBackup.Failure.changed {}
+            try prefs.check(start)
+            print("CN_MAC_PREFERENCE_REPLACED_DOCUMENT_OK \(host)")
             let fresh = try await PreferenceBackup.transfer(input, password: fixtures.test_password, snapshot: start, context: context)
             let review = try XCTUnwrap(fresh)
             try await review.recheck(context, snapshot: start, request: nil, exchange: PreferenceNetwork.exchange)
@@ -94,7 +103,7 @@ final class MacPreferenceTests: XCTestCase {
             XCTAssertNil(outbound)
             try collectReturn(output, host: host, original: data)
             let history = PreferenceBackup.Undo(session: ticket.session, revision: saved.revision, folder: receipt.folder,
-                keys: review.keys, previous: review.previous, temporary: nil)
+                keys: review.keys, previous: review.previous, wasPresent: start.wasPresent, temporary: nil)
             let archived = root.appendingPathComponent("detached-" + host)
             try files.moveItem(at: dir, to: archived)
             try files.copyItem(at: archived, to: dir)

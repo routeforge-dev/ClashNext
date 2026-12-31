@@ -322,7 +322,7 @@ final class ProfileSyncTests: XCTestCase {
         XCTAssertFalse(receiver.profileReadyToStart)
         receiver.discardPreferenceReview()
         XCTAssertTrue(receiver.profileReadyToStart)
-        for change in ["re-encrypted", "source", "settings", "deleted"] {
+        for change in ["re-encrypted", "identical copy", "source", "settings", "deleted"] {
             await receiver.transferPreferences(input, password: password)
             let current = try XCTUnwrap(receiver.preferenceReview)
             await receiver.acceptPreferenceReview(id: cancelled.id)
@@ -332,6 +332,7 @@ final class ProfileSyncTests: XCTestCase {
                 let replacement = try PreferenceBackup.transform(opened, restore: false, keys: keys, password: password)
                 XCTAssertNotEqual(vault, replacement)
                 try replacement.write(to: file, options: .atomic)
+            case "identical copy": try vault.write(to: file, options: .atomic)
             case "source": try Self.third.write(to: source, options: .atomic)
             case "settings": try Data("{}".utf8).write(to: state, options: .atomic)
             default: try FileManager.default.removeItem(at: file)
@@ -593,6 +594,49 @@ final class ProfileSyncTests: XCTestCase {
         print("CN_APPLE_PREFERENCE_FOLDER_IMPORT_AND_OFFLINE_UNDO_OK")
     }
 
+    @MainActor
+    func testPreferenceUndoRestoresMissingButPreservesAnExistingEmptyObject() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let fixture = try desktopPreferenceExports()
+        let data = Data(try XCTUnwrap(fixture.samples["Linux"]).vault)
+        for present in [false, true] {
+            let dir = root.appendingPathComponent(present ? "empty" : "absent")
+            try files.createDirectory(at: dir, withIntermediateDirectories: true)
+            let settings = dir.appendingPathComponent("settings.json")
+            if present { try Data("{}".utf8).write(to: settings) }
+            let store = try await device(dir, local: Self.first)
+            let file = dir.appendingPathComponent("transfer.cns")
+            try data.write(to: file)
+            let input = ProfileBackup.Selection(action: .restore, url: file, session: store.sessionRevision,
+                                                preferenceKeys: [.aaaa])
+            await store.transferPreferences(input, password: fixture.test_password)
+            let pending = try XCTUnwrap(store.preferenceReview)
+            await store.acceptPreferenceReview(id: pending.id)
+            XCTAssertTrue(store.hasPreferenceUndo)
+            let adopted = try Data(contentsOf: settings)
+            try files.removeItem(at: file)
+            await store.reviewPreferenceUndo()
+            let stale = try XCTUnwrap(store.preferenceReview)
+            try Data(#"{"mixed-port":7501}"#.utf8).write(to: settings, options: .atomic)
+            await store.acceptPreferenceReview(id: stale.id)
+            XCTAssertTrue(store.hasPreferenceUndo)
+            XCTAssertEqual(try RuntimePreferences(file: settings).load().fields.mixedPort, 7501)
+            try adopted.write(to: settings, options: .atomic)
+            await store.reviewPreferenceUndo()
+            let fresh = try XCTUnwrap(store.preferenceReview)
+            await store.acceptPreferenceReview(id: fresh.id)
+            XCTAssertFalse(store.hasPreferenceUndo)
+            XCTAssertEqual(files.fileExists(atPath: settings.path), present)
+            let after = try RuntimePreferences(file: settings).load()
+            XCTAssertEqual(after.wasPresent, present)
+            XCTAssertNil(after.fields.ipv6)
+            XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("input.yaml")), Self.first)
+        }
+        print("CN_APPLE_PREFERENCE_UNDO_ABSENT_OR_EMPTY_OK")
+    }
+
     func testFirstPreferenceSaveBindsMissingFolderToItsOriginalAncestor() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -674,7 +718,7 @@ final class ProfileSyncTests: XCTestCase {
         XCTAssertFalse(b.profileReadyToStart)
         b.discardSyncReview(id: cancelled.id)
         XCTAssertEqual(b.currentProfile?.bytes, Self.first)
-        for scenario in ["same plaintext", "removed", "local edit", "settings"] {
+        for scenario in ["same plaintext", "identical copy", "removed", "local edit", "settings"] {
             try cipher.write(to: file, options: .atomic)
             await b.transferBackup(from, password: password)
             let current = try XCTUnwrap(b.syncReview)
@@ -686,6 +730,7 @@ final class ProfileSyncTests: XCTestCase {
                 let replacement = try ProfileBackup.transform(original, password: password, action: .create)
                 XCTAssertNotEqual(replacement, cipher)
                 try replacement.write(to: file, options: .atomic)
+            case "identical copy": try cipher.write(to: file, options: .atomic)
             case "removed": try FileManager.default.removeItem(at: file)
             case "local edit": try Self.third.write(to: input, options: .atomic)
             default: try Data(#"{"ipv6":true}"#.utf8).write(to: settings)

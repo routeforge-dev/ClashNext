@@ -20,12 +20,14 @@ enum ProfileBackup {
         }
     }
 
-    struct Revision: Sendable {
+    struct Revision: Sendable, Equatable {
         let file: URL
         let digest: String
+        fileprivate let device: dev_t
+        fileprivate let inode: ino_t
 
         func check(maximum: Int = ProfileBackup.limit + ProfileBackup.overhead) throws {
-            guard try ProfileBackup.read(file, maximum: maximum).sha256Hex == digest else { throw Failure.changed }
+            guard try ProfileBackup.read(file, maximum: maximum).revision == self else { throw Failure.changed }
         }
     }
 
@@ -59,11 +61,12 @@ enum ProfileBackup {
         return try body()
     }
 
-    static func read(_ url: URL, maximum: Int = limit + overhead) throws -> Data {
+    // Capture identity from the same open file as the ciphertext, not a later path lookup.
+    static func read(_ url: URL, maximum: Int = limit + overhead) throws -> (data: Data, revision: Revision) {
         guard url.pathExtension.lowercased() == "cns" else { throw Failure.invalid }
         return try withAccess(url) {
             var error: NSError?
-            var result: Result<Data, Error>?
+            var result: Result<(data: Data, revision: Revision), Error>?
             NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { file in
                 result = Result {
                     let fd = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -81,7 +84,7 @@ enum ProfileBackup {
                           info.st_dev == latest.st_dev, info.st_ino == latest.st_ino,
                           info.st_ctimespec.tv_sec == latest.st_ctimespec.tv_sec,
                           info.st_ctimespec.tv_nsec == latest.st_ctimespec.tv_nsec else { throw Failure.changed }
-                    return data
+                    return (data, Revision(file: url, digest: data.sha256Hex, device: info.st_dev, inode: info.st_ino))
                 }
             }
             guard error == nil, let result else { throw Failure.unavailable }
@@ -133,10 +136,9 @@ enum ProfileBackup {
             try publish(vault, to: selection)
             return nil
         case .restore:
-            let vault = try read(selection.url)
+            let (vault, revision) = try read(selection.url)
             try Task.checkCancellation()
             let bytes = try transform(vault, password: password, action: .restore)
-            let revision = Revision(file: selection.url, digest: vault.sha256Hex)
             let review = try ProfileSync.Review.prepare(bytes, name: "备份 · profile.yaml",
                 sourceID: PolicySelections.sourceID("backup:" + bytes.sha256Hex),
                 origin: "加密文件 · \(revision.digest.prefix(12))", purpose: .restore(revision), in: context)
