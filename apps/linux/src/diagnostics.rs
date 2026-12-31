@@ -45,7 +45,7 @@ impl Dashboard {
         let s = &self.sample;
         let health = s.nodes.values().filter_map(RuntimeNodeSnapshotV2::observed_health).reduce(|a, b| a && b);
         [ ("监听端口", self.listener.state.borrow().as_ref().map_or(Some(false), |addr| addr.map(|_| true))),
-          ("接管回读", Some(self.proxy != ProxyLease::Unconfirmed && !s.takeover.kill_switch_tripped)),
+          ("接管回读", Some(self.handoff.idle() && self.proxy != ProxyLease::Unconfirmed && !s.takeover.kill_switch_tripped)),
           ("策略手选", Some(!self.pins.blocked())),
           ("已采样节点健康", health),
           ("接管偏好", Some(self.preference.is_ok())),
