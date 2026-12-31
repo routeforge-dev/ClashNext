@@ -214,6 +214,71 @@ final class ProfileSyncTests: XCTestCase {
     }
 
     @MainActor
+    func testPreferenceDocumentReplaysDesktopFilesAndRestoresInheritedAAAAOffline() async throws {
+        struct Exports: Decodable {
+            struct Sample: Decodable {
+                let selected: RuntimeSettings
+                let vault_sha256: String
+                let vault: [UInt8]
+            }
+            let test_password: String
+            let samples: [String: Sample]
+        }
+        let fixture = try XCTUnwrap(Bundle(for: ProfileSyncTests.self).url(forResource: "preferences", withExtension: "json"))
+        let exports = try JSONDecoder().decode(Exports.self, from: Data(contentsOf: fixture))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (host, peer) in [("Windows", "Linux"), ("Linux", "Windows")] {
+            let sample = try XCTUnwrap(exports.samples[host])
+            let aaaa = try XCTUnwrap(sample.selected.ipv6)
+            XCTAssertEqual(sample.selected.networkIPv6, !aaaa)
+            let dir = root.appendingPathComponent(host)
+            let receiver = try await device(dir, local: Self.first)
+            let saved = await receiver.saveSettings { fields in
+                fields.routingMode = "direct"
+                fields.networkIPv6 = aaaa
+                fields.mixedPort = 7301
+            }
+            XCTAssertTrue(saved)
+            let original = receiver.runtimeSettings
+            let settings = dir.appendingPathComponent("settings.json")
+            let file = dir.appendingPathComponent("review.cns")
+            let data = Data(sample.vault)
+            XCTAssertEqual(data.sha256Hex, sample.vault_sha256)
+            try data.write(to: file, options: .withoutOverwriting)
+            let input = ProfileBackup.Selection(action: .restore, url: file, session: receiver.sessionRevision, preferenceKeys: [.aaaa])
+            await receiver.transferPreferences(input, password: exports.test_password)
+            let stale = try XCTUnwrap(receiver.preferenceReview)
+            XCTAssertEqual(stale.selected.ipv6, aaaa)
+            XCTAssertNil(stale.selected.networkIPv6)
+            XCTAssertNil(stale.selected.routingMode)
+            try Data(XCTUnwrap(exports.samples[peer]).vault).write(to: file, options: .atomic)
+            await receiver.acceptPreferenceReview(id: stale.id)
+            XCTAssertFalse(receiver.hasPreferenceUndo)
+            XCTAssertNil(receiver.preferenceReview)
+            XCTAssertEqual(try RuntimePreferences(file: settings).load().fields, original)
+            try data.write(to: file, options: .atomic)
+            await receiver.transferPreferences(input, password: exports.test_password)
+            let fresh = try XCTUnwrap(receiver.preferenceReview)
+            await receiver.acceptPreferenceReview(id: fresh.id)
+            var expected = original
+            expected.ipv6 = aaaa
+            XCTAssertEqual(receiver.runtimeSettings, expected)
+            XCTAssertEqual(try RuntimePreferences(file: settings).load().fields, expected)
+            XCTAssertEqual(try Data(contentsOf: file), data)
+            try FileManager.default.removeItem(at: file)
+            await receiver.reviewPreferenceUndo()
+            let undo = try XCTUnwrap(receiver.preferenceReview)
+            await receiver.acceptPreferenceReview(id: undo.id)
+            XCTAssertFalse(receiver.hasPreferenceUndo)
+            XCTAssertEqual(try RuntimePreferences(file: settings).load().fields, original)
+            XCTAssertEqual(receiver.currentProfile?.bytes, Self.first)
+            XCTAssertFalse(receiver.isLocalRuntimeRunning || receiver.isSystemTunnelConnected)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("ClashNext.ProfileSync").path))
+            print("CN_APPLE_PREFERENCE_DESKTOP_REPLAY_OK \(host)")
+        }
+    }
+    @MainActor
     func testPreferenceDocumentSelectiveAdoptionRecheckAndOfflineUndo() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

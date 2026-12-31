@@ -204,6 +204,8 @@ targets:
       - Tests/EditorTests
       - path: ../../fixtures/client-contract/backup/desktop.json
         buildPhase: resources
+      - path: ../../fixtures/client-contract/backup/preferences.json
+        buildPhase: resources
     dependencies:
       - target: ClashNext-iOS
     settings:
