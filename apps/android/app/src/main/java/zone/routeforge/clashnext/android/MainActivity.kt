@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        Tunnel.expireSnapshot()
         inspector.subscriptions.resume()
     }
 
@@ -281,13 +282,6 @@ private enum class Page(val tab: String, val title: String, val icon: MobileIcon
     Enhance("增强", "增强", MobileIcon.Enhance),
     Profile("配置", "配置管理", MobileIcon.Profiles),
     More("设置", "工具与设置", MobileIcon.Settings),
-}
-
-internal val Phase.label: String get() = when (this) {
-    Phase.Offline -> "VPN 已停止"
-    Phase.Starting -> "VPN 正在启动"
-    Phase.Live -> "VPN 已连接"
-    Phase.Stopping -> "VPN 正在断开"
 }
 
 @Composable private fun Tabs(page: Page, enhance: Boolean, onChange: (Page) -> Unit) {
@@ -1028,6 +1022,15 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
     }
 }
 
+@Composable internal fun BlockedTrafficNotice() {
+    val flag = Signal
+    Text("经过本内核的流量已阻断，包括直连。端口监听不代表可用。排除故障后请手动重置。",
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).drawBehind {
+            drawRect(flag, size = size.copy(width = 4.dp.toPx()))
+        }.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+}
+
 @Composable internal fun TakeoverChoices(inspector: ProfileInspector, vpn: VpnState, saved: (() -> Unit)? = null) {
     var pending by remember(inspector.localOnly, vpn.sessionId) { mutableStateOf<Boolean?>(null) }
     val enabled = inspector.canChooseTakeover && (vpn.phase == Phase.Offline || vpn.phase == Phase.Live)
@@ -1050,6 +1053,10 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
             }
         }
     }
+    val status = connectionStatus(vpn)
+    Reading("内核故障阻断 / ${status.guard.reading}")
+    if (status.blocked) BlockedTrafficNotice()
+    Reading("本应用不提供系统级断网保护。即使使用增强模式或严格路由，应用退出或隧道断开后，系统仍可能直连。")
 }
 
 private val logLevels = listOf("debug", "info", "warning", "error", "silent")

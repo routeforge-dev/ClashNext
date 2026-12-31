@@ -13,13 +13,34 @@ import kotlinx.coroutines.launch
 internal val VpnState.offlineLabel: String
     get() = prompt?.label ?: if (note.isNotEmpty()) "连接失败" else "未连接"
 
+// Only a live, confirmed takeover can supply these readings. JSONObject.optBoolean also
+// accepts strings, which must not turn an unknown safety state into a positive claim.
+internal enum class KernelGuard(val reading: String) {
+    Disconnected("未连接"), NoSnapshot("无有效快照"), Unknown("状态未确认"),
+    Off("未开启"), Armed("已开启，尚未阻断"), Blocked("已阻断"),
+}
+
+private fun kernelGuard(phase: Phase, takeover: org.json.JSONObject?): KernelGuard {
+    if (phase == Phase.Offline) return KernelGuard.Disconnected
+    if (takeover == null) return KernelGuard.NoSnapshot
+    val enabled = takeover.opt("kill_switch") as? Boolean ?: return KernelGuard.Unknown
+    val tripped = takeover.opt("kill_switch_tripped") as? Boolean ?: return KernelGuard.Unknown
+    return when {
+        enabled && tripped -> KernelGuard.Blocked
+        enabled -> KernelGuard.Armed
+        tripped -> KernelGuard.Unknown
+        else -> KernelGuard.Off
+    }
+}
+
 // A redacted projection shared by all three system surfaces. Never put a profile or raw error on the lock screen.
 internal data class ConnectionStatus(
     val phase: Phase, val sessionId: String?, val label: String, val scope: String?, val mode: String,
-    val failed: Boolean, val modeNotice: String?,
+    val failed: Boolean, val modeNotice: String?, val guard: KernelGuard,
     // Offline has no session ID. Include the idle period in equality even when rapid starts are conflated.
     val commandId: String? = if (phase == Phase.Offline) "${android.os.Process.getStartElapsedRealtime()}:${Tunnel.generation}" else sessionId,
 ) {
+    val blocked: Boolean get() = guard == KernelGuard.Blocked
     val action: String get() = when (phase) {
         Phase.Offline -> if (failed) "重试" else "连接"
         Phase.Starting -> "取消"
@@ -29,38 +50,46 @@ internal data class ConnectionStatus(
     val policy: String get() = "${scope ?: "路由模式"} · ${modeTitle(mode)}"
     val summary: String get() = when {
         phase != Phase.Live -> label
-        modeNotice != null -> "$modeNotice · ${modeTitle(mode)}"
+        blocked -> "内核已阻断 · 含直连"
         scope == null -> "未确认 · ${modeTitle(mode)}"
+        modeNotice != null -> "$modeNotice · ${modeTitle(mode)}"
         else -> policy
     }
     val tileState: Int get() = when {
         phase == Phase.Stopping -> Tile.STATE_UNAVAILABLE
-        phase == Phase.Live && scope != null -> Tile.STATE_ACTIVE
+        phase == Phase.Live && scope != null && !blocked -> Tile.STATE_ACTIVE
         else -> Tile.STATE_INACTIVE
     }
-    val description: String get() = if (phase == Phase.Live && scope != null) "$label，$summary" else summary
+    val description: String get() = if (phase == Phase.Live && scope != null && !blocked) "$label，$summary" else summary
 }
 
 internal fun connectionStatus(state: VpnState): ConnectionStatus {
-    val takeover = if (state.phase == Phase.Live) state.snapshot?.optJSONObject("takeover") else null
+    val takeover = state.snapshot?.takeIf { state.phase == Phase.Live && it.opt("origin") == "live_runtime" &&
+        it.opt("status") == "ok" && (it.countValue("schema_version") ?: 0L) in 2L..3L }?.optJSONObject("takeover")
     val scope = when {
         takeover?.opt("tun_active") == true -> ENHANCED_TITLE
         takeover?.opt("proxy_listening") == true -> LOCAL_PORT_TITLE
         else -> null
     }
+    val guard = kernelGuard(state.phase, if (scope != null) takeover else null)
     val label = when (state.phase) {
         Phase.Offline -> state.offlineLabel
         Phase.Starting -> "正在连接"
-        Phase.Live -> if (scope == null) "未确认" else "已连接"
+        Phase.Live -> when {
+            guard == KernelGuard.Blocked -> "内核已阻断"
+            scope == null -> "未确认"
+            else -> "已连接"
+        }
         Phase.Stopping -> "正在断开"
     }
-    val modeNotice = if (state.phase != Phase.Live) null else when (state.note) {
+    val modeNotice = if (scope == null) null else when (state.note) {
         MODE_REJECTED -> "切换失败"
         MODE_UNCONFIRMED -> "切换未确认"
         else -> null
     }
-    return ConnectionStatus(state.phase, state.sessionId, label, scope, state.liveMode ?: "未采样",
-        state.phase == Phase.Offline && state.note.isNotEmpty(), modeNotice)
+    val mode = if (scope != null) state.liveMode else null
+    return ConnectionStatus(state.phase, state.sessionId, label, scope, mode ?: "未采样",
+        state.phase == Phase.Offline && state.note.isNotEmpty(), modeNotice, guard)
 }
 
 // SystemUI owns the tile shape, theme and icon tint. Supply text and a confirmed toggle state only.
@@ -80,6 +109,7 @@ class ConnectionTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
+        Tunnel.expireSnapshot()
         listening?.cancel()
         listening = scope.launch {
             Tunnel.state.map(::connectionStatus).distinctUntilChanged().collect { status ->
