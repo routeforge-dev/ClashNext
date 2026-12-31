@@ -98,6 +98,8 @@ def check_project():
     worker = (MAIN / 'ets/ProfileSync.ets').read_text()
     assert 'core.syncProfile(' not in ui + service and 'new taskpool.Task(syncWorker,' in ui
     assert '@Concurrent\nexport function syncWorker(' in worker and 'core.syncProfile(' in worker
+    assert 'core.syncPreferences(' not in ui + service and 'new taskpool.Task(preferenceSyncWorker,' in ui
+    assert '@Concurrent\nexport function preferenceSyncWorker(' in worker and 'core.syncPreferences(' in worker
     assert 'core.moduleRemote(' not in ui + service and 'new taskpool.Task(remoteModuleWorker,' in ui
     assert '@Concurrent\nexport function remoteModuleWorker(' in worker and 'core.moduleRemote(' in worker
     assert 'core.manageCa(' not in ui + service and 'new taskpool.Task(certificateWorker, this.context.filesDir,' in ui
@@ -107,7 +109,7 @@ def check_project():
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service + worker))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'selectionPreview', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'syncProfile', 'manageCa', 'sample', 'trace', 'prepare', 'bindHistory', 'start', 'stop', 'snapshot', 'setRequestCapture', 'setHealthProbes', 'selectGroup', 'traceConnection', 'dnsQuery', 'clearDnsCache'}
+    assert calls == decls == registered == {'inspect', 'selectionPreview', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'syncProfile', 'syncPreferences', 'profileBackup', 'preferencesBackup', 'documentIdentity', 'manageCa', 'sample', 'trace', 'prepare', 'bindHistory', 'start', 'stop', 'snapshot', 'setRequestCapture', 'setHealthProbes', 'selectGroup', 'traceConnection', 'dnsQuery', 'clearDnsCache'}
     assert (service.index('readSelections(this.context.filesDir, this.selectionScope)')
             < service.index('verifiedLaunch(saved.launch(), expectedSelections, revisionOf)')
             < service.index('checkedMtu(this.mtu)') < service.index('core.prepare(profile, selections, this.mtu)')
@@ -120,7 +122,7 @@ def check_project():
     binding = (CPP / 'binding.c').read_text()
     assert 'setRequestCapture: (enabled: boolean) => boolean' in (package_path / package['types']).read_text()
     assert 'cn_tun_set_request_capture' in binding and 'cn_tun_set_request_capture' in (ROOT / 'tools/build-native.sh').read_text()
-    for symbol in ('cn_module_library_json', 'cn_module_remote_json', 'cn_ca_manage_json'):
+    for symbol in ('cn_module_library_json', 'cn_module_remote_json', 'cn_ca_manage_json', 'cn_preferences_sync_json'):
         assert f'owned_json(env, {symbol}(' in binding and symbol in (ROOT / 'tools/build-native.sh').read_text()
     for method in ('runtime', 'settings', 'fields', 'patch', 'diff', 'save', 'sync'):
         assert f'owned_json(env, cn_profile_{method}_json(' in binding
