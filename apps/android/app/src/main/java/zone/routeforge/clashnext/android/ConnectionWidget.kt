@@ -15,9 +15,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -169,15 +168,21 @@ class ConnectionWidgetActivity : ComponentActivity() {
     }
 
     private fun confirmDisconnect() {
+        val id = intent.identifier ?: return finish()
+        val current = Tunnel.session ?: return finish()
+        fun stale(state: VpnState) = state.phase != Phase.Live || state.sessionId != id
+        if (current.id != id || stale(Tunnel.state.value)) return finish()
+        val local = current.local
         val theme = getSharedPreferences("appearance", MODE_PRIVATE).getString("theme", "跟随系统")
         setContent {
-            val state by Tunnel.state.collectAsState()
-            if (state.phase != Phase.Live || state.sessionId != intent.identifier) {
-                LaunchedEffect(Unit) { finish() }
-            } else {
-                EndfieldTheme(theme == "深色" || (theme == "跟随系统" && isSystemInDarkTheme())) {
-                    DisconnectConfirmation(Tunnel.session?.local == true, dismiss = { finish() }) { perform(Phase.Live) }
-                }
+            // Rate samples must not rebuild an in-progress press. A phase or
+            // session change still dismisses the dialog; perform rechecks both.
+            LaunchedEffect(id) {
+                Tunnel.state.first { stale(it) }
+                finish()
+            }
+            EndfieldTheme(theme == "深色" || (theme == "跟随系统" && isSystemInDarkTheme())) {
+                DisconnectConfirmation(local, dismiss = { finish() }) { perform(Phase.Live) }
             }
         }
     }
