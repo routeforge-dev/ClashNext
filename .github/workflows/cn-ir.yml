@@ -14,6 +14,41 @@ jobs:
   scope:
     uses: ./.github/workflows/ci-scope.yml
     if: github.event_name == 'pull_request'
+  preference-providers:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    name: Independent preference storage / ${{ matrix.provider }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [webdav, s3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the CLI for the isolated round trip
+        run: cargo +stable build -p cn --bin cn
+      - name: Verify the installed WebDAV server
+        if: matrix.provider == 'webdav'
+        run: |
+          /usr/sbin/apache2 -v
+          command -v htpasswd
+      - name: Verify the pinned Linux gateway before extraction
+        if: matrix.provider == 's3'
+        working-directory: ${{ runner.temp }}
+        run: |
+          file=versitygw_v1.12.0_Linux_x86_64.tar.gz
+          curl --proto '=https' --proto-redir '=https' -fsSL --max-time 90 --max-filesize 35272879 \
+            -o "$file" "https://github.com/versity/versitygw/releases/download/v1.12.0/$file"
+          test "$(stat -c %s "$file")" = 35272879
+          echo "15b44981a0e50e3c96eaa44c416b396a12122fe3f625e71f2db1c26cf36d508e  $file" | sha256sum -c -
+          tar -xzf "$file" --strip-components=1 versitygw_v1.12.0_Linux_x86_64/versitygw
+          ./versitygw --version
+      - name: Review and exchange encrypted preferences on loopback
+        env:
+          STORAGE_PROVIDER: ${{ matrix.provider }}
+        run: python3 -I .github/scripts/preference_providers.py
   test:
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.workspace != 'false') }}
