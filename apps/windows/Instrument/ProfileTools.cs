@@ -200,13 +200,17 @@ public sealed partial class MainWindow
                     ("dns.enable", "启用 DNS"), ("dns.ipv6", "DNS IPv6"), ("dns.enhanced-mode", "DNS 解析模式") })
                     if (settings[key] is JsonArray { Count: 2 } change)
                         summary += $"\n{label} {change[0]} → {change[1]}";
-            summary += $"\n节点 +{diff["nodes"]!["added"]!.AsArray().Count} / −{diff["nodes"]!["removed"]!.AsArray().Count} · 规则 {Number(diff["rules"]?["old_count"])} → {Number(diff["rules"]?["new_count"])}";
+            if (diff["rules"] is not JsonObject rules || (bool?)rules["equal"] is not bool same ||
+                (bool?)rules["order_changed"] is not bool reordered || rules["added_lines"] is not JsonArray added ||
+                rules["removed_lines"] is not JsonArray removed) throw new InvalidDataException();
+            // The lists are capped. Use their presence, never their size or private contents.
+            bool edited = added.Count != 0 || removed.Count != 0 || (int?)rules["old_count"] != (int?)rules["new_count"];
+            if (same && (edited || reordered)) throw new InvalidDataException();
+            string ruleChange = same ? "未变" : !reordered ? "内容已变" : edited ? "内容和顺序已变" : "顺序已变";
+            summary += $"\n节点 +{diff["nodes"]!["added"]!.AsArray().Count} / −{diff["nodes"]!["removed"]!.AsArray().Count} · 规则 {Number(rules["old_count"])} → {Number(rules["new_count"])}（{ruleChange}）";
             if (publishSync != null)
             {
-                // Equal counts can hide a changed rule target or a reordered policy.
-                string rules = (bool?)diff["rules"]?["order_changed"] == true ? "顺序已变" :
-                    (bool?)diff["rules"]?["equal"] == true ? "内容相同" : "内容已变";
-                summary += $"（{rules}）\n修改节点 {diff["nodes"]!["changed"]!.AsArray().Count} · " +
+                summary += $"\n修改节点 {diff["nodes"]!["changed"]!.AsArray().Count} · " +
                     $"组 +{diff["groups"]!["added"]!.AsArray().Count} / −{diff["groups"]!["removed"]!.AsArray().Count} / 修改 {diff["groups"]!["changed"]!.AsArray().Count}";
             }
         }
