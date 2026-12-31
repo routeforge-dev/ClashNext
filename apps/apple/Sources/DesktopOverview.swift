@@ -436,7 +436,7 @@ struct DesktopSettings: View {
     var body: some View {
         HStack {
             InstrumentActionRow {
-                tab(0, "接管方式", .nodes); tab(1, "外观与启动", .settings); tab(2, "更新", .subscriptions)
+                tab(0, "接管方式", .nodes); tab(1, "外观与启动", .settings); tab(2, "同步与订阅", .subscriptions)
             }
             Spacer()
             Button { store.selectedSection = .overview } label: {

@@ -200,7 +200,9 @@ struct RuntimePreferences: Sendable {
 
     #if !CN_WIDGET_EXTENSION
     struct Snapshot: Sendable {
+        fileprivate let original: Contents
         fileprivate let data: Data
+        var wasPresent: Bool { original != .missing }
         /// Names the saved bytes, so a running session can report which version it loaded.
         let revision: String
         var fields: RuntimeSettings
@@ -212,7 +214,7 @@ struct RuntimePreferences: Sendable {
     }
 
     struct Preview: Sendable {
-        fileprivate let original: Data
+        fileprivate let original: Contents
         fileprivate let data: Data
         let settings: Candidate.Settings
     }
@@ -262,8 +264,8 @@ struct RuntimePreferences: Sendable {
     private struct Refusal: Decodable { let reason: String? }
 
     func compose(format: UInt32, bytes: Data, cnrbPath: String? = nil) throws -> RuntimeProfile {
-        let data = try read()
-        let snapshot = try snapshot(from: data)
+        let snapshot = try snapshot(from: readFile())
+        let data = snapshot.data
         if data.lazy.filter({ ![9, 10, 13, 32].contains($0) }).elementsEqual("{}".utf8) {
             return RuntimeProfile(format: format, bytes: bytes, cnrbPath: cnrbPath, settings: snapshot, effectiveRoutes: nil)
         }
@@ -374,12 +376,24 @@ struct RuntimePreferences: Sendable {
     }
 
     #if !CN_WIDGET_EXTENSION
-    private func snapshot(from data: Data) throws -> Snapshot {
-        Snapshot(data: data, revision: data.sha256Hex, fields: try JSONDecoder().decode(RuntimeSettings.self, from: data))
+    private func snapshot(from original: Contents) throws -> Snapshot {
+        let data: Data
+        switch original {
+        case .missing: data = Data("{}".utf8)
+        case .bytes(let stored): data = stored
+        case .damaged: throw Failure.invalid
+        }
+        return Snapshot(original: original, data: data, revision: data.sha256Hex,
+                        fields: try JSONDecoder().decode(RuntimeSettings.self, from: data))
+    }
+
+    func check(_ snapshot: Snapshot) throws {
+        guard try readFile() == snapshot.original else { throw Failure.conflict }
     }
 
     func load() throws -> Snapshot {
-        let data = try read()
+        let snapshot = try snapshot(from: readFile())
+        let data = snapshot.data
         // Reject invalid existing keys before the editor can replace or remove them.
         if !data.elementsEqual("{}".utf8) {
             // A named upstream may inherit bootstrap DNS from the subscription. This
@@ -389,7 +403,7 @@ struct RuntimePreferences: Sendable {
                 settings: data, includeProfile: false)
             guard candidate.status == "ok" else { throw Failure.invalid }
         }
-        return try snapshot(from: data)
+        return snapshot
     }
 
     func preview(_ next: Snapshot, format: UInt32 = CN_FORMAT_CLASH,
@@ -404,7 +418,7 @@ struct RuntimePreferences: Sendable {
         let data = try JSONSerialization.data(withJSONObject: json, options: [.withoutEscapingSlashes])
         let candidate: Candidate = try Self.report(format: format, bytes: bytes, settings: data, includeProfile: false)
         guard candidate.status == "ok" else { throw Failure.invalid }
-        return Preview(original: next.data, data: data, settings: candidate.settings)
+        return Preview(original: next.original, data: data, settings: candidate.settings)
     }
 
     @discardableResult
@@ -414,8 +428,8 @@ struct RuntimePreferences: Sendable {
     }
 
     func commit(_ preview: Preview) throws -> Saved {
-        let confirmed = try replace(preview.data, expected: .bytes(preview.original)) { .bytes(try read()) }
-        return Saved(snapshot: try snapshot(from: confirmed), effectiveMode: preview.settings.mode.value)
+        let confirmed = try replace(preview.data, expected: preview.original) { try readFile() }
+        return Saved(snapshot: try snapshot(from: .bytes(confirmed)), effectiveMode: preview.settings.mode.value)
     }
 
     // Reuse the same no-follow, private regular-file and readback rules for host-only documents.
@@ -482,8 +496,14 @@ struct RuntimePreferences: Sendable {
         try output.write(contentsOf: data)
         try output.synchronize()
         try output.close()
-        if !verifyReadback { guard try readBack() == expected else { throw Failure.conflict } }
-        guard Darwin.rename(temporary.path, file.path) == 0 else { throw Failure.invalid }
+        guard try readBack() == expected else { throw Failure.conflict }
+        if case .missing = expected {
+            guard renamex_np(temporary.path, file.path, UInt32(RENAME_EXCL)) == 0 else {
+                throw errno == EEXIST ? Failure.conflict : Failure.invalid
+            }
+        } else {
+            guard Darwin.rename(temporary.path, file.path) == 0 else { throw Failure.invalid }
+        }
         if !verifyReadback { return data }
         guard case let .bytes(confirmed)? = try? readBack(), confirmed == data else { throw Failure.unconfirmed }
         return confirmed
