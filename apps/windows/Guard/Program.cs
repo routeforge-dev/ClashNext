@@ -5,9 +5,9 @@ using ClashNext.Windows;
 try
 {
     using var lease = new ProxyLease(GuardClient.StateDirectory, new WinInet());
-    lease.Restore(); // A previously authorized lease can survive a power loss.
-    if (args is ["recover"]) return 0;
-    if (args is not ["enable", var pid, var address] || !Console.IsInputRedirected) return 2;
+    // Recovery and a new authorization are separate operations, even after a power loss.
+    if (args is ["recover"]) { lease.Restore(); return 0; }
+    if (args is not ["enable", var pid, var address] || !Console.IsInputRedirected || GuardClient.Pending) return 2;
     using var runtime = Process.GetProcessById(int.Parse(pid));
     var exited = runtime.WaitForExitAsync();
     if (exited.IsCompleted || Console.ReadLine() != "authorized") return 2;
