@@ -29,6 +29,7 @@ pub(super) struct Undo {
     keys: Vec<String>,
     values: Value,
     expected: Option<[u8; 32]>,
+    home: dns::SettingsLocation,
     mode: RoutingMode,
 }
 
@@ -55,6 +56,7 @@ struct Target {
 
 pub(in crate::dashboard) struct Plan {
     session: Session,
+    home: dns::SettingsLocation,
     op: Operation,
     keys: Vec<String>,
     before: Value,
@@ -97,10 +99,11 @@ fn fetch(remote: &dyn RemoteVault, provider: Provider) -> Result<Option<(Vec<u8>
 impl Plan {
     pub(super) fn review(session: Session, keys: Vec<String>, fields: &Fields, op: Operation,
               undo: Option<&Undo>) -> Result<Self, &'static str> {
+        let home = dns::SettingsLocation::capture(&session.settings_path)?;
         session.check()?;
         let (keys, before, after, target, restore_mode) = if op == Operation::Undo {
             let undo = undo.ok_or(STALE_UNDO)?;
-            if session.settings.revision() != undo.expected { return Err(STALE_UNDO); }
+            if home != undo.home || session.settings.revision() != undo.expected { return Err(STALE_UNDO); }
             (undo.keys.clone(), session.settings.preference_values(&undo.keys), undo.values.clone(), None, Some(undo.mode))
         } else {
             if keys.is_empty() { return Err(MISSING); }
@@ -126,13 +129,22 @@ impl Plan {
             session.settings.with_preferences(&keys, &after)?.preview(session.source.0, &session.source.1,
                 &session.runtime.manual_selections())?;
         }
-        session.check()?;
-        Ok(Self { session, op, keys, before, after, target, restore_mode })
+        let plan = Self { session, home, op, keys, before, after, target, restore_mode };
+        plan.check()?;
+        Ok(plan)
+    }
+
+    fn check(&self) -> Result<(), &'static str> {
+        self.session.check()?;
+        if dns::SettingsLocation::capture(&self.session.settings_path)? != self.home {
+            return Err("本机设置目录已变化，请重新读取并审阅。");
+        }
+        Ok(())
     }
 
     pub(super) fn prepare(&self, fields: &Fields) -> Result<Reply, &'static str> {
         let session = &self.session;
-        session.check()?;
+        self.check()?;
         if let Some(target) = &self.target {
             if object_id(fields)?.0 != target.id { return Err(CHANGED); }
             let connection = fields.connect(self.op)?;
@@ -149,7 +161,7 @@ impl Plan {
                 let values = Preferences::select(&self.after, &self.keys).map_err(|_| INVALID)?;
                 let data = Zeroizing::new(values.encode().map_err(|_| INVALID)?);
                 let encoded = cn_sync::encrypt(&data, fields.values[7].as_bytes()).map_err(|_| INVALID)?;
-                session.check()?;
+                self.check()?;
                 let condition = current.map(|(_, tag)| tag);
                 if fields.provider == Provider::File {
                     remote.put(&encoded, condition).map_err(file::failure)?;
@@ -157,31 +169,35 @@ impl Plan {
                     cn_sync::backend::put_reviewed(&*remote, &encoded, condition)
                         .map_err(|error| if matches!(error, SyncError::Unauthorized) { DENIED } else { UNCONFIRMED })?;
                 }
-                session.check().map_err(|_| WRITTEN_STALE)?;
+                self.check().map_err(|_| WRITTEN_STALE)?;
                 return Ok(Reply::Uploaded);
             }
         }
-        session.check()?;
+        self.check()?;
         let staged = session.settings.with_preferences(&self.keys, &self.after)?.stage(&session.settings_path,
             session.source.0, &session.source.1, &session.runtime.manual_selections())?;
         Ok(Reply::Prepared(Mutex::new(Some(staged))))
     }
 
-    pub(super) fn commit(&self, prepared: &Mutex<Option<dns::Staged>>) -> Result<dns::Replacement, &'static str> {
+    pub(super) fn commit(&self, prepared: &Mutex<Option<dns::Staged>>)
+        -> Result<(dns::Replacement, Option<Arc<Undo>>), &'static str> {
         let session = &self.session;
         let stage = prepared.lock().map_err(|_| STALE)?.take().ok_or(STALE)?;
-        let next = stage.publish(&session.settings_path, &session.settings, || session.check())?;
+        let home = stage.location;
+        let next = stage.publish(&session.settings_path, &session.settings, || {
+            self.home.check(&session.settings_path)?;
+            session.check()
+        })?;
         if !self.keys.iter().any(|key| key == "mode") {
             next.runtime.set_routing_mode(session.runtime.routing_mode());
         } else if let Some(mode) = self.restore_mode {
             next.runtime.set_routing_mode(mode);
         }
-        Ok(next)
-    }
-
-    pub(super) fn history(&self, saved: &dns::Settings) -> Arc<Undo> {
-        Arc::new(Undo { keys: self.keys.clone(), values: self.before.clone(), expected: saved.revision(),
-            mode: self.session.runtime.routing_mode() })
+        let undo = (self.op != Operation::Undo).then(|| Arc::new(Undo {
+            keys: self.keys.clone(), values: self.before.clone(), expected: next.settings.revision(), home,
+            mode: session.runtime.routing_mode(),
+        }));
+        Ok((next, undo))
     }
 }
 
@@ -300,9 +316,9 @@ impl Dashboard {
                         Reply::Prepared(staged) => {
                             let plan = self.sync.preferences.review.take().ok_or(STALE)?;
                             if !plan.session.matches(&self.source, &self.runtime, &self.pins, &self.settings) { return Err(STALE); }
-                            let next = plan.commit(staged)?;
+                            let (next, history) = plan.commit(staged)?;
                             let undo = plan.op == Operation::Undo;
-                            self.sync.preferences.undo = (!undo).then(|| plan.history(&next.settings));
+                            self.sync.preferences.undo = history;
                             if plan.keys.iter().any(|key| key == "mode") { self.mode_undo = None; self.mode_note = ""; }
                             self.query.invalidate();
                             self.replace_runtime(next.runtime);
