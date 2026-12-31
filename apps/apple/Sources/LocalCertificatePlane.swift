@@ -2,15 +2,9 @@ import SwiftUI
 
 @MainActor @Observable
 final class LocalCertificateModel {
-    struct Review: Identifiable, Equatable {
-        let id = UUID()
-        let change: LocalCertificateChange
-        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
-    }
-
     let vault: LocalCertificateVault
     private(set) var state: LocalCertificateState?
-    private(set) var review: Review?
+    private(set) var review: LocalCertificateReview?
     private(set) var task: Task<Void, Never>?
 
     init(vault: LocalCertificateVault = .shared) { self.vault = vault }
@@ -19,19 +13,19 @@ final class LocalCertificateModel {
 
     func beginReview() {
         guard review == nil, let change = state?.change else { return }
-        review = Review(change: change)
+        review = LocalCertificateReview(change: change)
     }
 
     func cancelReview() { review = nil }
 
-    func confirm(_ displayed: Review) {
+    func confirm(_ displayed: LocalCertificateReview) {
         guard review == displayed else { return }
-        guard ContinuousClock.now < displayed.deadline else {
+        guard displayed.valid(at: .now) else {
             review = nil
-            state = .conflict
+            state = .expired
             return
         }
-        start(displayed.change)
+        start(displayed)
     }
 
     func reset() {
@@ -41,12 +35,12 @@ final class LocalCertificateModel {
         review = nil
     }
 
-    private func start(_ change: LocalCertificateChange?) {
+    private func start(_ displayed: LocalCertificateReview?) {
         guard task == nil else { return }
         review = nil
         state = nil
         task = Task {
-            let result = await vault.perform(change)
+            let result = await vault.perform(displayed)
             guard !Task.isCancelled else { return }
             state = result
             task = nil
@@ -102,19 +96,22 @@ struct LocalCertificatePlane: View {
     @ViewBuilder private func details(_ state: LocalCertificateState) -> some View {
         switch state {
         case .uninitialized: Text("尚未创建本机证书。")
-        case .ready(let hash, let protected, let valid):
+        case .ready(let hash, let protected, let valid, let unconfirmed):
             LabeledContent("私钥保护", value: protected ? "已保护" : "未保护")
                 .accessibilityIdentifier("local-ca-protection")
             LabeledContent("证书身份", value: valid ? "校验通过" : "校验失败")
-            if !protected || !valid {
-                Label("请勿信任此证书。建议核对指纹后撤销。", systemImage: "exclamationmark.triangle").bold()
+            if unconfirmed || !protected || !valid {
+                Label(unconfirmed ? "创建未确认。请勿信任此证书，请核对当前指纹后撤销。" : "请勿信任此证书。建议核对指纹后撤销。",
+                      systemImage: "exclamationmark.triangle").bold()
+                    .accessibilityIdentifier("local-ca-warning")
             }
             fingerprint(hash, title: "SHA-256 指纹")
         case .revoked(let hash):
             Text("本机证书已撤销。").accessibilityIdentifier("local-ca-revoked")
             if let hash { fingerprint(hash, title: "上次撤销的 SHA-256 指纹") }
             else { Text("缺少上次撤销的指纹，无法重新创建。") }
-        case .conflict: Text("证书状态已变化或确认已过期。请刷新并重新核对。")
+        case .conflict: Text("证书状态已变化。请刷新并重新核对指纹。")
+        case .expired: Text("确认已过期，未执行更改。请刷新状态并重新核对。")
         case .busy: Text("证书正在使用中，请稍后刷新。")
         case .unavailable: Text("无法确认本机证书状态，请稍后刷新。")
         }
@@ -128,8 +125,11 @@ struct LocalCertificatePlane: View {
         }
     }
 
-    @ViewBuilder private func confirmation(_ review: LocalCertificateModel.Review) -> some View {
+    @ViewBuilder private func confirmation(_ review: LocalCertificateReview) -> some View {
         InstrumentRule()
+        Text("本次确认 60 秒内有效。离开应用后需重新核对。")
+            .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
+            .accessibilityIdentifier("local-ca-review-window")
         switch review.change {
         case .create(let previous):
             if let previous { fingerprint(previous, title: "上次撤销的 SHA-256 指纹", identifier: "local-ca-review-fingerprint") }

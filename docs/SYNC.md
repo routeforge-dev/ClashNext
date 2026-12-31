@@ -18,6 +18,34 @@ existing file, save a checkpoint or activate the profile. The result includes
 The generic binary vault commands `cn sync push` and `cn sync pull` do not
 validate profile content.
 
+On iOS and macOS, review a downloaded profile in **配置同步 → WebDAV / S3**. **核对并采用** reads the same destination again and compares its strong version and authenticated profile to what you reviewed. If the read fails or the object changes, pull again to review a fresh copy. The current session and saved baseline stay unchanged. **确认离线撤销** restores the previous session without contacting storage or rolling back the baseline. Closing the panel or sending the app to the background clears the credentials.
+
+On Apple devices enter the destination before the account. Use **Next** to advance through the fields; **Done** dismisses the keyboard without contacting storage. The encryption password is limited to 1024 UTF-8 bytes. Changing the endpoint, S3 region, bucket, key or addressing style clears the account and both passwords. Returning to the account field keeps the account but clears both passwords before typing. A change to the account also requires fresh passwords, even when only the text encoding differs. The displayed destination includes any non-default port and a short identifier, not the full object path. Rule comparisons distinguish edits and reordering from unchanged rules, even when the counts match.
+
+## Encrypted documents on iOS and macOS
+
+In **配置同步**, leave **WebDAV / S3** closed. Disconnect first and finish any
+pending edits. Use a portable Clash YAML profile (up to 8 MiB in the Apple
+app), not the teaching sample or a rendered module. Comments are included.
+
+- **新建加密备份…** opens the system folder picker. Choose a writable folder
+  on your device or in iCloud Drive, check the generated `.cns` name, then
+  enter and repeat an independent password. Only ciphertext is written.
+  A matching name is never replaced. The provider must support exclusive
+  file publication. A successful local save does not confirm cloud upload.
+- **从加密文件恢复…** opens the file picker. Choose a `.cns` document and enter
+  its password. Compare the YAML and effective routing mode before accepting.
+  The app reads the same file again and rejects a changed or missing version,
+  even when the new ciphertext contains the same YAML. Reopen it to review again.
+- Restore replaces only the offline session. It does not edit the original,
+  start a listener or tunnel, or change any WebDAV/S3 baseline. With an existing
+  profile you can review and undo the replacement once without the document.
+  To keep the restored profile across launches, explicitly save a managed copy
+  on this device. That copy is plaintext, not an encrypted backup.
+
+The system handles provider sign-in. No folder permission or password is saved
+for a later transfer. Keep a recovery copy of the password outside the document.
+
 ## Set up
 
 Inject `CN_SYNC_PASSWORD` from a password manager into the process environment
@@ -65,6 +93,23 @@ revision. After an unresolved error, check `status` before
 retrying: lack of a reply does not mean the server left the object untouched.
 
 ## Selected preferences
+
+On iOS and macOS disconnect first and open **配置同步 → 选择偏好**.
+No items are preselected. **导出偏好** writes a new encrypted file in the
+chosen folder. Only explicitly saved values can be exported. To restore,
+select the keys to take from the file, choose **导入偏好**, then review the
+old and proposed values. **确认导入** checks the encrypted bytes again and
+saves the selected overrides for the next connection. **撤销导入** reviews
+the previous values without reopening the backup, while the same session
+and settings revision are still available. Profile and preference documents
+are separate even though both use the `.cns` extension.
+
+To use storage instead, select the keys and choose **通过 WebDAV / S3 同步偏好**.
+Enter a separate object and its credentials, then **推送偏好** or **拉取偏好**.
+Check the service, object identifier and each change. The approval expires
+after two minutes or on leaving the foreground. A push only changes the remote
+object. An import preserves a temporary routing mode for the next connection.
+Return to the selection to undo locally, without a storage password.
 
 Use a **separate** `.cns` file or WebDAV/S3 object for preferences. A normal
 profile backup never includes them. Choose one or more explicitly saved keys:
@@ -161,8 +206,8 @@ mismatched sidecar stops sync. To switch destinations, archive it first.
 An HTTP 401 or 403 means the provider denied access. Check the account and its
 permissions for the object and, on WebDAV, the parent directory. Do not change
 the independent backup password to fix a storage permission error. The CLI
-reports `unauthorized sync request` without printing the server's reply. Linux
-clears the rejected credentials and does not offer a retry with them.
+reports `unauthorized sync request` without printing the server's reply. Linux,
+iOS and macOS clear the rejected credentials instead of retrying with them.
 
 A denial during the read after an upload does **not** mean the write failed.
 Restore access, run `status` first and compare the versions. If the contents

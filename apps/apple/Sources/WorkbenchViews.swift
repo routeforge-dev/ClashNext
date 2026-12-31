@@ -526,6 +526,32 @@ struct StatusBannersView: View {
 }
 
 @MainActor
+struct ProfileChangeSummary: View {
+    let diff: ProfileDiffV2
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let old = diff.old_mode, let new = diff.new_mode {
+                Text("原文模式 \(RoutingModeOption.displayName(for: old)) → \(RoutingModeOption.displayName(for: new))")
+            }
+            if let nodes = diff.nodes {
+                Text("节点 +\(nodes.added.count) / −\(nodes.removed.count) / 修改 \(nodes.changed.count) / 未变 \(nodes.unchanged_count)")
+            }
+            if let groups = diff.groups {
+                Text("策略组 +\(groups.added.count) / −\(groups.removed.count) / 修改 \(groups.changed.count)")
+            }
+            if let rules = diff.rules {
+                Text(verbatim: rules.changeReading).accessibilityIdentifier("profile-rule-change")
+            }
+            Text(verbatim: diff.sampleReading).foregroundStyle(InstrumentSecondaryInk())
+            ForEach(diff.settingChangeRows, id: \.self) { row in Text(verbatim: row).privacySensitive() }
+        }
+        .font(InstrumentType.text(.subheadline).monospacedDigit())
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+@MainActor
 struct PendingDiffBannerView: View {
     let store: ClashNextStore
 
@@ -534,19 +560,7 @@ struct PendingDiffBannerView: View {
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "REPLACEMENT PREVIEW", section: .profiles, title: "替换预览")
                 Text(next.sourceName).font(InstrumentType.text(.headline))
-                if let old = diff.old_mode, let new = diff.new_mode, old != new {
-                    Text("模式 \(RoutingModeOption.displayName(for: old)) → \(RoutingModeOption.displayName(for: new))")
-                }
-                ForEach(diff.settingChangeRows, id: \.self) { row in
-                    Text(verbatim: row).font(.callout.monospaced()).privacySensitive()
-                }
-                let addedNodes = diff.nodes?.added.count ?? 0
-                let removedNodes = diff.nodes?.removed.count ?? 0
-                let changedNodes = diff.nodes?.changed.count ?? 0
-                let routeShifts = diff.target_changes.count
-                Text("节点 +\(addedNodes) / −\(removedNodes) / Δ\(changedNodes) │ 规则 \(diff.rules?.old_count ?? 0) → \(diff.rules?.new_count ?? 0) │ 样本路由变化 \(routeShifts)/\(diff.evaluated_targets)")
-                    .font(InstrumentType.text(.caption).monospacedDigit())
-                    .foregroundStyle(InstrumentSecondaryInk())
+                ProfileChangeSummary(diff: diff)
                 InstrumentActionRow {
                     Button("应用替换") { Task { await store.confirmPendingReplacement() } }
                         .buttonStyle(InstrumentButtonStyle(treatment: .primary))
@@ -1646,6 +1660,19 @@ struct LiveConnectionsPlaneView: View {
 struct RouteTracePlaneView: View {
     @Bindable var store: ClashNextStore
     @Environment(\.dynamicTypeSize) private var typeSize
+    private enum Field { case host, port }
+    @FocusState private var focused: Field?
+
+    private var canTrace: Bool {
+        !store.isTracing && store.tracePort != nil && !store.traceTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (store.currentProfile != nil || store.isLocalRuntimeRunning || store.isSystemTunnelConnected)
+    }
+
+    private func submit() {
+        guard canTrace else { return }
+        focused = nil
+        Task { await store.runTrace() }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -1654,6 +1681,8 @@ struct RouteTracePlaneView: View {
                 let fields = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
                 fields {
                     TextField("域名或 IP 地址", text: $store.traceTarget)
+                        .focused($focused, equals: .host)
+                        .onSubmit(submit)
                         .font(.body.monospaced())
                         .autocorrectionDisabled()
                         #if os(iOS)
@@ -1662,18 +1691,22 @@ struct RouteTracePlaneView: View {
                         .instrumentField()
                         .accessibilityIdentifier("trace-target-field")
                     TextField("端口", text: $store.tracePortText)
+                        .focused($focused, equals: .port)
+                        .onSubmit(submit)
                         .instrumentReading()
                         .instrumentField()
                         .frame(width: typeSize.isAccessibilitySize ? nil : 80)
+                        .accessibilityIdentifier("trace-port-field")
+                }
+                if store.tracePort == nil {
+                    Text("请输入 1–65535 的端口号。").font(InstrumentType.text(.footnote))
+                        .accessibilityIdentifier("trace-port-error")
                 }
                 InstrumentActionRow {
-                    Button(store.isTracing ? "正在追踪…" : "执行追踪") {
-                        Task { await store.runTrace() }
-                    }
-                    .buttonStyle(InstrumentButtonStyle(treatment: .primary))
-                    .disabled(store.isTracing || store.traceTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              (store.currentProfile == nil && !store.isLocalRuntimeRunning && !store.isSystemTunnelConnected))
-                    .accessibilityIdentifier("run-trace-button")
+                    Button(store.isTracing ? "正在追踪…" : "执行追踪", action: submit)
+                        .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                        .disabled(!canTrace)
+                        .accessibilityIdentifier("run-trace-button")
                     Toggle("UDP", isOn: $store.traceIsUDP).toggleStyle(InstrumentToggleStyle())
                 }
             }
@@ -1683,6 +1716,11 @@ struct RouteTracePlaneView: View {
                 if let trace = store.lastTrace {
                     InstrumentBadge(label: trace.originBadgeText, tone: trace.isLiveObserved ? .healthy : .degraded,
                                     showDot: false, textIdentifier: "trace-origin-badge")
+                    if let input = trace.input {
+                        let port = input.port.map { " / \($0)" } ?? ""
+                        Text(verbatim: "\(input.target) │ \(input.network.uppercased())\(port)")
+                            .instrumentReading(.footnote).privacySensitive().accessibilityIdentifier("trace-submitted-target")
+                    }
                     if let error = trace.error {
                         InstrumentRule()
                         Label("追踪失败 / \(error.category)", systemImage: "exclamationmark.square")
@@ -1773,14 +1811,9 @@ struct ProfileDiffPlaneView: View {
             } else if let mode = diff.new_mode {
                 InstrumentBadge(label: "路由模式 / \(RoutingModeOption.displayName(for: mode))", tone: .neutral, showDot: false)
             }
-            if let nodes = diff.nodes, let groups = diff.groups, let rules = diff.rules {
-                InstrumentRule()
-                Text("节点 +\(nodes.added.count) / −\(nodes.removed.count) / Δ\(nodes.changed.count) / \(nodes.unchanged_count) 项未变")
-                Text("策略组 +\(groups.added.count) / −\(groups.removed.count) / Δ\(groups.changed.count) │ 规则 \(rules.old_count) → \(rules.new_count)")
-            }
+            InstrumentRule()
+            ProfileChangeSummary(diff: diff)
             if !diff.target_changes.isEmpty {
-                InstrumentRule()
-                Text("样本路由变化 \(diff.target_changes.count)/\(diff.evaluated_targets)").font(InstrumentType.text(.subheadline).bold())
                 ForEach(diff.target_changes) { shift in
                     InstrumentRule()
                     VStack(alignment: .leading, spacing: 4) {
