@@ -16,6 +16,8 @@ Review the source, changes and hashes before **确认采用**. Rule summaries di
 
 Access denial discards the pending review and its credentials, not the selected local copy or its undo history. Check storage permissions and enter fresh credentials. After an unconfirmed upload check status before writing again.
 
+Use **选择偏好并导出** and **从偏好文件导入** for a separate encrypted file, or **推送偏好到远端** and **从远端拉取偏好** for a separate WebDAV or S3 object. Replacing the local settings folder invalidates a review, even if the copy is identical. **撤销本次偏好导入** needs the original folder and saved version, not the backup or network account. If the import created the settings file, undo removes it.
+
 **离线撤销上次采用** restores a replaced copy once if still unedited. A failed save keeps the previous copy available for another review. After a successful undo, editing the YAML back to its old contents does not enable the same undo again. The remote and its checkpoint remain unchanged; the restored copy counts as a local edit. Choose **审阅并打开副本** separately to switch the offline session; syncing never starts the VPN.
 
 **配置 → 定期测速** is off by default. Only trust a configuration if you are comfortable contacting its test URLs, which can include third-party or local network destinations. After consent, URL-Test, Fallback, LoadBalance and Smart groups are checked immediately and every 300 seconds for this VPN session only. **停止本次测速** ends checks; reconnecting requires new consent.
