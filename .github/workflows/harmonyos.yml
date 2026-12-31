@@ -6,6 +6,7 @@ on:
     paths:
       - 'apps/harmonyos/**'
       - 'apps/shared/fonts/**'
+      - '.github/scripts/preference_return.py'
       - '.github/workflows/harmonyos-distribution.yml'
       - '.github/workflows/harmonyos.yml'
       - 'crates/**'
@@ -81,7 +82,11 @@ jobs:
           cc -std=gnu11 -fPIC -shared -DCN_NODE_HOST_TEST -I"$headers" -Icrates/cn-ffi/include \
             "$cpp/binding.c" "$cpp/pump.c" target/debug/libcn_ffi.a -Wl,--exclude-libs,ALL \
             -lz -ldl -lpthread -lm -lrt -lutil -o "$CN_HOST_BINDING"
+          export CN_PREFERENCE_RETURNS="$RUNNER_TEMP/preference-returns"
+          mkdir -m 700 "$CN_PREFERENCE_RETURNS"
           node --experimental-strip-types --test apps/harmonyos/tools/backup_binding.test.mjs
+          cargo +1.82.0 build --locked -p cn --bin cn
+          python3 -I .github/scripts/preference_return.py HARMONY_HOST target/debug/cn "$CN_PREFERENCE_RETURNS"
       - uses: actions/upload-artifact@v4
         with:
           name: clashnext-ohos-arm64-store

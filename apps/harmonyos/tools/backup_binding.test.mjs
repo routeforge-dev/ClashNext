@@ -130,6 +130,19 @@ for (const [host, peer] of [['Windows', 'Linux'], ['Linux', 'Windows']]) {
     assert.deepEqual(JSON.parse(readFileSync(local, 'utf8')), { ...prior, 'dns.ipv6': aaaa });
     assert.equal(await revision(), sample.vault_sha256);
     rmSync(media);
+    const selected = ['mode', 'dns.ipv6'];
+    const vault = core.preferencesBackup(false, bytes(state().settings.preferences(selected)),
+      bytes(preferenceSelection(selected)), bytes(desktopPrefs.test_password));
+    writeFileSync(media, new Uint8Array(vault), { flag: 'wx', mode: 0o600 });
+    const returned = read();
+    assert.equal(digest(returned), digest(vault));
+    assert.notEqual(digest(returned), sample.vault_sha256);
+    assert.equal(docs.canUndo(), true);
+    if (process.env.CN_PREFERENCE_RETURNS) {
+      const name = `return-${host}-${digest(returned)}.cns`;
+      writeFileSync(join(process.env.CN_PREFERENCE_RETURNS, name), new Uint8Array(returned), { flag: 'wx', mode: 0o600 });
+    }
+    rmSync(media);
     await docs.confirm(docs.undo(state(), preview, hash), keys, current, revision, save);
     assert.deepEqual(JSON.parse(readFileSync(local, 'utf8')), prior);
     assert.equal(docs.canUndo(), false);
