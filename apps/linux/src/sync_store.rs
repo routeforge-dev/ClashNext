@@ -1,6 +1,6 @@
 //! The core only sees a disposable directory. Publish all three ordinary
 //! files together, so even a failed rename cannot split YAML and baseline.
-use super::{Scope, STALE};
+use super::{Scope, Target, STALE};
 use cn_client::{runtime_config::lock_settings, MAX_PROFILE_BYTES};
 use std::{
     ffi::CString,
@@ -73,12 +73,12 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
 }
 
 impl Store {
-    pub fn open(root: &Path, id: &str) -> Result<Self, &'static str> {
+    pub fn open(root: &Path, target: &Target) -> Result<Self, &'static str> {
         let parent = root.join("sync");
         directory(&parent)?;
-        let dir = parent.join(id);
+        let dir = parent.join(&target.id);
         directory(&dir)?;
-        let scope = Arc::new(Scope::sync_target(root, &dir)?);
+        let scope = Arc::new(Scope::sync_target(root, &dir, target.settings.provider == "file")?);
         Ok(Self { dir, scope })
     }
 
