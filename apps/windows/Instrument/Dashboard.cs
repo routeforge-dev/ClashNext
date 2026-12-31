@@ -293,7 +293,7 @@ public sealed partial class MainWindow
         ChartEmpty.Text = history.Length < 2 ? "有足够的采样后将在此显示速率。" : peak == 0 ? "当前无流量" : "";
         PaintHub();
         PaintGroupRows();
-        var takeover = sample?["takeover"]; var pool = takeover?["fake_ip_pool"];
+        var takeover = SampleTakeover; var pool = takeover?["fake_ip_pool"];
         string dnsState = runtime.DnsListener?.ToString() ?? ((bool?)takeover?["dns_enabled"] switch
             { true => "已启用", false => "已关闭", _ => "—" });
         PoolUsage.Text = pool == null ? Unsampled : $"IPv4　{Number(pool["ipv4_used"])} / {Number(pool["ipv4_capacity"])}\nIPv6　{Number(pool["ipv6_used"])} / {Number(pool["ipv6_capacity"])}";
