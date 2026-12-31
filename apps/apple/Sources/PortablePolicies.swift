@@ -153,17 +153,27 @@ struct PortablePolicies: View {
             .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
             .accessibilityIdentifier("node-layout-guidance")
         if nodes.isEmpty { InstrumentEmpty(message: "没有匹配的节点。请调整筛选条件。") }
-        else {
-            let columns = grid && !(typeSize.isAccessibilitySize && nodes.count == 1) ? gridColumns : Self.singleColumn
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(nodes) { node in
-                    Button { selectedNode = RoutingNodeSelection(name: node.name) } label: {
-                        PortableMember(name: node.name, node: node, flag: nil, grid: grid, snapshot: snapshot)
-                    }.buttonStyle(PortablePress()).accessibilityHint("查看节点详情")
-                        .accessibilityIdentifier("node-result")
-                }
+        else if typeSize.isAccessibilitySize, nodes.count == 1, let node = nodes.first {
+            // A lone accessible result fills the reading column in either layout.
+            // Keep the same button mounted as its label changes size.
+            result(node, snapshot: snapshot)
+        } else {
+            LazyVGrid(columns: grid ? gridColumns : Self.singleColumn, spacing: 8) {
+                ForEach(nodes) { node in result(node, snapshot: snapshot) }
             }
         }
+    }
+
+    private func result(_ node: RuntimeNodeSnapshotV2, snapshot: RuntimeSnapshotV2) -> some View {
+        Button { selectedNode = RoutingNodeSelection(name: node.name) } label: {
+            PortableMember(name: node.name, node: node, flag: nil, grid: grid, snapshot: snapshot)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PortablePress())
+        .accessibilityActivationPoint(UnitPoint.center)
+        .accessibilityHint("查看节点详情")
+        .accessibilityIdentifier("node-result")
     }
 }
 
