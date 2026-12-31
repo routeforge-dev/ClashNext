@@ -2,6 +2,8 @@
 
 In 设置 → 本机证书, choose 刷新证书状态 to inspect the local certificate. Creating or revoking requires a separate confirmation; cancel to leave the certificate unchanged. Creation neither installs nor activates it. The creation response and the next status check must both confirm the same new fingerprint, a protected key and a valid identity. If **创建未确认** or a protection warning appears, do not trust the certificate. Check the entire fingerprint before revoking it. If the identity changed, refresh and review it again.
 
+Confirm within 60 seconds. Switching pages or losing window focus invalidates the review. Refresh before trying again; a queued change cannot use an expired approval.
+
 Revoking a certificate here does not remove trust from the system or browsers. Keep the private `clashnext-certificates` directory under `$XDG_STATE_HOME` (default `~/.local/state`) out of backups and sync jobs.
 
 Opening the managed source or field editor rereads the saved profile without changing the active session. A missing or invalid document blocks editing. If the file changes while a draft is open, saving refuses to overwrite it. Discard the draft and reopen the editor to review the replacement.
@@ -20,9 +22,15 @@ In **节点**, **延迟排序** shows measured end-to-end latency first. Timeout
 
 Disconnect and scroll to 配置 → 手动同步 for WebDAV or S3. Enter the HTTPS file URL and username, or the S3 region, bucket, key and optional endpoint. Use a separate encryption password. Credentials are cleared when leaving 配置. 推送当前原文 uploads the **applied** Clash YAML, not the path being typed, local overrides or module output. Use an explicit rule list and no embedded credentials; comments are included. The built-in startup configuration is not an upload source.
 
+To transfer local overrides instead of a profile, choose **选择偏好** while disconnected. Start with a **separate** target and select the keys you want. Only saved overrides can be exported; inherited settings can be pinned by importing. **预览导出** and **预览导入** show the old and proposed values before confirmation. Changes apply to this window and the local settings file, not the source, profile checkpoint or an already running service. **撤销导入** restores the previous values without the original media or password while the window still has the same configuration and unchanged settings. Leaving the form clears the target and credentials.
+
+For a WebDAV or S3 preference update, select the same set of keys as the existing object. After a conditional upload the client checks the ciphertext and strong version again. If access is denied or the upload cannot be confirmed, authorize again and use **预览导出** first: the provider may already have accepted the write. A matching copy needs no second upload. Changing the selection or cancelling a remote review clears the account and both passwords.
+
 For a removable drive or a folder managed by your own storage provider, select **加密文件**. Enter an absolute `.cns` path in an existing directory and a separate backup password. **新建加密备份** creates a new `CNS1` file containing only the applied Clash YAML. It never replaces a file. Use a new name for each backup. Wait for the provider to finish copying the file before opening it on another device. Symbolic links and multiply linked files are not accepted.
 
 **打开并审阅** accepts a `.cns` extension in any letter case. It authenticates the backup (up to 8 MiB of YAML) and shows the differences. **确认采用此版本** checks the file again before switching the disconnected session. A changed file, invalid password or cancellation leaves the session unchanged. To open the last confirmed local copy or undo a restore, enter the same path without a password; the original drive need not be connected.
+
+When reviewing a download or restoring a copy, compare **原文模式** with **本机预览**. Local overrides can change the mode or port that would take effect. The summary distinguishes rule edits from reordering, including repeated lines with the same total count. Saved choices are labeled **加密文件** for a backup and **同步副本** for WebDAV or S3. They stay on this device. **技术详情** shows the full destination, fingerprints and detailed comparison. Closing this view does not apply the candidate. If you change the destination, WebDAV username or S3 Access Key ID, enter both passwords again.
 
 On another device, start with the built-in configuration and choose 拉取并审阅. Check the destination, hashes, routing and settings before 确认采用此版本. Confirmation reads the remote object again. If its strong ETag or encrypted contents changed, the object disappeared or the read failed, the current session, baseline and rollback copy stay unchanged. Pull again to review the latest version. 保留当前配置 discards the review without a second request.
 
