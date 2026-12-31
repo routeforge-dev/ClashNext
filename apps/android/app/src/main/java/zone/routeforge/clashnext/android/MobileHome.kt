@@ -193,7 +193,8 @@ private enum class Transfer(val label: String, val series: Series) {
         Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(if (local) "是否停止本地端口？" else "是否断开连接？", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Text(if (local) "是否停止本地端口？" else "是否断开连接？", Modifier.semantics { heading() },
+                fontWeight = FontWeight.Bold, fontSize = 17.sp)
             Reading(if (local) "停止后，本机代理不再监听端口。" else "断开后，流量不再经过 ClashNext。")
             Row(Modifier.widthIn(max = 412.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Pill("取消", Modifier.weight(1f), onClick = dismiss)
