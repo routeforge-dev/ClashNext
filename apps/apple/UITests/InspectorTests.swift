@@ -88,18 +88,31 @@ final class InspectorTests: XCTestCase {
         let matches = app.buttons.matching(identifier: title)
         let deadline = Date().addingTimeInterval(15)
         repeat {
-            if let tab = matches.allElementsBoundByIndex.first(where: { $0.isHittable && $0.isEnabled }) {
+            if let tab = matches.allElementsBoundByIndex.first(where: { element in
+                let frame = element.frame
+                return frame.minX.isFinite && frame.minY.isFinite && frame.maxX.isFinite && frame.maxY.isFinite
+                    && frame.width > 0 && frame.height > 0 && app.frame.contains(frame)
+                    && element.isEnabled && element.isHittable
+            }) {
+                if app.frame.width < 900 {
+                    XCTAssertGreaterThanOrEqual(min(tab.frame.width, tab.frame.height), minimumTouchExtent)
+                }
                 tab.tap()
                 let selected = XCTNSPredicateExpectation(
                     predicate: NSPredicate(format: "exists == true AND selected == true"),
                     object: matches.firstMatch)
-                XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed,
-                               "Tab did not become selected: \(title)")
+                guard XCTWaiter.wait(for: [selected], timeout: 10) == .completed else {
+                    capture("Tab-selection-failed-\(title)", app: app)
+                    XCTFail("Tab did not become selected after one tap: \(title)")
+                    throw NSError(domain: "UnconfirmedTabSelection", code: 1)
+                }
                 return
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         } while Date() < deadline
-        XCTFail("Missing or disabled tab \(title)\n\(app.debugDescription)")
+        capture("Tab-unavailable-\(title)", app: app)
+        XCTFail("Missing or disabled tab \(title)")
+        throw NSError(domain: "UnavailableTab", code: 1)
     }
 
     @MainActor
@@ -410,11 +423,19 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(saveMember.waitForExistence(timeout: 10))
         XCTAssertTrue(saveMember.label.contains("当前选择"))
         XCTAssertFalse(app.buttons["clear-subscription-selections"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["策略"].firstMatch.isSelected)
         try selectTab("首页", in: app)
+        XCTAssertFalse(app.buttons["策略"].firstMatch.isSelected)
+        XCTAssertEqual(runtimeBadge.label, endpoint)
+        let active = app.buttons["home-活动请求"].firstMatch
+        XCTAssertTrue(active.exists && active.isEnabled)
+        capture("Home-from-policy", app: app)
 
         // 5. Navigate to Route Trace and evaluate `video.sample.example` against the live runtime.
-        tapMakingVisible(app.buttons["home-活动请求"].firstMatch, in: app)
+        tapMakingVisible(active, in: app)
         XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["请求"].firstMatch.isSelected)
+        print("CN_POLICY_TO_HOME_SINGLE_TAP_AND_ACTIVE_REQUESTS_OK")
         try selectTab("首页", in: app)
         try selectTab("请求", in: app)
         XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))
