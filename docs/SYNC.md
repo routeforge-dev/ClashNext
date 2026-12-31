@@ -257,10 +257,17 @@ Storage versioning is recommended; ETags do not prevent server rollback.
 
 ## Native clients
 
-The `cn-sync` `http` feature enables the transport and profile API. It is on by
-default, including in the `cn-ffi` Store Edition. Native callers use
-[`cn_profile_sync_json`](../crates/cn-ffi/include/cn_profile.h) on a worker
-thread with a private staging directory. They supply credentials for the
-operation, not through the profile. The native `status` action inspects conflicts
-without writing a plaintext remote copy, unlike CLI `status`. Review and apply a
-download separately. Sync does not authorize a VPN or start a connection.
+Opening a standalone file does not contact a server or require a storage
+account. Sync never authorizes a VPN or starts a connection.
+
+The `cn-sync` `http` feature is on by default, including in the `cn-ffi` Store
+Edition. Run the [blocking sync calls](../crates/cn-ffi/include/cn_profile.h) on
+a worker thread. Supply credentials for the operation, never through a profile.
+
+- **Profiles:** `cn_profile_sync_json` uses a private staging directory. Its
+  `status` action reports a conflict without saving a plaintext remote copy,
+  unlike CLI `status`. Review the downloaded profile before adopting it.
+- **Selected preferences:** `cn_preferences_sync_json` needs a separate object,
+  not the profile directory. Omit `expect_revision` for a read-only preview.
+  Confirm the reviewed revision before transfer. After a pull, recheck the local
+  settings before applying just the selected overrides.
