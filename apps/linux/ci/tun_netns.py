@@ -664,6 +664,33 @@ def exercise(log, dns_logs):
     restored(before)
     dns_faults(request, before, dns_logs)
 
+    # Do not wait for systemd cleanup before checking the receipt: another
+    # takeover can start as soon as the desktop reads this frame.
+    with worker() as (stream, _):
+        stream.sendall(request)
+        snapshot(stream)
+        dns_lease()
+        stream.sendall(b"Z")
+        assert response(stream) == b"released"
+        restored(before)
+    # A read-only probe after a lost reply must refuse both an orphan route
+    # and a replaced DNS table, without modifying either of them.
+    orphan = "cnxt_" + os.urandom(16).hex()
+    ip("-6", "route", "add", "blackhole", "2001:db8:99::/64", "table", "40901")
+    for residue in ("route", "dns", None):
+        expected = routes()
+        with worker() as (stream, _):
+            stream.sendall(b"Z")
+            assert response(stream) == (b"!network" if residue else b"released"), residue
+        restored(expected)
+        if residue == "route":
+            ip("-6", "route", "del", "blackhole", "2001:db8:99::/64", "table", "40901")
+            nft("create", "table", "inet", orphan)
+        elif residue == "dns":
+            nft("delete", "table", "inet", orphan)
+    restored(before)
+    print("TUN handoff: dual-stack and DNS restored before receipt, read-only residue rejection and recovery passed", flush=True)
+
 
 if __name__ == "__main__":
     assert os.geteuid() == 0 and Path("/dev/net/tun").is_char_device() and __debug__

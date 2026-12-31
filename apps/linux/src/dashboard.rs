@@ -831,6 +831,44 @@ impl ProxyLease {
     }
 }
 
+enum AfterTun {
+    Local,
+    Disconnect,
+    Proxy(u16, system_proxy::DesktopSnapshot),
+}
+
+enum TunHandoff {
+    Idle,
+    Waiting(AfterTun, tokio::sync::oneshot::Receiver<()>),
+    Unconfirmed,
+}
+
+impl TunHandoff {
+    fn idle(&self) -> bool { matches!(self, Self::Idle) }
+
+    fn cancel_target(&mut self) {
+        if let Self::Waiting(target, _) = self { *target = AfterTun::Local; }
+    }
+
+    // Each receiver belongs to exactly one retired session. Only consuming
+    // its receipt can commit the target; failure discards the target too.
+    fn poll(&mut self) -> Result<Option<AfterTun>, ()> {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let Self::Waiting(_, receipt) = self else { return Ok(None); };
+        match receipt.try_recv() {
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Closed) => {
+                *self = Self::Unconfirmed;
+                Err(())
+            }
+            Ok(()) => {
+                let Self::Waiting(target, _) = std::mem::replace(self, Self::Idle) else { unreachable!() };
+                Ok(Some(target))
+            }
+        }
+    }
+}
+
 struct Dashboard {
     runtime: Arc<ProxyRuntime>,
     sample: RuntimeSnapshotV2,
@@ -903,7 +941,9 @@ struct Dashboard {
     service_starting: bool,
     proxy_backend: system_proxy::Backend,
     proxy: ProxyLease,
+    proxy_port: Option<u16>,
     proxy_check: Option<Arc<()>>,
+    handoff: TunHandoff,
     proxy_confirm: bool,
     tun_confirm: bool,
     tun: Option<tun_client::Session>,
@@ -1018,7 +1058,9 @@ pub fn run(
                 service_starting: false,
                 proxy_backend,
                 proxy,
+                proxy_port: None,
                 proxy_check: None,
+                handoff: TunHandoff::Idle,
                 proxy_confirm: false,
                 tun_confirm: false,
                 tun: None,
@@ -1040,21 +1082,36 @@ impl Dashboard {
     }
 
     fn takeover_scope(&self) -> &'static str {
-        self.proxy.scope(self.listener_running(), self.tun.as_ref().map(|_| self.sample.takeover.tun_active))
+        match self.handoff {
+            TunHandoff::Waiting(..) => "正在退出增强模式",
+            TunHandoff::Unconfirmed => "增强模式退出未确认",
+            TunHandoff::Idle => self.proxy.scope(self.listener_running(), self.tun.as_ref().map(|_| self.sample.takeover.tun_active)),
+        }
+    }
+
+    fn tun_status(&self) -> &'static str {
+        match self.handoff {
+            TunHandoff::Waiting(..) => "退出中",
+            TunHandoff::Unconfirmed => "退出未确认",
+            TunHandoff::Idle if self.tun.is_some() && !self.sample.takeover.tun_active => "连接中",
+            TunHandoff::Idle => enabled(self.sample.takeover.tun_active),
+        }
     }
 
     fn can_request_proxy(&self) -> bool {
-        self.proxy == ProxyLease::Off && !self.proxy_confirm && !self.tun_confirm
+        self.proxy == ProxyLease::Off && !self.proxy_confirm && !self.tun_confirm && !self.disconnect_confirm
+            && (self.tun.is_none() || self.sample.takeover.tun_active)
             && self.can_start() && self.proxy_backend.is_supported() && self.listener_port().is_some()
     }
 
     fn can_request_tun(&self) -> bool {
-        self.proxy != ProxyLease::Unconfirmed && !self.proxy_confirm && !self.tun_confirm
+        self.proxy != ProxyLease::Unconfirmed && !self.proxy_confirm && !self.tun_confirm && !self.disconnect_confirm
             && self.tun.is_none() && self.can_start() && self.listener_running() && !self.probing
     }
 
     fn can_return_local(&self) -> bool {
         self.proxy != ProxyLease::Off || self.tun.is_some()
+            || matches!(self.handoff, TunHandoff::Unconfirmed | TunHandoff::Waiting(AfterTun::Proxy(..) | AfterTun::Disconnect, _))
     }
 
     /// Tell the runtime which takeover the host offers and which is active, so the
@@ -1075,22 +1132,19 @@ impl Dashboard {
         }
     }
 
-    fn enable_system_proxy(&mut self) {
+    fn enable_system_proxy(&mut self, confirmed: Option<&system_proxy::DesktopSnapshot>) {
         let Some(port) = self.listener_port() else {
             self.proxy_note = "本地端口未在监听，无法启用系统代理。".into();
             return;
         };
-        let result = system_proxy::default_journal().and_then(|journal| {
-            system_proxy::acquire(
-                &system_proxy::SystemRunner,
-                self.proxy_backend,
-                port,
-                &journal,
-            )
+        let result = system_proxy::default_journal().and_then(|journal| match confirmed {
+            Some(snapshot) => system_proxy::acquire_checked(&system_proxy::SystemRunner, self.proxy_backend, port, &journal, Some(snapshot)),
+            None => system_proxy::acquire(&system_proxy::SystemRunner, self.proxy_backend, port, &journal),
         });
         match result {
             Ok(()) => {
                 self.proxy = ProxyLease::Active;
+                self.proxy_port = Some(port);
                 self.proxy_note =
                     format!("已把系统代理指向 127.0.0.1:{port}，断开或退出时恢复原设置。");
             }
@@ -1106,12 +1160,19 @@ impl Dashboard {
         self.publish_takeover();
     }
 
-    fn drop_system_proxy(&mut self) {
-        if self.proxy == ProxyLease::Off { return; }
+    // External changes can relinquish the lease, but must not authorize
+    // switching straight into another takeover on an old confirmation.
+    fn drop_system_proxy(&mut self) -> bool {
+        if self.proxy == ProxyLease::Off { return true; }
         self.proxy_check = None;
+        let lease = self.proxy_port.map(|port| (self.proxy_backend, port));
         let result = system_proxy::default_journal()
-            .and_then(|journal| system_proxy::release(&system_proxy::SystemRunner, &journal));
-        self.proxy = if result.is_ok() { ProxyLease::Off } else { ProxyLease::Unconfirmed };
+            .and_then(|journal| system_proxy::release_current(&system_proxy::SystemRunner, &journal, lease));
+        self.proxy = if result.is_ok() {
+            self.proxy_port = None;
+            ProxyLease::Off
+        } else { ProxyLease::Unconfirmed };
+        let restored = matches!(result, Ok(system_proxy::Release::Restored));
         self.proxy_note = match result {
             Ok(system_proxy::Release::Clean) => "未找到恢复记录，请检查桌面代理设置。".into(),
             Ok(system_proxy::Release::Skipped) => "系统代理在使用期间被修改过，已保留当前设置。".into(),
@@ -1119,6 +1180,7 @@ impl Dashboard {
             Err(e) => format!("恢复系统代理失败：{e}。请检查系统设置，选择仅本地端口重试恢复。"),
         };
         self.publish_takeover();
+        restored
     }
 
     fn cancel_takeover(&mut self) {
@@ -1127,15 +1189,16 @@ impl Dashboard {
         self.tun_confirm = false;
     }
 
-    fn stop_tun(&mut self) {
+    fn stop_tun(&mut self, target: AfterTun) {
         self.expire_requests();
         self.tun_confirm = false;
         if let Some(pending) = self.pending_mode.take() { self.mode_note = pending.failed(); }
         if self.pending_selection.take().is_some() { self.pin_note = "未确认增强模式手选，未修改偏好。"; }
-        if self.tun.is_some() { self.pin_confirm = None; }
-        if self.tun.take().is_some() {
+        if let Some(session) = self.tun.take() {
+            self.pin_confirm = None;
             self.query.invalidate();
-            self.proxy_note = "已断开增强模式，服务将回收路由。".into();
+            self.handoff = TunHandoff::Waiting(target, session.release());
+            self.proxy_note = "正在等待增强模式服务确认已回收路由和 DNS。".into();
             self.publish_takeover();
         }
     }
@@ -1168,8 +1231,9 @@ impl Dashboard {
             self.drop_system_proxy();
         }
         if (self.tun.is_some() || self.tun_confirm) && !self.listener_running() {
-            self.stop_tun();
-            self.proxy_note = "本地端口已断开，增强模式已取消。".into();
+            self.proxy_confirm = false;
+            self.stop_tun(AfterTun::Local);
+            if self.handoff.idle() { self.proxy_note = "本地端口已断开，增强模式已取消。".into(); }
         } else if let Some(tun) = &self.tun {
             match tun.sample() {
                 Ok(Some(update)) => {
@@ -1194,8 +1258,10 @@ impl Dashboard {
                 }
                 Ok(None) => (),
                 Err(note) => {
-                    self.stop_tun();
-                    self.proxy_note = note.into();
+                    self.proxy_confirm = false;
+                    self.stop_tun(AfterTun::Local);
+                    self.handoff = TunHandoff::Unconfirmed;
+                    self.proxy_note = format!("{note} 选择仅本地端口检查增强模式是否已退出。");
                 }
             }
         } else {
@@ -1224,8 +1290,8 @@ impl Dashboard {
                 jobs.push(Task::perform(desktop::system_dark(), Message::SystemDark));
             }
         }
-        let mut request = self.takeover_inbox.as_ref().and_then(desktop::TakeoverInbox::receive);
-        while let Some(key) = request.take().or_else(|| self.tray.actions.try_recv().ok()) {
+        while let Some(key) = self.takeover_inbox.as_ref().and_then(desktop::TakeoverInbox::receive)
+            .or_else(|| self.tray.actions.try_recv().ok()) {
             let action = match key.as_str() {
                 "quit" => return self.update(Message::Quit),
                 "rule" => Some(Message::TemporaryMode(RoutingMode::Rule)),
@@ -1274,6 +1340,24 @@ impl Dashboard {
                 jobs.push(self.update(action));
             }
         }
+        // A local-only action already in the socket/tray queue must be able
+        // to cancel the target even if the receipt arrived on this same tick.
+        match self.handoff.poll() {
+            Ok(Some(AfterTun::Proxy(port, before))) => {
+                if self.can_request_proxy() && self.listener_port() == Some(port) {
+                    self.enable_system_proxy(Some(&before));
+                } else {
+                    self.proxy_note = "增强模式已退出，当前状态已变化，未启用系统代理。".into();
+                }
+            }
+            Ok(Some(AfterTun::Disconnect)) => {
+                self.proxy_note = "增强模式已退出。".into();
+                jobs.push(self.update(Message::Listener(false)));
+            }
+            Ok(Some(AfterTun::Local)) => self.proxy_note = "已确认增强模式退出。".into(),
+            Err(()) => self.proxy_note = "未确认路由和 DNS 已回收，请检查增强模式服务，再选择仅本地端口核对。".into(),
+            Ok(None) => (),
+        }
         // A periodic status query must not consume the slot for a user command.
         if self.ticks == 1 && !self.service_busy {
             jobs.push(self.update(Message::Service(service::Action::Status)));
@@ -1300,7 +1384,7 @@ impl Dashboard {
         let tun_available = self.tun.is_some() || tun_client::installed();
         self.tray.publish(serde_json::json!({
             "dark": self.dark(), "running": running, "state": state, "listener": listener,
-            "can_toggle": !pending && !self.starting && state != "正在连接" && (running || self.can_start()),
+            "can_toggle": self.handoff.idle() && !pending && !self.starting && state != "正在连接" && (running || self.can_start()),
             "scope": self.takeover_scope(), "takeover_note": note, "mode": self.sample.mode,
             "offers_proxy": self.proxy_backend.is_supported() || self.proxy != ProxyLease::Off,
             "offers_tun": tun_available,
@@ -1357,12 +1441,12 @@ impl Dashboard {
     }
 
     fn offline(&self) -> bool {
-        self.tun.is_none() && !self.tun_confirm && !self.starting && !self.service_starting && self.proxy == ProxyLease::Off && !self.proxy_confirm
+        self.handoff.idle() && self.tun.is_none() && !self.tun_confirm && !self.starting && !self.service_starting && self.proxy == ProxyLease::Off && !self.proxy_confirm
             && !self.listener_running()
     }
 
     fn can_start(&self) -> bool {
-        !self.pins.blocked() && self.pin_confirm.is_none() && self.pending_selection.is_none()
+        self.handoff.idle() && !self.pins.blocked() && self.pin_confirm.is_none() && self.pending_selection.is_none()
             && self.dns_draft.is_none() && start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting || self.service_starting)
     }
 
@@ -1407,12 +1491,12 @@ impl Dashboard {
     }
 
     fn can_query(&self) -> bool {
-        !self.pins.blocked() && !self.query.pending && !self.query.name.trim().is_empty() && !self.reading
+        self.handoff.idle() && !self.pins.blocked() && !self.query.pending && !self.query.name.trim().is_empty() && !self.reading
             && (self.tun.is_none() || self.sample.takeover.tun_active)
     }
 
     fn can_clear_cache(&self) -> bool {
-        !self.query.pending && !self.reading && !self.pins.blocked() && self.sample.dns_cache_entries.is_some_and(|n| n > 0)
+        self.handoff.idle() && !self.query.pending && !self.reading && !self.pins.blocked() && self.sample.dns_cache_entries.is_some_and(|n| n > 0)
             && (self.tun.is_none() || self.sample.takeover.tun_active)
     }
 
@@ -1613,7 +1697,8 @@ impl Dashboard {
             Message::Focus(false) => return iced::widget::focus_next(),
             Message::WindowSize(size) => self.viewport = size,
             Message::DismissFallback => self.fallback = false,
-            Message::ReviewDisconnect if self.page == Page::Status && !self.starting && self.listener_running() => {
+            Message::ReviewDisconnect if self.page == Page::Status && !self.starting && self.listener_running()
+                && self.handoff.idle() && !self.proxy_confirm && !self.tun_confirm => {
                 self.disconnect_confirm = true;
             }
             Message::TrafficWeek(week) => {
@@ -1858,13 +1943,21 @@ impl Dashboard {
                 if self.proxy_confirm || self.tun_confirm {
                     self.cancel_takeover();
                 }
-                if self.tun.is_some() { self.stop_tun(); }
-                self.drop_system_proxy();
+                match self.handoff {
+                    TunHandoff::Unconfirmed => {
+                        self.handoff = TunHandoff::Waiting(AfterTun::Local, tun_client::check_release());
+                        self.proxy_note = "正在核对增强模式是否已退出。".into();
+                    }
+                    TunHandoff::Waiting(..) => self.handoff.cancel_target(),
+                    TunHandoff::Idle if self.tun.is_some() => self.stop_tun(AfterTun::Local),
+                    TunHandoff::Idle => { self.drop_system_proxy(); }
+                }
             }
-            Message::RequestTun | Message::RequestProxy if self.proxy_confirm || self.tun_confirm => {}
+            Message::RequestTun | Message::RequestProxy if !self.handoff.idle() || self.disconnect_confirm || self.proxy_confirm || self.tun_confirm => {}
             Message::RequestTun | Message::RequestProxy if self.proxy == ProxyLease::Unconfirmed => {
                 self.proxy_note = "系统代理状态未确认，请先选择仅本地端口重试恢复。".into();
             }
+            Message::ConfirmTun if !self.tun_confirm => {}
             Message::RequestTun | Message::ConfirmTun if self.tun.is_none() && self.sample.capabilities.health_probes => {
                 self.tun_confirm = false;
                 self.proxy_note = "请先在配置 → 管理订阅中停止本地端口的定期测速。".into();
@@ -1890,8 +1983,7 @@ impl Dashboard {
                     self.proxy_note = error.into();
                     return Task::none();
                 }
-                self.drop_system_proxy();
-                if self.proxy != ProxyLease::Off { return Task::none(); }
+                if !self.drop_system_proxy() { return Task::none(); }
                 let selected = self.runtime.manual_selections().into_iter().collect();
                 match tun_client::Session::connect(&self.config, self.runtime.routing_mode(), selected) {
                     Ok(session) => {
@@ -1904,12 +1996,13 @@ impl Dashboard {
                     Err(_) => self.proxy_note = "无法连接增强模式服务。".into(),
                 }
             }
-            Message::Listener(enable) if !self.starting && enable != self.listener_running() && (!enable || self.can_start()) => {
+            Message::Listener(enable) if self.handoff.idle() && !self.starting && enable != self.listener_running() && (!enable || self.can_start()) => {
                 self.disconnect_confirm = false;
                 self.health.reset();
                 if !enable {
-                    self.stop_tun();
+                    self.stop_tun(AfterTun::Disconnect);
                     self.proxy_confirm = false;
+                    if !self.handoff.idle() { return Task::none(); }
                     // Never leave the desktop pointing at a closed port.
                     self.drop_system_proxy();
                     if self.proxy != ProxyLease::Off { return Task::none(); }
@@ -2752,8 +2845,17 @@ impl Dashboard {
             }
             Message::ConfirmProxy if self.proxy_confirm && self.can_start() => {
                 self.proxy_confirm = false;
-                self.stop_tun();
-                self.enable_system_proxy();
+                if !self.can_request_proxy() {
+                    self.proxy_note = "当前状态已变化，未启用系统代理。".into();
+                } else if self.tun.is_some() {
+                    match (self.listener_port(), self.proxy_backend.snapshot(&system_proxy::SystemRunner)) {
+                        (Some(port), Ok(before)) => self.stop_tun(AfterTun::Proxy(port, before)),
+                        _ => self.proxy_note = "无法核对端口或桌面代理，已保留增强模式。".into(),
+                    }
+                } else {
+                    self.expire_requests();
+                    self.enable_system_proxy(None);
+                }
             }
             Message::CancelTakeover if self.disconnect_confirm => self.disconnect_confirm = false,
             Message::CancelTakeover if self.proxy_confirm || self.tun_confirm => self.cancel_takeover(),
@@ -2767,9 +2869,11 @@ impl Dashboard {
                 }
             }
             Message::Quit => {
-                self.stop_tun();
+                self.proxy_confirm = false;
+                self.tun_confirm = false;
                 self.drop_system_proxy();
-                return iced::exit();
+                if self.proxy == ProxyLease::Off || !self.listener_running() { return iced::exit(); }
+                return self.update(Message::Page(Page::Status));
             }
             _ => {}
         }
@@ -3510,7 +3614,8 @@ impl Dashboard {
         let field = code_input(target, &query.name);
         let submit = self.can_query().then_some(Message::QueryDns);
         let t = &self.sample.takeover;
-        let scope = if t.tun_active { "增强模式" } else if self.tun.is_some() { "增强模式连接中" } else { "本地运行时" };
+        let scope = if !self.handoff.idle() { self.takeover_scope() } else if t.tun_active { "增强模式" }
+            else if self.tun.is_some() { "增强模式连接中" } else { "本地运行时" };
         panel(column![
             Page::Dns.heading("DNS / FAKE-IP", "DNS 查询与 Fake-IP", 20),
             caption(format!("{scope} / DNS {} / 嗅探 {}", enabled(t.dns_enabled), enabled(t.sniff_enabled))),
@@ -3600,7 +3705,9 @@ impl Dashboard {
             Tone::PanelChoice(active == "系统代理"),
             self.can_request_proxy().then_some(Message::RequestProxy),
         );
-        let scope = if self.proxy == ProxyLease::Unconfirmed {
+        let scope = if !self.handoff.idle() {
+            active
+        } else if self.proxy == ProxyLease::Unconfirmed {
             "系统代理未确认。请检查桌面设置，选择仅本地端口重试恢复。"
         } else if !self.listener_running() {
             "本地端口未在监听，当前未接管。"
@@ -3616,7 +3723,7 @@ impl Dashboard {
             row![local, system].spacing(8),
             caption(scope),
             caption("仅本地端口 │ 只转发手动填入监听地址的应用。系统代理 │ 仅支持桌面代理设置的应用，确认后生效。"),
-            caption(format!("增强模式 {} / DNS {} / 偏好：{}（不自动启用）", enabled(self.sample.takeover.tun_active),
+            caption(format!("增强模式 {} / DNS {} / 偏好：{}（不自动启用）", self.tun_status(),
                 enabled(self.sample.takeover.dns_enabled), self.preference.map(desktop::Preference::label).unwrap_or("读取失败"))),
         ];
         if tun_client::installed() {
@@ -3813,7 +3920,7 @@ impl Dashboard {
                     match self.sample.takeover.network_scope.as_str() {
                         "standard" => "标准", "loopback_sandbox" => "仅限回环", other => other,
                     },
-                    enabled(self.sample.takeover.tun_active)
+                    self.tun_status()
                 )),
             ]),
             panel(column![
@@ -3864,6 +3971,34 @@ mod source_tests {
         assert_eq!(ProxyLease::Off.scope(true, Some(true)), "增强模式");
         assert_eq!(ProxyLease::Active.scope(true, None), "系统代理");
         assert_eq!(ProxyLease::Unconfirmed.scope(true, None), "系统代理未确认");
+    }
+
+    #[test]
+    fn local_only_supersedes_an_inflight_handoff_even_with_a_queued_receipt() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut handoff = TunHandoff::Waiting(AfterTun::Disconnect, rx);
+        assert!(matches!(handoff.poll(), Ok(None)));
+        assert!(!handoff.idle());
+        tx.send(()).unwrap();
+        handoff.cancel_target();
+        handoff.cancel_target();
+        assert!(matches!(handoff.poll(), Ok(Some(AfterTun::Local))));
+        assert!(handoff.idle());
+        assert!(matches!(handoff.poll(), Ok(None)));
+    }
+
+    #[test]
+    fn failed_release_discards_the_target_and_recheck_only_returns_local() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut handoff = TunHandoff::Waiting(AfterTun::Disconnect, rx);
+        drop(tx);
+        assert!(handoff.poll().is_err());
+        assert!(!handoff.idle());
+        assert!(matches!(handoff.poll(), Ok(None)));
+        let (check, rx) = tokio::sync::oneshot::channel();
+        handoff = TunHandoff::Waiting(AfterTun::Local, rx);
+        check.send(()).unwrap();
+        assert!(matches!(handoff.poll(), Ok(Some(AfterTun::Local))));
     }
 
     #[test]
