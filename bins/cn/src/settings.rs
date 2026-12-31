@@ -214,11 +214,34 @@ fn profile_record(path: &Path, source: &Path) -> bool {
         && [b".sync.json".as_slice(), b".bak"].iter().any(|suffix| same(&name[profile.len()..], suffix))
 }
 
+// The subscription, global defaults and writable settings can live on
+// different volumes. Matching paths and bytes do not identify those volumes.
+#[derive(PartialEq)]
+struct InputDirectories {
+    local: [u64; 2],
+    source: [u64; 2],
+    global: Option<[u64; 2]>,
+}
+
+impl InputDirectories {
+    fn capture(path: &Path, source: &Path, shared: Option<&Path>) -> io::Result<Self> {
+        let local = crate::parent_id(path)?;
+        let origin = if source.parent() == path.parent() { local } else { crate::parent_id(source)? };
+        let global = match shared {
+            None => None,
+            Some(p) if p.parent() == path.parent() => Some(local),
+            Some(p) if p.parent() == source.parent() => Some(origin),
+            Some(p) => Some(crate::parent_id(p)?),
+        };
+        Ok(Self { local, source: origin, global })
+    }
+}
+
 struct Edit<'a> {
     input: &'a Input,
     source: PathBuf,
     path: PathBuf,
-    directory: [u64; 2],
+    directories: InputDirectories,
     existing: bool,
     original: Value,
     bytes: Vec<u8>,
@@ -232,7 +255,6 @@ impl<'a> Edit<'a> {
     fn open(input: &'a Input) -> Result<Self, String> {
         let source = fs::canonicalize(&input.profile).map_err(|_| "cannot open profile")?;
         let path = destination(&input.settings_file).map_err(|_| "invalid settings path")?;
-        let directory = crate::parent_id(&path).map_err(|_| "invalid settings directory")?;
         // Profile sync places both records beside the user-supplied path, which
         // can itself be an alias. Neither name is available for a settings file.
         if profile_record(&path, &source) || profile_record(&path, &destination(&input.profile).map_err(|_| CONFLICT)?) {
@@ -243,6 +265,8 @@ impl<'a> Edit<'a> {
         }
         let global_path = input.global_settings_file.as_deref().map(fs::canonicalize).transpose()
             .map_err(|_| "cannot open global settings")?;
+        let directories = InputDirectories::capture(&path, &source, global_path.as_deref())
+            .map_err(|_| "invalid settings directory")?;
         let global_lock = if let Some(shared) = &global_path {
             if *shared == source || *shared == path || fs::canonicalize(&path).is_ok_and(|p| p == *shared) {
                 return Err("global settings must use a separate file".into());
@@ -254,7 +278,7 @@ impl<'a> Edit<'a> {
         let original = local_or_empty(&path)?;
         let bytes = profile_bytes(&input.profile)?;
         let global = input.global()?;
-        Ok(Self { input, source, path, directory, existing, original, bytes, global, global_path, _lock: lock, _global_lock: global_lock })
+        Ok(Self { input, source, path, directories, existing, original, bytes, global, global_path, _lock: lock, _global_lock: global_lock })
     }
 
     fn revision(&self, local: &Value) -> String {
@@ -267,9 +291,9 @@ impl<'a> Edit<'a> {
 
     fn check_locations(&self) -> Result<(), String> {
         if destination(&self.input.settings_file).map_err(|_| CONFLICT)? != self.path
-            || crate::parent_id(&self.path).map_err(|_| CONFLICT)? != self.directory
             || fs::canonicalize(&self.input.profile).map_err(|_| CONFLICT)? != self.source
-            || self.input.global_settings_file.as_deref().map(fs::canonicalize).transpose().map_err(|_| CONFLICT)? != self.global_path {
+            || self.input.global_settings_file.as_deref().map(fs::canonicalize).transpose().map_err(|_| CONFLICT)? != self.global_path
+            || InputDirectories::capture(&self.path, &self.source, self.global_path.as_deref()).map_err(|_| CONFLICT)? != self.directories {
             return Err(CONFLICT.into());
         }
         Ok(())
