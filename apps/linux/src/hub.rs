@@ -466,7 +466,9 @@ impl Dashboard {
         }
         let status: Element<'_, Message> = if expanded {
             // Give the scope and both live rates separate lines within the 36px track.
-            let scope = text(format!("{} │ {}", self.connection_state(), self.takeover_scope())).size(12);
+            let state = if self.guard_reading() == Some(cn_client::RuntimeGuard::Blocked) { "内核已阻断" }
+                else { self.connection_state() };
+            let scope = text(format!("{state} │ {}", self.takeover_scope())).size(12);
             let t = &self.sample.traffic;
             let mut rates = row![].align_y(Center).spacing(4);
             if t.history.is_empty() {
