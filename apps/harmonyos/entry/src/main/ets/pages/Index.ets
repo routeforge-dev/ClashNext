@@ -27,6 +27,7 @@ import { DnsRequest } from '../DnsQuery';
 import { READ_CAPTURE, REQUEST_REPLY, RequestInspector, RequestReply, RequestSample, START_CAPTURE, STOP_CAPTURE,
   requestDetail, requestStatus } from '../RequestCapture';
 import taskpool from '@ohos.taskpool';
+import systemDateTime from '@ohos.systemDateTime';
 import { certificateWorker, PrivateSyncFiles, remoteModuleWorker, rewriteWorker, SyncRequest, syncWorker } from '../ProfileSync';
 import { SyncOutcome, SyncSlot } from '../SyncSlot';
 import { CertificateView, LocalCertificate } from '../LocalCertificate';
@@ -480,7 +481,8 @@ struct Index {
   @State feedback: string = '';
   @State showTools: boolean = false;
   @State certificate: CertificateView = new CertificateView();
-  private certificates: LocalCertificate = new LocalCertificate();
+  private certificates: LocalCertificate = new LocalCertificate(() => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP));
+  private certificateTask?: taskpool.Task;
   @State dns: DnsSettings = new DnsSettings();
   @State dnsReady: boolean = false;
   @State dnsLocked: boolean = true;
@@ -4881,11 +4883,22 @@ struct Index {
 
   private resetCertificate(): void {
     this.certificates.reset((view: CertificateView) => { this.certificate = view; });
+    const task = this.certificateTask;
+    this.certificateTask = undefined;
+    if (task) {
+      // Completion can win the race with dismissal. reset also discards its reply.
+      try { taskpool.cancel(task); } catch (error) { return; }
+    }
   }
 
-  private async certificateRequest(request: string): Promise<string> {
-    const task = new taskpool.Task(certificateWorker, this.context.filesDir, request);
-    return await taskpool.execute(task) as string;
+  private async certificateRequest(request: string, opened: number): Promise<string> {
+    const task = new taskpool.Task(certificateWorker, this.context.filesDir, request, opened);
+    this.certificateTask = task;
+    try {
+      return await taskpool.execute(task) as string;
+    } finally {
+      if (this.certificateTask === task) this.certificateTask = undefined;
+    }
   }
 
   private reviewCertificate(): void {
@@ -4897,7 +4910,7 @@ struct Index {
       cancel: () => this.certificates.cancel(review),
       primaryButton: { value: '取消', action: () => this.certificates.cancel(review) },
       secondaryButton: { value: '确认' + this.certificate.action, action: () => {
-        this.certificates.confirm(review, (request: string) => this.certificateRequest(request),
+        this.certificates.confirm(review, (request: string, opened: number) => this.certificateRequest(request, opened),
           (view: CertificateView) => { this.certificate = view; });
       } }
     });
@@ -4915,7 +4928,7 @@ struct Index {
           .wordBreak(WordBreak.BREAK_ALL).fontColor($r('app.color.ink'))
       }
       EfAction({ label: '刷新证书状态', actionEnabled: !this.certificate.busy, onPress: () => {
-        this.certificates.refresh((request: string) => this.certificateRequest(request),
+        this.certificates.refresh((request: string, opened: number) => this.certificateRequest(request, opened),
           (view: CertificateView) => { this.certificate = view; });
       } })
       if (this.certificate.action) {

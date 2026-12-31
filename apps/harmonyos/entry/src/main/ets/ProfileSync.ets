@@ -1,4 +1,7 @@
 import fs from '@ohos.file.fs';
+import systemDateTime from '@ohos.systemDateTime';
+import taskpool from '@ohos.taskpool';
+import { certificateCurrent } from './LocalCertificate';
 import util from '@ohos.util';
 import core from 'libclashnext.so';
 import { decodeText, encodeText, moduleProfile, readProfile, replaceFile, revisionOf } from './Profile';
@@ -6,9 +9,13 @@ import { SyncFiles, syncStatus } from './SyncSlot';
 import { reviewRewrites } from './SourceEdit';
 
 @Concurrent
-export function certificateWorker(filesDir: string, request: string): string {
+export function certificateWorker(filesDir: string, request: string, opened: number): string {
   // Module-private storage, not distributedFilesDir. No BackupExtensionAbility is registered.
   if (!fs.lstatSync(filesDir).isDirectory()) throw new Error('directory');
+  if (request !== '{"op":"status"}' && (taskpool.Task.isCanceled() ||
+    !certificateCurrent(opened, systemDateTime.getUptime(systemDateTime.TimeType.STARTUP)))) {
+    return '{"status":"expired"}';
+  }
   return core.manageCa(filesDir + '/local-certificate', encodeText(request));
 }
 

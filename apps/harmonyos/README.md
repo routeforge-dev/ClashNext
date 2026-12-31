@@ -28,6 +28,8 @@ In **流量明细 → 今日**, a dashed box means **未采样** (no sample), a 
 
 **本机证书** checks the fingerprint, key protection and identity again after creation. If the result is **操作未确认**, refresh and review it; an unsafe certificate can still be revoked. Creation does not install or trust a certificate. Revocation does not remove trust previously granted in system settings.
 
+Confirm within 60 seconds, including time in sleep or waiting for the worker. Leaving the panel discards the review. If it expires, refresh and check the identity again before changing it.
+
 **首页 → 路由模式**, **策略** and **配置 → 工具与设置** share one local routing preference. Tap **打开路由策略** on the service card to open the same controls. Disconnect the VPN, choose 规则, 全局, 直连 or 继承 and confirm the preview. Inheritance removes only the mode override. The preference survives restarts and applies across profiles without editing or syncing the subscription. A version conflict requires a fresh review. The next connection still requires normal system authorization; only a fresh extension sample supplies the running mode.
 
 Tap **刷新** on the service card to reread the last result. **已刷新** confirms that this read returned a dated outcome or a still-valid sample, not VPN authorization. **取消** stops waiting without changing the VPN. If the card receives no matching reply within seven seconds, tap **重试**. Automatic updates cannot turn a failed, empty or expired read into a successful refresh.

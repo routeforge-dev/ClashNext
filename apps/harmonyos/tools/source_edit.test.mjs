@@ -15,7 +15,7 @@ import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
 import { cardDisplay, cardPolicy, MAX_AGE, publicationPhase, releasePhase, vpnReply } from '../entry/src/main/ets/ConnectionState.ts';
 import { CardRefresh } from '../entry/src/main/ets/widget/CardRefresh.ts';
 import { SyncSlot, syncStatus } from '../entry/src/main/ets/SyncSlot.ts';
-import { LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
+import { certificateCurrent, LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
 import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
 import { checkAddress, SubscriptionBody, SUBSCRIPTION_LIMIT, REFRESH_INTERVAL, Subscriptions } from '../entry/src/main/ets/Subscriptions.ts';
 import { captureState, RequestInspector, requestDetail, requestReply, requestStatus,
@@ -994,7 +994,7 @@ test('VPN request projection is bounded, never reads private fields and rechecks
 const readyCa = fingerprint_sha256 => ({ status: 'ready', fingerprint_sha256, key_protected: true, identity_valid: true });
 
 test('HarmonyOS local CA: explicit creation, cancel, fingerprint-bound revoke and recreation with readback', async () => {
-  const ca = new LocalCertificate();
+  const ca = new LocalCertificate(() => 1000);
   const first = 'a'.repeat(64);
   const second = 'b'.repeat(64);
   let view;
@@ -1029,13 +1029,69 @@ test('HarmonyOS local CA: explicit creation, cancel, fingerprint-bound revoke an
   assert.match(view.message, /操作未确认.*私钥未受保护.*请勿信任/);
 });
 
+test('HarmonyOS local CA: 59999 ms, deadline, clock regression, queue delay and stale approvals', async () => {
+  const initial = { status: 'uninitialized' };
+  const ready = readyCa('a'.repeat(64));
+  const revoked = { status: 'revoked', revoked_sha256: ready.fingerprint_sha256 };
+  for (const [before, after] of [[initial, ready], [ready, revoked], [revoked, readyCa('b'.repeat(64))]]) {
+    let now = 1000;
+    const ca = new LocalCertificate(() => now);
+    let view;
+    const display = state => { view = state; };
+    const status = async () => JSON.stringify(before);
+    for (const elapsed of [60000, 60001, -1, NaN]) {
+      now = 1000;
+      await ca.refresh(status, display);
+      const review = ca.review();
+      assert.match(review.message, /60 秒/);
+      now += elapsed;
+      let dispatched = false;
+      await ca.confirm(review, async () => { dispatched = true; return status(); }, display);
+      assert.equal(dispatched, false);
+      assert.match(view.message, /过期/);
+      assert.equal(ca.review(), null);
+      now = 1000;
+      await ca.confirm(review, async () => { dispatched = true; return status(); }, display);
+      assert.equal(dispatched, false);
+      assert.match(view.message, /过期/);
+    }
+    await ca.refresh(status, display);
+    const queued = ca.review();
+    let writes = 0;
+    const call = async (text, opened) => {
+      if (JSON.parse(text).op !== 'status') {
+        if (!certificateCurrent(opened, now)) return '{ "status": "expired" }';
+        writes++;
+      }
+      return JSON.stringify(after);
+    };
+    now += 59999;
+    await ca.confirm(queued, (text, opened) => { now++; return call(text, opened); }, display);
+    assert.equal(writes, 0);
+    assert.match(view.message, /过期/);
+    await ca.refresh(status, display);
+    const abandoned = ca.review();
+    ca.reset(display);
+    await ca.confirm(abandoned, call, display);
+    assert.equal(writes, 0);
+    await ca.refresh(status, display);
+    const fresh = ca.review();
+    now += 59999;
+    await ca.confirm(fresh, call, display);
+    await ca.confirm(fresh, call, display);
+    assert.equal(writes, 1);
+    assert.equal(view.fingerprint, after.fingerprint_sha256 ?? after.revoked_sha256);
+    assert.doesNotMatch(view.message, /未确认|过期/);
+  }
+});
+
 test('HarmonyOS local CA: both creation and readback must confirm a protected identity even at the same fingerprint', async () => {
   const hash = 'd'.repeat(64);
   const ready = readyCa(hash);
   for (const field of ['key_protected', 'identity_valid']) {
     const unsafe = { ...ready, [field]: false };
     for (const [reply, status] of [[ready, unsafe], [unsafe, ready], [unsafe, unsafe], [ready, ready]]) {
-      const ca = new LocalCertificate();
+      const ca = new LocalCertificate(() => 1000);
       let view;
       const display = next => { view = next; };
       await ca.refresh(async () => '{"status":"uninitialized"}', display);
@@ -1048,7 +1104,7 @@ test('HarmonyOS local CA: both creation and readback must confirm a protected id
 });
 
 test('HarmonyOS local CA: replacement rejects old review, conflict requires new consent, late responses ignored', async () => {
-  const ca = new LocalCertificate();
+  const ca = new LocalCertificate(() => 1000);
   const first = '1'.repeat(64);
   const second = '2'.repeat(64);
   let view;
@@ -1079,7 +1135,7 @@ test('HarmonyOS local CA: replacement rejects old review, conflict requires new 
 });
 
 test('HarmonyOS local CA: reject malformed metadata, hide native errors and block missing revocation identity', async () => {
-  const ca = new LocalCertificate();
+  const ca = new LocalCertificate(() => 1000);
   let view;
   const display = state => { view = state; };
   for (const report of [readyCa('/secret'), readyCa('A'.repeat(64)), { status: 'revoked', revoked_sha256: null },
