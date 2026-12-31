@@ -6,7 +6,8 @@ import picker from '@ohos.file.picker';
 import util from '@ohos.util';
 import { availability, classifiedTotal, COMMAND, Command, ConnectionRow, Group, homePolicyGroup, LIVE, matchingMembers,
   matchingNodes, Member, memberGrid, memberWidth, Snapshot, TUN_V4, TUN_V6, View } from '../Live';
-import { EMPTY, fresh, MAX_AGE, publicationPhase, VpnPublication, vpnReply } from '../ConnectionState';
+import { EMPTY, fresh, GUARD_BLOCKED, GUARD_NOTICE, guardStatus, MAX_AGE, publicationPhase,
+  VpnPublication, vpnReply } from '../ConnectionState';
 import { CardPublisher } from '../form/CardPublisher';
 import { Bar, DailyWindow, Day, DnsMatrix, PathHop, PathSpan, PathSummary, ResultRow, Ring, RuleHit, Slice, TrafficChart,
   byteSummary, byteTotal, bytesLabel, clock, hasEnhancements, hitRanking, localDate, matchesRule, pathLabel, regionColor,
@@ -2741,8 +2742,17 @@ struct Index {
     return !!this.view || this.observedPhase === '断开失败' || this.vpnAction === '正在断开';
   }
 
+  private guardReading(): string {
+    return guardStatus(this.view, this.observedPhase, this.vpnAction, Date.now());
+  }
+
+  private vpnReading(): string {
+    return vpnObservation(this.vpnAction, !!this.vpnError, this.view, this.dnsLocked, this.guardReading() === GUARD_BLOCKED);
+  }
+
   private vpnStatus(): string {
     if (this.vpnError) return this.disconnecting() ? '断开失败' : '连接失败';
+    if (!this.vpnAction && this.guardReading() === GUARD_BLOCKED) return '内核已阻断';
     return this.vpnAction || (this.observedPhase === '连接失败' ? '未连接' : this.observedPhase);
   }
 
@@ -3091,6 +3101,7 @@ struct Index {
         if (size > 0) this.terminalSize = Math.min(187, size);
       })
       if (this.vpnError) { this.homeNotice('出错', this.vpnError, $r('app.color.ink')) }
+      if (this.guardReading() === GUARD_BLOCKED) { this.homeNotice('阻断', GUARD_NOTICE, $r('app.color.ink')) }
       if (this.view?.historyNote) { Detail({ value: this.view.historyNote }) }
       if (!this.view && (!this.imported || this.sampleOnly || this.editing)) {
         Button({ type: ButtonType.Normal }) {
@@ -3490,7 +3501,10 @@ struct Index {
           Span('// CURRENT POLICY / ').fontFamily(DISPLAY).letterSpacing(1.5)
           Span('当前策略').fontFamily(BODY)
         }.fontSize(11).fontWeight(FontWeight.Bold).fontColor($r('app.color.policies_text'))
-        if (this.view?.mode === 'direct') {
+        if (this.guardReading() === GUARD_BLOCKED) {
+          Text('内核已阻断流量（含直连）').fontFamily(BODY).fontSize(17).fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.ink'))
+        } else if (this.view?.mode === 'direct') {
           Row({ space: 5 }) {
             Row().width(8).height(8).backgroundColor(series(policyColor('DIRECT'))).accessibilityLevel('no')
             Text('直连  ›  DIRECT')
@@ -3620,7 +3634,7 @@ struct Index {
         Detail({ value: `今日流量 │ ${this.traffic.summary}` })
         if (this.view?.history && this.view?.daily) { this.trafficLink() }
         this.distribution(this.view?.classified ?? [], classifiedTotal(this.view?.classified ?? []))
-        Detail({ value: vpnObservation(this.vpnAction, !!this.vpnError, this.view, this.dnsLocked) })
+        Detail({ value: this.vpnReading() })
       }.alignItems(HorizontalAlign.Start).panel()
       Column({ space: 10 }) {
         SectionTitle({ title: '最近一次扩展观测', label: 'LATEST EXTENSION SAMPLE', category: 'DIAGNOSTICS' })
@@ -5667,6 +5681,17 @@ struct Index {
   }
 
   @Builder
+  vpnReadback() {
+    Detail({ value: this.vpnReading() })
+    if (this.guardReading() === GUARD_BLOCKED) {
+      this.homeNotice('阻断', GUARD_NOTICE, $r('app.color.ink'))
+    } else {
+      Detail({ value: '内核故障阻断：' + this.guardReading() })
+    }
+    Detail({ value: '增强模式和严格路由不提供系统级断网保护。应用退出或 VPN 断开后，系统可能直连。' })
+  }
+
+  @Builder
   settingsPanel() {
     Column({ space: 12 }) {
       SectionTitle({ title: '外观与版本', label: 'APPEARANCE', category: 'SETTINGS' })
@@ -5689,7 +5714,7 @@ struct Index {
         Span(`${TUN_V4} / ${TUN_V6}`).fontFamily(CODE)
       }.fontSize(14).fontColor($r('app.color.secondary'))
       Detail({ value: '范围：整台设备（本应用除外）' })
-      Detail({ value: vpnObservation(this.vpnAction, !!this.vpnError, this.view, this.dnsLocked) })
+      this.vpnReadback()
       this.routingPanel()
       this.dnsPanel()
       this.overridePanel()
@@ -5718,7 +5743,7 @@ struct Index {
       this.dnsLookup()
       Column({ space: 8 }) {
         SectionTitle({ title: '诊断', label: 'DIAGNOSTICS', category: 'DIAGNOSTICS' })
-        Detail({ value: vpnObservation(this.vpnAction, !!this.vpnError, this.view, this.dnsLocked) })
+        this.vpnReadback()
         Text(this.observation).fontFamily(CODE).fontSize(14).fontColor($r('app.color.secondary'))
         Detail({ value: '扩展记录可能早于本次启动。' })
         EfAction({ label: '刷新记录', onPress: () => this.refresh() })

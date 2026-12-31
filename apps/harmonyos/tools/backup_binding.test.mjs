@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { BackupDocuments, PreferenceDocuments } from '../entry/src/main/ets/BackupDocuments.ts';
+import { guardStatus, kernelGuard } from '../entry/src/main/ets/ConnectionState.ts';
 import { DnsSettings, preferenceSelection, PreferenceState } from '../entry/src/main/ets/DnsSettings.ts';
 import { ProfileSession } from '../entry/src/main/ets/SourceEdit.ts';
 
@@ -17,6 +18,35 @@ const fixture = JSON.parse(readFileSync(new URL('../../../fixtures/client-contra
 const bytes = text => new TextEncoder().encode(text).buffer;
 const digest = data => createHash('sha256').update(new Uint8Array(data)).digest('hex');
 const key = bytes(fixture.test_password);
+
+// This host test owns only a prepared Rust TUN handle, never a system VPN or a packet descriptor.
+test('CN26-37-39-HARMONYOS host N-API: preview, prepared TUN guard readback and release without device takeover', () => {
+  const profile = bytes("mode: rule\ndns: {enable: true, nameserver: ['192.0.2.53']}\nrules: ['MATCH,REJECT']\n");
+  const pins = bytes('{}');
+  const preview = JSON.parse(core.selectionPreview(profile, pins));
+  assert.equal(preview.origin, 'live_runtime');
+  assert.equal(preview.takeover.tun_active, false);
+  assert.equal(preview.takeover.proxy_listening, false);
+  assert.deepEqual([preview.takeover.kill_switch, preview.takeover.kill_switch_tripped], [false, false]);
+  assert.equal(kernelGuard(preview.takeover), undefined);
+  assert.throws(() => core.snapshot(), /Native result unavailable/);
+  core.prepare(profile, pins, 1500);
+  try {
+    const sample = JSON.parse(core.snapshot());
+    assert.equal(sample.status, 'ok');
+    assert.equal(sample.origin, 'live_runtime');
+    assert.equal(sample.takeover.tun_active, true);
+    assert.equal(sample.takeover.dns_enabled, true);
+    assert.deepEqual([sample.takeover.kill_switch, sample.takeover.kill_switch_tripped], [false, false]);
+    const guard = kernelGuard(sample.takeover);
+    assert.equal(guard, 'off');
+    const preparing = { session: 'host', phase: '正在连接', sampled: sample.sampled_unix_ms, guard };
+    assert.equal(guardStatus(preparing, preparing.phase, '', preparing.sampled), '无有效采样');
+  } finally {
+    core.stop();
+  }
+  assert.throws(() => core.snapshot(), /Native result unavailable/);
+});
 
 for (const host of ['Windows', 'Linux']) {
   test(`CN36 N-API ${host}: authenticated import, recheck, offline adoption and undo`, async t => {

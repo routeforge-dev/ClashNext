@@ -12,7 +12,8 @@ import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, S
   SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation, vpnBlockMessage, launchFailure,
   stagedVpnBlock, preferenceSelection, PreferenceState } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
-import { cardDisplay, cardPolicy, MAX_AGE, publicationPhase, releasePhase, vpnReply } from '../entry/src/main/ets/ConnectionState.ts';
+import { cardDisplay, CardFrame, cardPolicy, GUARD_NOTICE, guardStatus, MAX_AGE, publicationPhase, releasePhase,
+  vpnReply } from '../entry/src/main/ets/ConnectionState.ts';
 import { CardRefresh } from '../entry/src/main/ets/widget/CardRefresh.ts';
 import { SyncCredentials, SyncSlot, syncStatus } from '../entry/src/main/ets/SyncSlot.ts';
 import { PreferenceCloud, SyncTarget } from '../entry/src/main/ets/PreferenceCloud.ts';
@@ -396,6 +397,75 @@ async function loadLive() {
   try { return await import(live.href); } finally { hooks.deregister(); }
 }
 const { project, describeRoute, homePolicyGroup, matchingMembers, matchingNodes, memberGrid, memberWidth, availability } = await loadLive();
+
+function guardHeartbeat(fields, schema_version = 3) {
+  const snapshot = { schema_version, origin: 'live_runtime', status: 'ok', sampled_unix_ms: sampledAt,
+    takeover: { tun_active: true, dns_enabled: true, proxy_listening: true, ...fields },
+    mode: 'direct', groups: {}, group_order: [], nodes: {}, connections: [], counts: { active_connections: 0 },
+    rule_count: 8, traffic: { bytes_uploaded: 42, bytes_downloaded: 84 } };
+  const view = project(snapshot, 'vpn-session', '', '');
+  view.startedAt = sampledAt - 1000;
+  return JSON.parse(JSON.stringify(view));
+}
+
+test('CN26-37-39-HARMONYOS VPN projection: two strict booleans, DIRECT blocked despite a listening port', () => {
+  for (const schema of [2, 3]) {
+    for (const [kill_switch, kill_switch_tripped, expected] of [
+      [false, false, '未开启'], [true, false, '已开启，尚未阻断'], [true, true, '已阻断'],
+      [false, true, '状态未确认'], [undefined, undefined, '状态未确认'], [undefined, false, '状态未确认'],
+      [true, undefined, '状态未确认'], [false, undefined, '状态未确认'], ['false', false, '状态未确认'],
+      [true, 'true', '状态未确认'], [0, false, '状态未确认'], [true, 1, '状态未确认'],
+      [null, false, '状态未确认'], [true, null, '状态未确认'], [[], false, '状态未确认'], [true, {}, '状态未确认']
+    ]) {
+      const view = guardHeartbeat({ kill_switch, kill_switch_tripped }, schema);
+      assert.equal(guardStatus(view, '已连接', '', sampledAt), expected);
+      assert.equal(CardFrame.forSample(view, sampledAt).blocked, expected === '已阻断');
+      assert.deepEqual([view.mode, view.rules, view.uploaded, view.downloaded], ['direct', 8, 42, 84]);
+      assert.equal(view.takeover, undefined);
+      if (expected === '状态未确认') assert.equal(view.guard, undefined);
+    }
+  }
+  assert.match(GUARD_NOTICE, /本内核.*直连.*已阻断.*排除故障.*手动重置/);
+});
+
+test('CN26-37-39-HARMONYOS guard: preparation, relaunch, expiry, teardown and error precedence', () => {
+  const live = guardHeartbeat({ kill_switch: true, kill_switch_tripped: true });
+  const read = (view, now = sampledAt) => guardStatus(view, '已连接', '', now);
+  assert.equal(read(live, sampledAt + MAX_AGE), '已阻断');
+  assert.equal(read(live, sampledAt + MAX_AGE + 1), '无有效采样');
+  assert.equal(read(live, sampledAt - 1), '无有效采样');
+  assert.equal(read(null), '无有效采样');
+  for (const change of [{ startedAt: undefined }, { startedAt: sampledAt + 1 }, { session: '' }, { phase: '正在断开' }]) {
+    assert.equal(read({ ...live, ...change }), '无有效采样');
+  }
+  assert.equal(guardStatus(live, '已连接', '正在连接', sampledAt), '无有效采样');
+  assert.equal(guardStatus(live, '已连接', '正在断开', sampledAt), '已阻断');
+  assert.equal(guardStatus(live, '未连接', '', sampledAt), '未连接');
+  assert.equal(guardStatus(null, '未连接', '', sampledAt), '未连接');
+  assert.equal(guardStatus(null, '状态未确认', '', sampledAt), '无有效采样');
+  assert.equal(read(guardHeartbeat({ kill_switch: true, kill_switch_tripped: false })), '已开启，尚未阻断');
+  assert.equal(read(guardHeartbeat({})), '状态未确认');
+  assert.match(vpnObservation('', false, { ...live, mtu: 1500 }, true, true), /内核已阻断.*1500/);
+  assert.match(vpnObservation('正在断开', false, live, true, true), /正在断开.*等待系统确认/);
+  assert.match(vpnObservation('', true, live, true, true), /请求失败或超时/);
+});
+
+test('CN26-37-39-HARMONYOS service card: a blocked heartbeat expires and cannot override lifecycle results', () => {
+  const live = guardHeartbeat({ kill_switch: true, kill_switch_tripped: true });
+  const frame = { ...CardFrame.forSample(live, sampledAt), rules: live.rules, policy: '直连', up: '1 B/s', down: '2 B/s' };
+  const last = cardDisplay(JSON.parse(JSON.stringify(frame)), sampledAt + MAX_AGE);
+  assert.equal(last.phase, '内核已阻断');
+  assert.deepEqual([last.policy, last.up, last.down, last.ruleCount], ['未采样', '未采样', '未采样', '8']);
+  assert.equal(last.validUntil, sampledAt + MAX_AGE);
+  assert.equal(cardDisplay(frame, sampledAt + MAX_AGE + 1).phase, '采样已过期');
+  assert.equal(cardDisplay(frame, sampledAt, true).phase, '读取失败');
+  for (const phase of ['未连接', '正在连接', '正在断开', '断开失败', '连接失败']) {
+    assert.equal(cardDisplay({ ...frame, phase }, sampledAt).phase, phase);
+  }
+  for (const blocked of [false, undefined, 'true', 1]) {
+    assert.equal(cardDisplay({ ...frame, blocked }, sampledAt).phase, '已连接');
+  }
+});
 
 test('Home and the card follow rule groups, never a synthetic GLOBAL or a stale group from another mode', () => {
   const group = name => ({ name, kind: 'select', all: ['DIRECT'], now: 'DIRECT' });
