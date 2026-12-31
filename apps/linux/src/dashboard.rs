@@ -948,12 +948,12 @@ struct Dashboard {
     service_starting: bool,
     proxy_backend: system_proxy::Backend,
     proxy: ProxyLease,
-    proxy_port: Option<u16>,
     proxy_check: Option<Arc<()>>,
     handoff: TunHandoff,
     proxy_confirm: bool,
     tun_confirm: bool,
     tun: Option<tun_client::Session>,
+    reservation: Option<system_proxy::Reservation>,
     takeover_inbox: Option<desktop::TakeoverInbox>,
     proxy_note: String,
 }
@@ -1068,12 +1068,12 @@ pub fn run(
                 service_starting: false,
                 proxy_backend,
                 proxy,
-                proxy_port: None,
                 proxy_check: None,
                 handoff: TunHandoff::Idle,
                 proxy_confirm: false,
                 tun_confirm: false,
                 tun: None,
+                reservation: None,
                 takeover_inbox: desktop::TakeoverInbox::bind(),
                 proxy_note,
             };
@@ -1142,24 +1142,34 @@ impl Dashboard {
         }
     }
 
+    fn reserve_takeover(&mut self) -> Option<system_proxy::Reservation> {
+        if let Some(owner) = self.reservation.take() { return Some(owner); }
+        match system_proxy::default_journal().and_then(system_proxy::Reservation::claim) {
+            Ok(owner) => Some(owner),
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::AlreadyExists { self.proxy = ProxyLease::Unconfirmed; }
+                self.proxy_note = format!("未能接管：{e}。");
+                None
+            }
+        }
+    }
+
     fn enable_system_proxy(&mut self, confirmed: Option<&system_proxy::DesktopSnapshot>) {
         let Some(port) = self.listener_port() else {
             self.proxy_note = "本地端口未在监听，无法启用系统代理。".into();
             return;
         };
-        let result = system_proxy::default_journal().and_then(|journal| match confirmed {
-            Some(snapshot) => system_proxy::acquire_checked(&system_proxy::SystemRunner, self.proxy_backend, port, &journal, Some(snapshot)),
-            None => system_proxy::acquire(&system_proxy::SystemRunner, self.proxy_backend, port, &journal),
-        });
-        match result {
+        let Some(mut owner) = self.reserve_takeover() else { return; };
+        match owner.install(&system_proxy::SystemRunner, self.proxy_backend, port, confirmed) {
             Ok(()) => {
                 self.proxy = ProxyLease::Active;
-                self.proxy_port = Some(port);
+                self.reservation = Some(owner);
                 self.proxy_note =
                     format!("已把系统代理指向 127.0.0.1:{port}，断开或退出时恢复原设置。");
             }
             Err(e) => {
-                if system_proxy::default_journal().and_then(|path| path.try_exists()).unwrap_or(true) {
+                if owner.pending() {
+                    self.reservation = Some(owner);
                     self.proxy = ProxyLease::Unconfirmed;
                     self.proxy_note = format!("启用失败：{e}。请检查系统设置，选择仅本地端口重试恢复。");
                 } else {
@@ -1172,17 +1182,18 @@ impl Dashboard {
 
     // External changes can relinquish the lease, but must not authorize
     // switching straight into another takeover on an old confirmation.
-    fn drop_system_proxy(&mut self) -> bool {
+    fn drop_system_proxy(&mut self, switching_to_tun: bool) -> bool {
         if self.proxy == ProxyLease::Off { return true; }
         self.proxy_check = None;
-        let lease = self.proxy_port.map(|port| (self.proxy_backend, port));
-        let result = system_proxy::default_journal()
-            .and_then(|journal| system_proxy::release_current(&system_proxy::SystemRunner, &journal, lease));
+        let result = match &mut self.reservation {
+            Some(owner) => owner.restore(&system_proxy::SystemRunner),
+            None => system_proxy::default_journal().and_then(|path| system_proxy::release(&system_proxy::SystemRunner, &path)),
+        };
+        let restored = matches!(result, Ok(system_proxy::Release::Restored));
         self.proxy = if result.is_ok() {
-            self.proxy_port = None;
+            if !switching_to_tun || !restored { self.reservation = None; }
             ProxyLease::Off
         } else { ProxyLease::Unconfirmed };
-        let restored = matches!(result, Ok(system_proxy::Release::Restored));
         self.proxy_note = match result {
             Ok(system_proxy::Release::Clean) => "未找到恢复记录，请检查桌面代理设置。".into(),
             Ok(system_proxy::Release::Skipped) => "系统代理在使用期间被修改过，已保留当前设置。".into(),
@@ -1238,7 +1249,7 @@ impl Dashboard {
             self.proxy_note = "本地端口已断开，已取消系统代理请求。".into();
         }
         if self.proxy == ProxyLease::Active && self.listener_port().is_none() {
-            self.drop_system_proxy();
+            self.drop_system_proxy(false);
         }
         if (self.tun.is_some() || self.tun_confirm) && !self.listener_running() {
             self.proxy_confirm = false;
@@ -1357,14 +1368,19 @@ impl Dashboard {
                 if self.can_request_proxy() && self.listener_port() == Some(port) {
                     self.enable_system_proxy(Some(&before));
                 } else {
+                    self.reservation = None;
                     self.proxy_note = "增强模式已退出，当前状态已变化，未启用系统代理。".into();
                 }
             }
             Ok(Some(AfterTun::Disconnect)) => {
+                self.reservation = None;
                 self.proxy_note = "增强模式已退出。".into();
                 jobs.push(self.update(Message::Listener(false)));
             }
-            Ok(Some(AfterTun::Local)) => self.proxy_note = "已确认增强模式退出。".into(),
+            Ok(Some(AfterTun::Local)) => {
+                self.reservation = None;
+                self.proxy_note = "已确认增强模式退出。".into();
+            }
             Err(()) => self.proxy_note = "未确认路由和 DNS 已回收，请检查增强模式服务，再选择仅本地端口核对。".into(),
             Ok(None) => (),
         }
@@ -1961,7 +1977,7 @@ impl Dashboard {
                     }
                     TunHandoff::Waiting(..) => self.handoff.cancel_target(),
                     TunHandoff::Idle if self.tun.is_some() => self.stop_tun(AfterTun::Local),
-                    TunHandoff::Idle => { self.drop_system_proxy(); }
+                    TunHandoff::Idle => { self.drop_system_proxy(false); }
                 }
             }
             Message::RequestTun | Message::RequestProxy if !self.handoff.idle() || self.disconnect_confirm || self.proxy_confirm || self.tun_confirm => {}
@@ -1994,13 +2010,15 @@ impl Dashboard {
                     self.proxy_note = error.into();
                     return Task::none();
                 }
-                if !self.drop_system_proxy() { return Task::none(); }
+                if !self.drop_system_proxy(true) { return Task::none(); }
+                let Some(owner) = self.reserve_takeover() else { return Task::none(); };
                 let selected = self.runtime.manual_selections().into_iter().collect();
                 match tun_client::Session::connect(&self.config, self.runtime.routing_mode(), selected) {
                     Ok(session) => {
                         self.query.invalidate();
                         self.expire_requests();
                         self.tun = Some(session);
+                        self.reservation = Some(owner);
                         self.trace.clear();
                         self.proxy_note = "正在等待增强模式服务就绪…".into();
                     }
@@ -2015,7 +2033,7 @@ impl Dashboard {
                     self.proxy_confirm = false;
                     if !self.handoff.idle() { return Task::none(); }
                     // Never leave the desktop pointing at a closed port.
-                    self.drop_system_proxy();
+                    self.drop_system_proxy(false);
                     if self.proxy != ProxyLease::Off { return Task::none(); }
                 }
                 if enable {
@@ -2882,7 +2900,7 @@ impl Dashboard {
             Message::Quit => {
                 self.proxy_confirm = false;
                 self.tun_confirm = false;
-                self.drop_system_proxy();
+                self.drop_system_proxy(false);
                 if self.proxy == ProxyLease::Off || !self.listener_running() { return iced::exit(); }
                 return self.update(Message::Page(Page::Status));
             }
