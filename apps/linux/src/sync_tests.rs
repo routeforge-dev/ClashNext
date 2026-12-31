@@ -444,6 +444,54 @@ async fn linux_preferences_preserve_manual_pins_recheck_ciphertext_and_undo_offl
 }
 
 #[tokio::test]
+async fn linux_preferences_require_a_fresh_review_after_replacing_the_storage_directory() {
+    use preferences::{Plan, Reply};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let media = root.join("media");
+    let first = root.join("first");
+    let second = root.join("second");
+    fs::create_dir(&media).unwrap();
+    let path = media.join("prefs.cns");
+    let mut form = Fields::default();
+    form.provider = Provider::File;
+    form.change(0, path.to_str().unwrap().into());
+    form.change(7, PASS.into());
+    let settings = root.join("dns-overrides.json");
+    let review = |op| {
+        let mut local = session(root, B);
+        local.settings = dns::Settings::read(&settings).unwrap();
+        Plan::review(local, vec!["mode".into()], &form, op, None).unwrap()
+    };
+    fs::write(&settings, br#"{"mode":"global"}"#).unwrap();
+    let push = review(Operation::Push);
+    let old_output = form.connect(Operation::Push).unwrap().vault;
+    fs::rename(&media, &first).unwrap();
+    fs::create_dir(&media).unwrap();
+    assert!(push.prepare(&form).is_err());
+    let bytes = cn_sync::encrypt(A, PASS.as_bytes()).unwrap();
+    assert!(old_output.put(&bytes, None).is_err());
+    assert!(!path.exists() && !first.join("prefs.cns").exists());
+    assert!(matches!(review(Operation::Push).prepare(&form), Ok(Reply::Uploaded)));
+
+    let original = br#"{"mode":"rule","mixed-port":7201}"#;
+    fs::write(&settings, original).unwrap();
+    let pull = review(Operation::Pull);
+    let old_input = form.connect(Operation::Pull).unwrap().vault;
+    fs::rename(&media, &second).unwrap();
+    fs::create_dir(&media).unwrap();
+    fs::copy(second.join("prefs.cns"), &path).unwrap();
+    assert!(old_input.get().is_err());
+    assert!(pull.prepare(&form).is_err());
+    assert_eq!(fs::read(&settings).unwrap(), original);
+    let fresh = review(Operation::Pull);
+    let Reply::Prepared(stage) = fresh.prepare(&form).unwrap() else { panic!("missing import") };
+    let adopted = fresh.commit(&stage).unwrap();
+    assert_eq!(adopted.settings.mode, Some(cn_ir::model::RoutingMode::Global));
+    assert_eq!(adopted.config.port, 7201);
+}
+
+#[tokio::test]
 async fn linux_preferences_desktop_files_reject_swaps_and_undo_only_aaaa_without_media() {
     use preferences::{Plan, Reply};
     let mut fixture: serde_json::Value = serde_json::from_str(include_str!("../../../fixtures/client-contract/backup/preferences.json")).unwrap();
@@ -643,8 +691,8 @@ async fn linux_sync_file_creation_restore_recheck_and_detached_undo() {
     form.change(0, path.to_str().unwrap().to_owned());
     form.change(7, PASS.into());
     let tx = |profile, op| Transaction::open(session(root, profile), form.target().unwrap(), op).unwrap();
-    let export = form.connect(Operation::Push).unwrap();
-    let restore = form.connect(Operation::Pull).unwrap();
+    let export = form.connect(Operation::Push).unwrap().vault;
+    let restore = form.connect(Operation::Pull).unwrap().vault;
     let initial = tx(A, Operation::Push);
     let store = initial.store.clone();
     assert!(matches!(initial.transfer(&*export, PASS.as_bytes()), Ok(Outcome::Note(file::SAVED))));

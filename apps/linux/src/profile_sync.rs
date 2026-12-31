@@ -80,6 +80,11 @@ struct Target {
     settings: Settings,
 }
 
+struct Connection {
+    vault: Box<dyn RemoteVault>,
+    directory: Option<file::DirectoryId>,
+}
+
 impl Fields {
     fn clear_auth(&mut self) {
         for index in [1, 5, 6, 7] { self.values[index].zeroize(); }
@@ -131,27 +136,29 @@ impl Fields {
             settings: Settings { provider: args[0].into(), path, enabled: true, credential_ref: credential_ref.into() } })
     }
 
-    fn connect(&self, op: Operation) -> Result<Box<dyn RemoteVault>, &'static str> {
+    fn connect(&self, op: Operation) -> Result<Connection, &'static str> {
         let [url, user, region, bucket, key, id, secret, password] = &self.values;
         if !(1..=cn_sync::MAX_PASSWORD_LEN).contains(&password.len()) { return Err("请输入独立同步加密口令，最多 1024 字节。"); }
         if self.provider == Provider::File {
-            return Ok(Box::new(file::Backup::open(url, op == Operation::Push)?));
+            let backup = file::Backup::open(url, op == Operation::Push)?;
+            return Ok(Connection { directory: Some(backup.directory_id), vault: Box::new(backup) });
         }
         if secret.is_empty() { return Err(AUTH); }
         #[cfg(test)]
         let roots = self.roots.clone().unwrap_or_else(webpki_roots);
         #[cfg(not(test))]
         let roots = webpki_roots();
-        if self.provider == Provider::S3 {
+        let vault: Box<dyn RemoteVault> = if self.provider == Provider::S3 {
             let region = region.trim();
             let origin = if url.trim().is_empty() { format!("https://s3.{region}.amazonaws.com") } else { url.trim().to_owned() };
             let client = S3Client::with_roots(&origin, region, bucket.trim(), key.trim(), self.path_style,
                 id.clone(), secret.clone(), roots).map_err(|_| ADDRESS)?;
-            Ok(Box::new(client))
+            Box::new(client)
         } else {
             let auth = WebDavAuth::basic(user.trim(), secret).map_err(|_| AUTH)?;
-            Ok(Box::new(WebDavClient::with_roots(url.trim(), Some(auth), roots).map_err(|_| ADDRESS)?))
-        }
+            Box::new(WebDavClient::with_roots(url.trim(), Some(auth), roots).map_err(|_| ADDRESS)?)
+        };
+        Ok(Connection { vault, directory: None })
     }
 }
 
@@ -558,7 +565,7 @@ async fn run(session: Session, fields: Fields, op: Operation) -> Result<Arc<Outc
     worker(move || {
         let tx = Transaction::open(session, fields.target()?, op)?;
         if op.offline() { return tx.offline(); }
-        tx.transfer(&*fields.connect(op)?, fields.values[7].as_bytes())
+        tx.transfer(&*fields.connect(op)?.vault, fields.values[7].as_bytes())
     }).await
 }
 

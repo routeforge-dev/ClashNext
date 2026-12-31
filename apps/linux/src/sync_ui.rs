@@ -122,7 +122,7 @@ impl Dashboard {
                 return Task::perform(worker(move || {
                     let remote = fields.map(|fields| {
                         if fields.target()?.id != candidate.tx.target.id { return Err(STALE); }
-                        fields.connect(Operation::Pull)
+                        Ok(fields.connect(Operation::Pull)?.vault)
                     }).transpose()?;
                     candidate.prepare(&review, remote.as_deref())
                 }), move |result| Message::Sync(Event::Prepared(nonce.clone(), result)));

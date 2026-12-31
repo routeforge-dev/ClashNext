@@ -49,6 +49,7 @@ pub(in crate::dashboard) enum Reply {
 struct Target {
     id: String,
     label: String,
+    directory: Option<file::DirectoryId>,
     revision: Option<(Etag, [u8; 32])>,
 }
 
@@ -106,8 +107,8 @@ impl Plan {
             let (id, label) = object_id(fields)?;
             let local = session.settings.preference_values(&keys);
             if op == Operation::Push { Preferences::select(&local, &keys).map_err(|_| MISSING)?; }
-            let remote = fields.connect(op)?;
-            let object = fetch(&*remote, fields.provider)?;
+            let connection = fields.connect(op)?;
+            let object = fetch(&*connection.vault, fields.provider)?;
             let revision = object.as_ref().map(|(v, tag)| (tag.clone(), Sha256::digest(v).into()));
             let external = if let Some((encoded, _)) = object {
                 let data = Zeroizing::new(cn_sync::decrypt(&encoded, fields.values[7].as_bytes())
@@ -118,7 +119,7 @@ impl Plan {
                 chosen.values().clone()
             } else if op == Operation::Push { json!({}) } else { return Err("找不到偏好备份，请核对目标。"); };
             let (before, after) = if op == Operation::Push { (external, local) } else { (local, external) };
-            (keys, before, after, Some(Target { id, label, revision }), None)
+            (keys, before, after, Some(Target { id, label, directory: connection.directory, revision }), None)
         };
         if before == after { return Err("所选偏好一致，无需更改。"); }
         if op != Operation::Push {
@@ -134,7 +135,9 @@ impl Plan {
         session.check()?;
         if let Some(target) = &self.target {
             if object_id(fields)?.0 != target.id { return Err(CHANGED); }
-            let remote = fields.connect(self.op)?;
+            let connection = fields.connect(self.op)?;
+            if connection.directory != target.directory { return Err(CHANGED); }
+            let remote = connection.vault;
             let current = fetch(&*remote, fields.provider)?;
             let matches = match (&current, &target.revision) {
                 (None, None) => true,

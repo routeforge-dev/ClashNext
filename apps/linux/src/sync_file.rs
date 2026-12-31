@@ -37,8 +37,15 @@ pub(super) fn target(value: &str) -> Result<Target, &'static str> {
     Ok(Target { id, label: format!("加密文件 · {value}"), settings })
 }
 
+// A review can outlive a removable drive. Do not hold its descriptor across
+// the user's decision, or include host-specific IDs in the offline slot key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct DirectoryId(u64, u64);
+
 pub(super) struct Backup {
     directory: File,
+    pub(super) directory_id: DirectoryId,
+    parent: PathBuf,
     path: PathBuf,
     create: bool,
 }
@@ -54,7 +61,17 @@ impl Backup {
         let base = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
         if base.read_link().map_err(|_| PATH)? != parent { return Err(PATH); }
         let path = base.join(requested.file_name().ok_or(PATH)?);
-        Ok(Self { directory, path, create })
+        let metadata = directory.metadata().map_err(|_| PATH)?;
+        let directory_id = DirectoryId(metadata.dev(), metadata.ino());
+        Ok(Self { directory, directory_id, parent: parent.into(), path, create })
+    }
+
+    fn check_directory(&self) -> Result<(), SyncError> {
+        let current = self.parent.symlink_metadata().map_err(|_| SyncError::Io)?;
+        if !current.is_dir() || DirectoryId(current.dev(), current.ino()) != self.directory_id {
+            return Err(SyncError::Io);
+        }
+        Ok(())
     }
 }
 
@@ -66,6 +83,7 @@ fn revision(vault: &[u8]) -> Result<Etag, SyncError> {
 
 impl RemoteVault for Backup {
     fn get(&self) -> Result<Option<(Vec<u8>, Etag)>, SyncError> {
+        self.check_directory()?;
         if self.create {
             // Even identical contents must not turn a create into a successful update.
             return match self.path.symlink_metadata() {
@@ -87,20 +105,29 @@ impl RemoteVault for Backup {
         file.take(meta.len() + 1).read_to_end(&mut bytes).map_err(|_| SyncError::Io)?;
         if bytes.len() as u64 != meta.len() { return Err(SyncError::InvalidVault); }
         let tag = revision(&bytes)?;
+        let current = self.path.symlink_metadata().map_err(|_| SyncError::Io)?;
+        if current.dev() != meta.dev() || current.ino() != meta.ino()
+            || current.ctime() != meta.ctime() || current.ctime_nsec() != meta.ctime_nsec() {
+            return Err(SyncError::Io);
+        }
+        self.check_directory()?;
         Ok(Some((bytes, tag)))
     }
 
     fn put(&self, bytes: &[u8], expected: Option<Etag>) -> Result<Etag, SyncError> {
         if !self.create || expected.is_some() { return Err(SyncError::Conflict); }
         let tag = revision(bytes)?;
+        self.check_directory()?;
         let parent = self.path.parent().ok_or(SyncError::Io)?;
         let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|_| SyncError::Io)?;
         staged.write_all(bytes).and_then(|_| staged.as_file().sync_all()).map_err(|_| SyncError::Io)?;
+        self.check_directory()?;
         staged.persist_noclobber(&self.path).map_err(|error| match error.error.kind() {
             io::ErrorKind::AlreadyExists => SyncError::Conflict,
             _ => SyncError::Io,
         })?;
         self.directory.sync_all().map_err(|_| SyncError::Io)?;
+        self.check_directory()?;
         Ok(tag)
     }
 }
