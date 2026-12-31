@@ -354,21 +354,51 @@ final class SourceEditTests: XCTestCase {
         XCTAssertEqual(initial.nodes.count, 5)
         let hk = try XCTUnwrap(initial.nodes["示例 · 香港 SOCKS5"])
         XCTAssertTrue(hk.routingMatches("hK", at: initial.sampled_unix_ms))
-        let changed = Data("""
-        mode: rule
+        XCTAssertTrue(initial.takeover.dns_enabled)
+        let original = try XCTUnwrap(reopened.currentProfile)
+        let session = reopened.sessionRevision
+        let replacement = """
         proxies:
           - {name: reserve, type: socks5, server: 192.0.2.8, port: 1080}
         rules: ['MATCH,REJECT']
-        """.utf8)
-        await reopened.importProfileBytes(changed, sourceName: "replacement.yaml")
+        """
+        // Omitting the sample's DNS section changes both the listener and the
+        // Fake-IP range. That requires a restart and must not change live rules.
+        let incompatible = Data(("mode: rule\n" + replacement).utf8)
+        await reopened.importProfileBytes(incompatible, sourceName: "restart-required.yaml")
+        XCTAssertEqual(reopened.pendingReplacementProfile?.bytes, incompatible)
+        let unavailable = await reopened.saveOverrides(review)
+        XCTAssertFalse(unavailable)
+        XCTAssertTrue(reopened.settingsFeedback.contains("未保存"))
         await reopened.confirmPendingReplacement()
+        XCTAssertNotNil(reopened.errorBanner)
+        XCTAssertEqual(reopened.sessionRevision, session)
+        XCTAssertTrue(reopened.currentProfile == original)
+        await reopened.refreshLiveSnapshot()
+        XCTAssertEqual(reopened.snapshot?.rule_count, initial.rule_count)
+        XCTAssertEqual(reopened.snapshot?.takeover.listen_addr, initial.takeover.listen_addr)
+        XCTAssertEqual(reopened.snapshot?.nodes.count, 5)
+        // Change just the nodes, groups and rules, keeping the live DNS policy.
+        let source = SampleProfiles.primaryClashYAML
+        let start = try XCTUnwrap(source.range(of: "\nproxies:\n"))
+        let changed = Data((String(source[..<start.lowerBound]) + "\n" + replacement).utf8)
+        await reopened.importProfileBytes(changed, sourceName: "replacement.yaml")
+        XCTAssertEqual(reopened.pendingReplacementProfile?.bytes, changed)
+        await reopened.confirmPendingReplacement()
+        XCTAssertNil(reopened.errorBanner)
+        XCTAssertNotEqual(reopened.sessionRevision, session)
+        await reopened.refreshLiveSnapshot()
         let current = try XCTUnwrap(reopened.snapshot)
+        XCTAssertEqual(current.rule_count, 1)
+        XCTAssertTrue(current.takeover.dns_enabled)
         XCTAssertEqual(Set(current.nodes.keys), ["reserve"])
         XCTAssertEqual(current.takeover.listen_addr, initial.takeover.listen_addr)
         reopened.traceTarget = "example.test"
         await reopened.runTrace()
         XCTAssertEqual(reopened.lastTrace?.final_action, "reject")
         XCTAssertEqual(reopened.currentProfile?.bytes, changed)
+        XCTAssertTrue(reopened.lastTrace?.isLiveObserved == true)
+        print("CN_OVERRIDE_NODE_INVENTORY_RELOAD_AND_REFUSAL_OK")
         let stale = await reopened.saveOverrides(review)
         XCTAssertFalse(stale)
         XCTAssertFalse(reopened.settingsFeedback.isEmpty)
