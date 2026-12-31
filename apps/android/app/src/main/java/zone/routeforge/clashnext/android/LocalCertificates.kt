@@ -32,9 +32,14 @@ private val statusRequest = """{"op":"status"}""".encodeToByteArray()
 
 internal sealed class CertificateStatus(val summary: String, val fingerprint: String? = null, val action: String? = null) {
     object Empty : CertificateStatus("尚未创建本机证书。", action = "创建本机证书")
-    data class Ready(val digest: String, val protectedKey: Boolean, val validIdentity: Boolean) : CertificateStatus(
+    data class Ready(val digest: String, val protectedKey: Boolean, val validIdentity: Boolean,
+                     val creationUnconfirmed: Boolean = false) : CertificateStatus(
         "私钥保护 / ${if (protectedKey) "已保护" else "未保护"}\n身份校验 / ${if (validIdentity) "通过" else "未通过"}" +
-            if (protectedKey && validIdentity) "" else "\n请勿信任此证书。",
+            when {
+                creationUnconfirmed -> "\n创建未确认。请勿信任此证书，请核对当前指纹后撤销。"
+                !protectedKey || !validIdentity -> "\n请勿信任此证书。"
+                else -> ""
+            },
         digest, "撤销本机证书"
     )
     data class Revoked(val previous: String?) : CertificateStatus(
@@ -42,6 +47,7 @@ internal sealed class CertificateStatus(val summary: String, val fingerprint: St
         previous, if (previous == null) null else "重新创建本机证书"
     )
     object Conflict : CertificateStatus("证书状态已变化，请刷新后重新核对指纹。")
+    object Expired : CertificateStatus("确认已过期。请刷新状态并重新核对。")
     object Busy : CertificateStatus("其他操作正在使用证书，请稍后刷新。")
     object Failed : CertificateStatus("无法确认本机证书状态，请重新刷新。")
 
@@ -66,7 +72,8 @@ internal sealed class CertificateStatus(val summary: String, val fingerprint: St
 }
 
 // A confirmation belongs to one review, not just to a fingerprint that could be shown again.
-internal class CertificateReview(val before: CertificateStatus) {
+internal class CertificateReview(val before: CertificateStatus, private val openedAt: Long = android.os.SystemClock.elapsedRealtime()) {
+    fun validAt(now: Long) = now - openedAt in 0L until 60_000L
     fun request(): ByteArray = when (before) {
         is CertificateStatus.Ready -> """{"op":"revoke","fingerprint_sha256":"${before.digest}"}"""
         is CertificateStatus.Revoked -> """{"op":"init","revoked_sha256":"${checkNotNull(before.previous)}"}"""
@@ -82,11 +89,18 @@ internal class CertificateReview(val before: CertificateStatus) {
         }
         if (!accepted || current == CertificateStatus.Failed) return CertificateStatus.Failed
         if (current == CertificateStatus.Busy) return current
+        if (result is CertificateStatus.Ready && current is CertificateStatus.Ready && result.digest == current.digest) {
+            // A matching fingerprint cannot attest to permissions or key validity.
+            if (!result.protectedKey || !result.validIdentity || !current.protectedKey || !current.validIdentity) {
+                return current.copy(creationUnconfirmed = true)
+            }
+        }
         return if (result == current) current else CertificateStatus.Conflict
     }
 }
 
-internal class LocalCertificates(private val parent: () -> File?) {
+internal class LocalCertificates(private val now: () -> Long = android.os.SystemClock::elapsedRealtime,
+                                 private val parent: () -> File?) {
     var status by mutableStateOf<CertificateStatus?>(null)
         private set
     var review by mutableStateOf<CertificateReview?>(null)
@@ -97,7 +111,7 @@ internal class LocalCertificates(private val parent: () -> File?) {
 
     fun startReview() {
         val current = status ?: return
-        if (!closed && !busy && review == null && current.action != null) review = CertificateReview(current)
+        if (!closed && !busy && review == null && current.action != null) review = CertificateReview(current, now())
     }
 
     fun cancel() { review = null }
@@ -123,6 +137,8 @@ internal class LocalCertificates(private val parent: () -> File?) {
                     val dir = File(root, "local-ca").absolutePath.encodeToByteArray()
                     fun send(request: ByteArray) = CertificateStatus.parse(NativeProfile.manageCa(dir, request))
                     if (expected == null) return@withContext send(statusRequest)
+                    // Include time spent waiting for an IO worker, not time after the change began.
+                    if (!expected.validAt(now())) return@withContext CertificateStatus.Expired
                     val result = send(expected.request())
                     expected.readback(result, send(statusRequest))
                 } catch (_: SecurityException) { CertificateStatus.Failed }
@@ -171,6 +187,7 @@ internal class LocalCertificates(private val parent: () -> File?) {
                         val revoke = review.before is CertificateStatus.Ready
                         Text(if (revoke) "请核对完整指纹。撤销后无法恢复此证书。"
                             else "仅在本机应用私有目录创建新证书，不备份、不安装、不启用。")
+                        Reading("本次确认 60 秒内有效。离开应用后需重新核对。")
                         Action("取消", Modifier.fillMaxWidth(), onClick = certificates::cancel)
                         Action(if (revoke) "确认撤销" else "确认创建", Modifier.fillMaxWidth(), primary = true) {
                             scope.launch { certificates.confirm(review) }
