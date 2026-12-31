@@ -44,6 +44,18 @@ actor LocalRuntimeDriver {
         }
     }
 
+    // Overrides deliberately invalidate the source index. Like the tunnel,
+    // map rules from the actual runtime bytes so ungrouped nodes stay visible.
+    // Both ABI calls finish mapping before returning; unlink only our own file.
+    private func withLocalRules<T>(_ data: Data, format: ProfileFormat, existing: String?,
+                                   perform: (String?) -> T) -> T {
+        if let existing, !existing.isEmpty { return perform(existing) }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("local-\(UUID().uuidString).cnrb")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let count = ProfileInspector.compileRules(data, format: format, to: url)
+        return perform(count == nil ? nil : url.path)
+    }
+
     func open(
         format: ProfileFormat,
         profileData: Data,
@@ -54,7 +66,26 @@ actor LocalRuntimeDriver {
     ) -> UInt16? {
         close()
         var port: UInt16 = 0
-        let opened: OpaquePointer? = profileData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+        let opened: OpaquePointer? = withLocalRules(profileData, format: format, existing: cnrbPath) { path in
+            openListener(format: format, profileData: profileData, cnrbPath: path, selections: selections,
+                         requestedPort: requestedPort, port: &port)
+        }
+        guard let opened else { return nil }
+        handleAddr = UInt(bitPattern: opened)
+        TrafficDirectory.bind { cn_runtime_history_dir(opened, $0, $1) }
+        captureTicket = UUID()
+        healthTicket = UUID()
+        guard port != 0, requestedPort == 0 || port == requestedPort else {
+            close()
+            return nil
+        }
+        rewriteLibrary = modules
+        return port
+    }
+
+    private func openListener(format: ProfileFormat, profileData: Data, cnrbPath: String?, selections: Data,
+                              requestedPort: UInt16, port: inout UInt16) -> OpaquePointer? {
+        profileData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             let profilePtr = raw.bindMemory(to: UInt8.self).baseAddress
             return selections.withUnsafeBytes { (pins: UnsafeRawBufferPointer) in
                 let choices = pins.bindMemory(to: UInt8.self).baseAddress
@@ -72,33 +103,24 @@ actor LocalRuntimeDriver {
                 return attempt(1) ?? attempt(0)
             }
         }
-        guard let opened else { return nil }
-        handleAddr = UInt(bitPattern: opened)
-        TrafficDirectory.bind { cn_runtime_history_dir(opened, $0, $1) }
-        captureTicket = UUID()
-        healthTicket = UUID()
-        guard port != 0, requestedPort == 0 || port == requestedPort else {
-            close()
-            return nil
-        }
-        rewriteLibrary = modules
-        return port
     }
 
     func reload(format: ProfileFormat, profileData: Data, cnrbPath: String?, selections: Data, modules: LocalModules?) -> Bool {
         guard let handle = OpaquePointer(bitPattern: handleAddr) else { return false }
-        let rc = profileData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-            let profilePtr = raw.bindMemory(to: UInt8.self).baseAddress
-            return selections.withUnsafeBytes { (pins: UnsafeRawBufferPointer) in
-                let choices = pins.bindMemory(to: UInt8.self).baseAddress
-                if let cnrbPath, !cnrbPath.isEmpty {
-                    return Array(cnrbPath.utf8).withUnsafeBufferPointer { path in
-                        cn_runtime_reload_with_selections(handle, format.rawValue, profilePtr, raw.count,
-                            path.baseAddress, path.count, choices, pins.count)
+        let rc = withLocalRules(profileData, format: format, existing: cnrbPath) { path in
+            profileData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                let profilePtr = raw.bindMemory(to: UInt8.self).baseAddress
+                return selections.withUnsafeBytes { (pins: UnsafeRawBufferPointer) in
+                    let choices = pins.bindMemory(to: UInt8.self).baseAddress
+                    if let path {
+                        return Array(path.utf8).withUnsafeBufferPointer { buffer in
+                            cn_runtime_reload_with_selections(handle, format.rawValue, profilePtr, raw.count,
+                                buffer.baseAddress, buffer.count, choices, pins.count)
+                        }
                     }
+                    return cn_runtime_reload_with_selections(handle, format.rawValue, profilePtr, raw.count,
+                        nil, 0, choices, pins.count)
                 }
-                return cn_runtime_reload_with_selections(handle, format.rawValue, profilePtr, raw.count,
-                    nil, 0, choices, pins.count)
             }
         }
         guard rc == 0 else { return false }
@@ -830,6 +852,10 @@ final class ClashNextStore {
     }
 
     func saveOverrides(_ review: RuntimeOverrideReview) async -> Bool {
+        guard canEditMode, preferences != nil else {
+            settingsFeedback = "当前无法写入本机设置，未保存。请检查连接和待处理的更改。"
+            return false
+        }
         guard review.session == sessionRevision, review.revision == savedSettings?.revision else {
             settingsFeedback = "配置或设置版本已变化，请重新载入。"
             return false

@@ -1273,10 +1273,27 @@ final class InspectorTests: XCTestCase {
                 XCTAssertTrue(access.hasPrefix("继承 / "))
                 XCTAssertTrue(level.hasPrefix("继承 / "))
             }
-            try tapEnabled("overrides-save", in: app)
+            let button = app.buttons["overrides-save"].firstMatch
+            guard readyForTouch(button, in: app, timeout: 12) else {
+                capture("Local-save-unavailable", app: app)
+                throw NSError(domain: "MissingOverrideSave", code: 1)
+            }
+            button.tap()
             let message = app.staticTexts["overrides-message"].firstMatch
-            XCTAssertTrue(message.waitForExistence(timeout: 10))
+            let saved = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == true AND label == %@", "已保存到本机。"), object: message)
+            guard XCTWaiter.wait(for: [saved], timeout: 10) == .completed else {
+                capture(local ? "Local-save-refused" : "Local-inherit-refused", app: app)
+                throw NSError(domain: "MissingOverrideSaveReceipt", code: 1)
+            }
             XCTAssertEqual(message.label, "已保存到本机。")
+            XCTAssertFalse(button.exists)
+            XCTAssertTrue(app.buttons["overrides-preview"].firstMatch.isEnabled)
+            let source = local ? "警告" : "跟随订阅"
+            XCTAssertTrue(selected["override-log-level-" + source].firstMatch.exists)
+            XCTAssertTrue(selected["override-allow-lan-" + (local ? "仅本机" : "跟随订阅")].firstMatch.exists)
+            if !local { capture("Local-inherited-saved", app: app) }
+            print("CN_OVERRIDE_SINGLE_SAVE_READBACK_OK \(source)")
         }
         try open()
         XCTAssertFalse(app.buttons["override-allow-lan-开启"].firstMatch.exists)

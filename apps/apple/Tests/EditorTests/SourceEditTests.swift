@@ -333,6 +333,49 @@ final class SourceEditTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalOverridesKeepUngroupedNodesAcrossStartAndRuleReplacement() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("settings.json")
+        let store = ClashNextStore(preferencesFile: file)
+        await store.loadSampleProfile()
+        var draft = try XCTUnwrap(store.overrideDraft)
+        draft.allowLAN = false
+        draft.logLevel = "warning"
+        let result = await store.previewOverrides(draft)
+        let review = try XCTUnwrap(result)
+        let saved = await store.saveOverrides(review)
+        XCTAssertTrue(saved, store.settingsFeedback)
+        let reopened = ClashNextStore(preferencesFile: file)
+        await reopened.loadSampleProfile()
+        await reopened.startLocalRuntime()
+        let initial = try XCTUnwrap(reopened.snapshot)
+        XCTAssertEqual(initial.nodes.count, 5)
+        let hk = try XCTUnwrap(initial.nodes["示例 · 香港 SOCKS5"])
+        XCTAssertTrue(hk.routingMatches("hK", at: initial.sampled_unix_ms))
+        let changed = Data("""
+        mode: rule
+        proxies:
+          - {name: reserve, type: socks5, server: 192.0.2.8, port: 1080}
+        rules: ['MATCH,REJECT']
+        """.utf8)
+        await reopened.importProfileBytes(changed, sourceName: "replacement.yaml")
+        await reopened.confirmPendingReplacement()
+        let current = try XCTUnwrap(reopened.snapshot)
+        XCTAssertEqual(Set(current.nodes.keys), ["reserve"])
+        XCTAssertEqual(current.takeover.listen_addr, initial.takeover.listen_addr)
+        reopened.traceTarget = "example.test"
+        await reopened.runTrace()
+        XCTAssertEqual(reopened.lastTrace?.final_action, "reject")
+        XCTAssertEqual(reopened.currentProfile?.bytes, changed)
+        let stale = await reopened.saveOverrides(review)
+        XCTAssertFalse(stale)
+        XCTAssertFalse(reopened.settingsFeedback.isEmpty)
+        await reopened.stopLocalRuntime()
+    }
+
+    @MainActor
     func testLocalDNSPreferencesAreIndependentOfSourceAndRuleCache() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

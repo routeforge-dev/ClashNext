@@ -1991,9 +1991,17 @@ private struct RuntimeOverrideEditor: View {
             }
             InstrumentActionRow {
                 if let review {
-                    Button("保存到本机") { Task { await save(review) } }
-                        .buttonStyle(InstrumentButtonStyle(treatment: .primary))
-                        .accessibilityIdentifier("overrides-save")
+                    Button {
+                        guard !busy else { return }
+                        busy = true
+                        message = "正在保存…"
+                        Task { await save(review) }
+                    } label: {
+                        Text("保存到本机").frame(minHeight: 32).contentShape(Rectangle())
+                    }
+                    .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                    .accessibilityActivationPoint(UnitPoint.center)
+                    .accessibilityIdentifier("overrides-save")
                     Button("返回编辑") { self.review = nil; message = "" }
                         .buttonStyle(InstrumentButtonStyle())
                 } else if let draft {
@@ -2009,14 +2017,15 @@ private struct RuntimeOverrideEditor: View {
                     .accessibilityLabel("放弃编辑并重新载入")
                     .accessibilityIdentifier("overrides-reload")
                     .help("放弃编辑并重新载入")
-            }.disabled(!store.canEditMode)
+            }
+            .disabled(!store.canEditMode)
         }
         .padding(18)
         #if os(macOS)
         .frame(width: 540, height: 570)
         #endif
         .disabled(busy)
-        .interactiveDismissDisabled(busy)
+        .interactiveDismissDisabled(busy || review != nil)
         .task { await reload() }
     }
 
@@ -2185,7 +2194,6 @@ private struct RuntimeOverrideEditor: View {
     }
 
     private func save(_ review: RuntimeOverrideReview) async {
-        busy = true
         if await store.saveOverrides(review) {
             draft = store.overrideDraft
             self.review = nil
