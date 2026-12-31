@@ -309,7 +309,19 @@ expect_menu '已连接 / 系统代理未确认 / 全局' '部分协议仍指向�
 [[ $(proxy_mode) == "'manual'" && -f $proxy_journal ]]
 [[ $("${proxy_env[@]}" gsettings get org.gnome.system.proxy.http host) == "'external.invalid'" ]]
 [[ $("${proxy_env[@]}" gsettings get org.gnome.system.proxy.https host) == "'127.0.0.1'" ]]
-import -window "$window" "$out/proxy-unconfirmed.png"
+recovery_frame() {
+  import -window "$window" "$out/proxy-unconfirmed-$1.png"
+  /usr/bin/python3 - "$out/proxy-unconfirmed-$1.png" "$1" <<'PY'
+from PIL import Image
+import sys
+sys.path.insert(0, 'ci')
+from overview import proxy_recovery
+with Image.open(sys.argv[1]) as shot:
+    print(*proxy_recovery(shot.convert('RGB'), sys.argv[2] == 'light'))
+PY
+}
+recovery_frame light
+cp "$proxy_journal" "$work/active-lease.json"
 "${proxy_env[@]}" gsettings set org.gnome.system.proxy.http host "'127.0.0.1'"
 disconnect
 expect_menu '未连接 / 未接管 / 全局' '已恢复原来的系统代理设置'
@@ -476,6 +488,39 @@ menu_click 保存规则
 expect_menu '已保存 / 规则' '已连接 / 仅本地端口 / 规则'
 jq -e '. == {"ipv6":false,"mode":"rule"}' "$settings" >/dev/null
 echo 'Tray route, disconnect cancellation, dark restart, listener retry and mode conflict recovery passed.'
+
+# Reopen a real, previously active journal after a partial external change.
+# No client may inherit the old listener until the user has resolved it.
+kill "$app"
+wait "$app" || [[ $? == 143 ]]
+previous_tray=$tray_id
+cp "$work/active-lease.json" "$proxy_journal"
+old_port=$(jq -er '.installed[1]' "$proxy_journal")
+"${proxy_env[@]}" gsettings set org.gnome.system.proxy.https host "'127.0.0.1'"
+"${proxy_env[@]}" gsettings set org.gnome.system.proxy.https port "$old_port"
+"${proxy_env[@]}" gsettings set org.gnome.system.proxy.http host "'external.invalid'"
+"${proxy_env[@]}" gsettings set org.gnome.system.proxy mode "'manual'"
+"${proxy_env[@]}" "$binary" --dark --listen "127.0.0.1:$old_port" &
+app=$!
+activate_window '^ClashNext$'
+find_tray "$previous_tray"
+expect_menu '未连接 / 系统代理未确认 / 规则' '部分协议仍指向本地端口'
+assert_no_listener() {
+  /usr/bin/python3 - "$old_port" <<'PY'
+import errno, socket, sys
+with socket.socket() as sock:
+    assert sock.connect_ex(('127.0.0.1', int(sys.argv[1]))) == errno.ECONNREFUSED, 'stale proxy reached a new session'
+PY
+}
+assert_no_listener
+read -r retry_x retry_y < <(recovery_frame dark)
+"${proxy_env[@]}" gsettings set org.gnome.system.proxy mode "'none'"
+xdotool mousemove --window "$window" "$retry_x" "$retry_y" click 1
+expect_menu '未连接 / 未接管 / 规则' '已保留当前设置'
+[[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
+[[ $("${proxy_env[@]}" gsettings get org.gnome.system.proxy.http host) == "'external.invalid'" ]]
+assert_no_listener
+echo 'LXQt recovery: startup blocked before bind, visible retry preserved external settings without connecting.'
 
 # Managed profile: both editor entries must show a file replaced outside the
 # window, and a draft opened before a second replacement must not be saved.
