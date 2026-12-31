@@ -231,6 +231,7 @@ struct LocalModules: Sendable {
         let render: Bool
         let report: Report
         let remoteIndex: Int?
+        let removal: String?
         fileprivate let operation: Data
         fileprivate let session: UUID
     }
@@ -384,6 +385,13 @@ struct LocalModules: Sendable {
 
     func preview(_ action: Action, listed: Report) throws -> Review {
         let operation = try action.encoded()
+        let removal: String?
+        if case .remove(let index) = action {
+            guard listed.entries.indices.contains(index) else { throw Failure.conflict }
+            removal = listed.entries[index].summary
+        } else {
+            removal = nil
+        }
         let remoteIndex: Int?
         if case .remote(let index, _, _) = action {
             if let index, !listed.entries.indices.contains(index) { throw Failure.conflict }
@@ -400,7 +408,7 @@ struct LocalModules: Sendable {
                   report.entries[index].enabled == enabled else { throw Failure.invalid }
         }
         return Review(title: action.title, render: action == .render, report: report, remoteIndex: remoteIndex,
-                      operation: operation, session: session)
+                      removal: removal, operation: operation, session: session)
     }
 
     func confirm(_ review: Review) throws -> Data? {
