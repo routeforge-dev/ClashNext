@@ -266,6 +266,7 @@ struct Grant {
 
 pub struct MitmAuthority {
     directory: PathBuf,
+    validity: management::ValidityWindow,
     ca_der: Vec<u8>,
     ca_pem: String,
     fingerprint_sha256: String,
@@ -286,7 +287,7 @@ impl std::fmt::Debug for MitmAuthority {
 impl MitmAuthority {
     /// Load a previously initialized, non-revoked MITM CA with safe key permissions.
     pub fn load(state_dir: &Path, raw_hosts: &[String]) -> io::Result<Arc<Self>> {
-        let (key_bytes, ca_der, ca_pem) = management::load_pair(state_dir)?;
+        let (key, ca_der, ca_pem) = management::load_pair(state_dir)?;
         let mut hosts = Vec::with_capacity(raw_hosts.len());
         for raw in raw_hosts {
             let norm = normalize_mitm_pattern(raw)
@@ -304,12 +305,13 @@ impl MitmAuthority {
         let fingerprint = sha256_hex(&ca_der);
         Ok(Arc::new(Self {
             directory: state_dir.canonicalize()?,
+            validity: key.validity,
             ca_der,
             ca_pem,
             fingerprint_sha256: fingerprint,
             authorized: hosts.clone(),
             grant: Mutex::new(Grant {
-                key: Some(key_bytes), enabled: true, hosts,
+                key: Some(key.bytes), enabled: true, hosts,
                 cache: LruCache::new(NonZeroUsize::new(LEAF_CACHE_CAPACITY).unwrap()),
             }),
             changed: tokio::sync::watch::channel(()).0,
@@ -322,12 +324,12 @@ impl MitmAuthority {
 
     pub fn is_enabled(&self) -> bool {
         let grant = self.grant.lock();
-        grant.enabled && !grant.hosts.is_empty()
+        grant.enabled && !grant.hosts.is_empty() && self.validity.current()
     }
 
     pub(crate) fn status(&self) -> Value {
         let grant = self.grant.lock();
-        json!({"configured":true, "enabled":grant.enabled && !grant.hosts.is_empty(),
+        json!({"configured":true, "enabled":grant.enabled && !grant.hosts.is_empty() && self.validity.current(),
             "revoked":grant.key.is_none(), "hosts":grant.hosts, "fingerprint_sha256":self.fingerprint()})
     }
 
@@ -344,6 +346,7 @@ impl MitmAuthority {
         }).transpose()?;
         let mut grant = self.grant.lock();
         if grant.key.is_none() { return Err("CA revoked"); }
+        if !self.validity.current() { return Err("CA outside validity period"); }
         let enabled = enabled.unwrap_or(grant.enabled);
         if enabled != grant.enabled || hosts.as_ref().is_some_and(|v| v != &grant.hosts) {
             grant.enabled = enabled;
@@ -357,7 +360,7 @@ impl MitmAuthority {
     // This is called on a blocking worker, never from the packet path. A new
     // CA in the same directory does not inherit the old session's authorization.
     fn still_current(&self) -> io::Result<bool> {
-        if management::exists(&self.directory.join(REVOKED_FILE))? { return Ok(false); }
+        if !self.validity.current() || management::exists(&self.directory.join(REVOKED_FILE))? { return Ok(false); }
         let key = open_key(&self.directory.join(CA_KEY_FILE), false)?.ok_or_else(unsafe_key)?;
         let mut bytes = Zeroizing::new([0u8; 16 * 1024]);
         let size = usize::try_from(key.metadata()?.len()).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -397,12 +400,13 @@ impl MitmAuthority {
         let Ok(name) = normalize_mitm_pattern(host) else { return false; };
         let grant = self.grant.lock();
         grant.enabled && !name.contains('*') && grant.hosts.iter().any(|pattern| host_matches_pattern(&name, pattern))
+            && self.validity.current()
     }
 
     pub fn server_config_for(&self, host: &str) -> io::Result<Arc<ServerConfig>> {
         let norm = normalize_mitm_pattern(host).map_err(|_| io::ErrorKind::InvalidInput)?;
         let mut grant = self.grant.lock();
-        if norm.contains('*') || !grant.enabled || !grant.hosts.iter().any(|pattern| host_matches_pattern(&norm, pattern)) {
+        if !self.validity.current() || norm.contains('*') || !grant.enabled || !grant.hosts.iter().any(|pattern| host_matches_pattern(&norm, pattern)) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         if let Some(cached) = grant.cache.get(&norm) {
