@@ -7,6 +7,7 @@
 | 领域 | 已实现 | 仍须区分 |
 |---|---|---|
 | 配置、规则与契约 | [配置检查 v1、运行快照、跟踪与差异 v3](CLIENT-CONTRACT.md)。`RULE-SET`、`GEOIP`、`GEOSITE` 可用本地资源编译进 [CNRB](ARCHITECTURE.md#3-binary-format-cnrb-clashnext-rule-blob)。 | 离线预测不是实际连接记录。文件格式与 JSON 契约独立版本化。 |
+| 节点与订阅 | 六端客户端和 CLI、CUI、TUI 提供[离线节点转换](CLIENT-CONTRACT.md#offline-node-lists)，支持逐文件识别、过滤、排序、精确去重和 Clash、sing-box 列表输出。 | 列表与完整配置分开处理。更多协议和输出、可重排处理链、订阅调度与分享权限仍须逐端对齐。 |
 | 路由与组网 | `rust-native` 默认启用，支持规则、全局、直连。直装版可显式选择 Mihomo、Sing-box 或 Xray。见[协议覆盖](PROTOCOL-COVERAGE.md)与[回归矩阵](PROTOCOL-REGRESSION.md)。 | 回环监听不等于回环出站限制。兼容进程退出时，不得把受影响的路由改为直连；重新启动原生引擎不等于自动回退。 |
 | DNS、诊断与同步 | 分流 DNS、Fake-IP、`cn doctor` 与[手动 WebDAV/S3 同步](SYNC.md)。 | 应用内查询不代表系统 DNS 接管。双目录冲突恢复不代表全部设备与用户存储联调完成。 |
 | 终端与原生应用 | `cn`、`cn cui`、`cn tui` 和六端原生应用，界面按 [Endfield v6](INFORMATION-ARCHITECTURE.md#endfield-v6-text-and-readings) 实现。各端入口及限制见[功能矩阵](FEATURE-PARITY.md)。 | 模拟器、SDK、临时签名的 CI 检查均不代替已授权设备上的 VPN、桌面组件、安装、升级和卸载验收。 |

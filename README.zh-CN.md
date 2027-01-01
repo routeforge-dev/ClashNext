@@ -47,7 +47,7 @@ ClashNext 的 macOS、Windows、Linux、iOS、Android 和 HarmonyOS NEXT 原生�
   </tr>
 </table>
 
-[iPhone 和 iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52470581345) 按示例节点的标称地区匹配，[Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52454683332) 按测试节点的协议匹配。两种搜索结果都不代表已核验出口地区。
+[iPhone 和 iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52605056442/job/162780525198) 按示例节点的标称地区匹配，[Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52605056496/job/162780525032) 按测试节点的协议匹配。两种搜索结果都不代表已核验出口地区。
 
 ### 终端
 
@@ -117,6 +117,16 @@ Android 三张图来自不同操作时刻。桌面小组件显示切换前的「
 热更新模式支持通过控制器查看状态和选择策略组。为保留签名规则来源，运行时拒绝配置重载请求。`--rule-state-dir` 与 `--cnrb` 以及直装版的桥接或 `--tail-control` 辅助程序互斥。`--cnrb` 适用于独立的只读规则文件；更新器会循环使用两个规则槽。
 
 使用独立 `--cnrb` 时，JSON `reload` 和 HTTP `PUT /configs` 沿用启动时的规则映射，并检查新配置是否包含规则所需的出站目标。缺少目标时保留原策略。更换规则文件需重启，不要原地覆盖正在映射的文件。
+
+## 转换本地节点列表
+
+从订阅或配置页打开「节点转换」，也可以运行 `cn cui --convert` 或 `cn tui --convert`，已连接时按 F9。选「逐文件自动识别」可按文件顺序合并明文或 Base64 编码的 URI 列表、Surge 节点行、Clash `proxies` 和 sing-box `outbounds`。这里只转换节点列表，不拉取订阅、不连接，也不应用结果。完整配置请用 `cn profile convert`。
+
+```bash
+cn sub convert --from auto --input nodes.txt --input proxies.yaml --to singbox --preview
+```
+
+预览只显示统计。命令行将 `--preview` 改成 `--output new-nodes.json` 时会重新读取文件，请确保输入没有变化。交互界面则按已审阅的内容导出。结果可能包含明文凭据，请在私有目录新建文件。详见[格式、筛选与大小限制](docs/FEATURE-PARITY.md)。
 
 ## 使用命令行
 

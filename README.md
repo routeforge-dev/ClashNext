@@ -47,7 +47,7 @@ These are running applications on GitHub Actions desktops, simulators and an And
   </tr>
 </table>
 
-The [iPhone and iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52470581345) search matches the sample node’s declared region. [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52454683332) matches its test node by protocol. Neither result verifies the exit location.
+The [iPhone and iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52605056442/job/162780525198) search matches the sample node’s declared region. [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52605056496/job/162780525032) matches its test node by protocol. Neither result verifies the exit location.
 
 ### Terminal
 
@@ -105,6 +105,16 @@ Local scripts run only while the settings page is active in this experimental bu
 </details>
 
 [Typography and controls](docs/INFORMATION-ARCHITECTURE.md#endfield-v6-text-and-readings) · Capture runs: [iPhone and iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52243980104/job/161567114724) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564631/job/161523565295) · [Windows](https://github.com/routeforge-dev/ClashNext/actions/runs/52258746788/job/161607152971) · [Linux](https://github.com/routeforge-dev/ClashNext/actions/runs/52250786492/job/161581338517) · [macOS](https://github.com/routeforge-dev/ClashNext/actions/runs/52250785372/job/161581337045) · [VTE](https://github.com/routeforge-dev/ClashNext/actions/runs/52221901038). Node search captures: [iPhone and iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52605056442/job/162780525198) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52605056496/job/162780525032). HarmonyOS NEXT has an [unsigned debug build](https://github.com/routeforge-dev/ClashNext/actions/runs/52249858727/job/161578365733), but no verified device screenshot yet.
+
+## Convert local node lists
+
+Choose **节点转换** under subscriptions or profiles, or open `cn cui --convert` or `cn tui --convert` (F9 while connected). Choose **逐文件自动识别** to combine URI lists (plain or Base64), Surge proxy lines, Clash `proxies` and sing-box `outbounds` in file order. These are node lists, not full profiles. Conversion does not fetch subscriptions, connect or apply the result.
+
+```bash
+cn sub convert --from auto --input nodes.txt --input proxies.yaml --to singbox --preview
+```
+
+Preview reports counts only. In the CLI, replacing `--preview` with `--output new-nodes.json` reads the files again. Keep the inputs stable and choose a new file in a private directory: the result may contain plaintext credentials. Interactive clients export what you reviewed. See [formats, filters and limits](docs/FEATURE-PARITY.md).
 
 ## Try the CLI
 
