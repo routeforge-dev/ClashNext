@@ -15,7 +15,7 @@ use std::{env, error::Error, fs, io, net::SocketAddr, os::unix::fs::DirBuilderEx
 use tokio::signal::unix::{signal, SignalKind};
 
 const USAGE: &str =
-    "clashnext-linux [--profile PATH | --managed-dir DIR --managed-revision SHA256] [--listen 127.0.0.1:PORT] [--headless] [--dark]";
+    "clashnext-linux [--profile PATH | --managed-dir DIR --managed-revision SHA256] [--listen 127.0.0.1:PORT] [--headless] [--dark]\nclashnext-linux --node-convert [--dark]";
 
 fn bind_history(runtime: &ProxyRuntime, dir: &Path) -> io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
@@ -50,11 +50,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut reviewed = None;
     let mut explicit: Option<SocketAddr> = None;
     let mut headless = false;
+    let mut convert = false;
     let mut dark = false;
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--headless") => headless = true,
+            Some("--node-convert") => convert = true,
             Some("--dark") => dark = true,
             Some("--profile") => path = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             Some("--managed-dir") => managed_dir = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
@@ -66,6 +68,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             _ => return Err(USAGE.into()),
         }
+    }
+    // A local conversion must work even if profile loading or listener startup cannot.
+    if convert {
+        if headless || path.is_some() || managed_dir.is_some() || reviewed.is_some() || explicit.is_some() {
+            return Err(USAGE.into());
+        }
+        return dashboard::convert_nodes(dark).map_err(Into::into);
     }
     let mut managed = None;
     let (format, bytes, scope) = match (managed_dir, reviewed, path.as_deref()) {

@@ -400,7 +400,9 @@ impl Dashboard {
             caption("未接入密钥环：地址和自动更新仅本次窗口有效。确认后私有目录保留两版明文配置，重启后重新添加原地址可恢复。"),
             row![ui::with_submit(field, add.clone()), action("添加订阅", Tone::Panel, add)].align_y(iced::Alignment::Center).spacing(8),
             caption("自动更新仅窗口聚焦时每小时检查，首次可立即刷新。只校验候选，不自动应用。断开后可审阅、切换和回退。"),
-            row![action("返回本地配置", Tone::Panel, send(!self.reading, Event::Close)), caption(self.feeds.note)]
+            row![action("返回本地配置", Tone::Panel, send(!self.reading, Event::Close)),
+                action("节点转换", Tone::Panel, ready.then_some(Message::Convert(super::conversion::Event::Open))),
+                caption(self.feeds.note)]
                 .align_y(iced::Alignment::Center).spacing(10),
         ];
         for feed in &self.feeds.entries {
