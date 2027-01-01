@@ -641,13 +641,7 @@ async fn dispatch_request(
             Some(json!({ "network_context": runtime.network_context().as_deref() })),
         ),
         ("PUT", "/v2/network-context") => handle_network_context(&req.body, runtime),
-        ("GET", "/v2/kill-switch") => (
-            "200 OK",
-            Some(json!({
-                "enabled": runtime.kill_switch_enabled(),
-                "tripped": runtime.kill_switch_tripped(),
-            })),
-        ),
+        ("GET", "/v2/kill-switch") => kill_switch_status(runtime, None),
         ("PUT", "/v2/kill-switch") => handle_kill_switch(&req.body, runtime),
         ("GET" | "PUT", "/v2/mitm") if config.secret.as_deref().is_none_or(|s| s.trim().is_empty()) =>
             ("403 Forbidden", None),
@@ -874,6 +868,15 @@ fn handle_network_context(
     ("204 No Content", None)
 }
 
+fn kill_switch_status(runtime: &ProxyRuntime, closed: Option<usize>) -> (&'static str, Option<Value>) {
+    let (enabled, tripped) = runtime.kill_switch_state();
+    let mut status = json!({"enabled": enabled, "tripped": tripped});
+    if let Some(count) = closed {
+        status["closed"] = json!(count);
+    }
+    ("200 OK", Some(status))
+}
+
 fn handle_kill_switch(
     raw_body: &[u8],
     runtime: &ProxyRuntime,
@@ -895,18 +898,9 @@ fn handle_kill_switch(
     match (req.enabled, req.action.as_deref()) {
         (Some(enabled), None) if req.reason.is_none() => {
             runtime.set_kill_switch(enabled);
-            (
-                "200 OK",
-                Some(json!({
-                    "enabled": runtime.kill_switch_enabled(),
-                    "tripped": runtime.kill_switch_tripped(),
-                })),
-            )
+            kill_switch_status(runtime, None)
         }
         (None, Some("trip")) => {
-            if !runtime.kill_switch_enabled() {
-                return ("409 Conflict", Some(json!({"message": "Kill switch is not armed"})));
-            }
             let reason = req.reason.as_deref().unwrap_or("fault");
             if reason.is_empty()
                 || reason.len() > 64
@@ -914,7 +908,9 @@ fn handle_kill_switch(
             {
                 return invalid();
             }
-            let closed = runtime.trip_kill_switch(reason);
+            let Some(closed) = runtime.try_trip_kill_switch(reason) else {
+                return ("409 Conflict", Some(json!({"message": "Kill switch is not armed"})));
+            };
             (
                 "200 OK",
                 Some(json!({
@@ -926,24 +922,11 @@ fn handle_kill_switch(
         }
         (None, Some("reset")) if req.reason.is_none() => {
             runtime.reset_kill_switch();
-            (
-                "200 OK",
-                Some(json!({
-                    "enabled": runtime.kill_switch_enabled(),
-                    "tripped": runtime.kill_switch_tripped(),
-                })),
-            )
+            kill_switch_status(runtime, None)
         }
         (None, Some("disconnect")) if req.reason.is_none() => {
             let closed = runtime.voluntary_disconnect();
-            (
-                "200 OK",
-                Some(json!({
-                    "enabled": runtime.kill_switch_enabled(),
-                    "tripped": runtime.kill_switch_tripped(),
-                    "closed": closed,
-                })),
-            )
+            kill_switch_status(runtime, Some(closed))
         }
         _ => invalid(),
     }
@@ -1084,6 +1067,27 @@ mod tests {
     use cn_dns::{configured::SharedDns, IpFamily};
     use std::net::Ipv4Addr;
     use tokio::sync::oneshot;
+
+    #[test]
+    fn stale_armed_observation_cannot_turn_a_rejected_trip_into_an_empty_success() {
+        let profile = import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
+        let runtime = ProxyRuntime::from_profile(&profile).unwrap();
+        let put = |body: &[u8]| handle_kill_switch(body, &runtime);
+        let trip = br#"{"action":"trip"}"#;
+        runtime.set_kill_switch(true);
+        assert_eq!(runtime.kill_switch_state(), (true, false));
+        runtime.set_kill_switch(false);
+        assert_eq!(runtime.try_trip_kill_switch("fault"), None);
+        assert_eq!(put(trip).0, "409 Conflict");
+        assert_eq!(runtime.snapshot_v2(false)["takeover"]["kill_switch_tripped"], false);
+
+        runtime.set_kill_switch(true);
+        let blocked = json!({"enabled":true, "tripped":true, "closed":0});
+        assert_eq!(put(trip), ("200 OK", Some(blocked.clone())));
+        assert_eq!(put(br#"{"action":"disconnect"}"#).1, Some(blocked));
+        assert_eq!(put(br#"{"action":"reset"}"#).1, Some(json!({"enabled":true, "tripped":false})));
+        assert_eq!(runtime.snapshot_v2(false)["takeover"]["kill_switch_tripped"], false);
+    }
 
     #[tokio::test]
     async fn private_request_control_needs_both_host_and_secret_and_expires_on_reload() {
