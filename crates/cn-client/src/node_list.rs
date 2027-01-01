@@ -1,6 +1,6 @@
 //! Local, path-free node conversion shared by native hosts. Only a second,
 //! byte-identical request may return private document text.
-use cn_ir::{model::ProxyProviderFormat, node_list::{Conversion, Error, Target}};
+use cn_ir::{model::ProxyProviderFormat, node_list::{Conversion, Error, Source, Target}};
 use ring::digest::{digest, SHA256};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -10,7 +10,7 @@ pub const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
-    from: ProxyProviderFormat,
+    from: Source,
     to: ProxyProviderFormat,
     inputs: Vec<String>,
     filter: Option<String>,
@@ -47,7 +47,7 @@ pub fn request(raw: &[u8], expected: Option<&str>) -> Value {
     };
     let render = || {
         let mut list = Conversion::new(req.filter.as_deref(), req.exclude.as_deref(), req.deduplicate)?;
-        for input in &req.inputs { list = list.add(req.from, input)?; }
+        for input in &req.inputs { list = list.add(req.from.resolve(input), input)?; }
         list.finish(target, req.sort)
     };
     let mut result = match render() { Ok(value) => value, Err(e) => return rejected(e) };

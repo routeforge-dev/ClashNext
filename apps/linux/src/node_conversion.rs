@@ -347,9 +347,9 @@ impl Form {
         let from = |key, label: &'static str| action(label, Tone::PanelChoice(options.from == key), send(Event::From(key)));
         let to = |key, label: &'static str| action(label, Tone::PanelChoice(options.to == key), send(Event::To(key)));
         let add = (!self.source_path.is_empty()).then_some(Message::Convert(Event::Add));
-        body = body.push(caption(format!("来源格式：{} / 所有列表使用同一格式，URI 列表支持 Base64。", options.from)))
+        body = body.push(caption(format!("来源格式：{} / 混合格式请选择逐文件自动识别，URI 列表支持 Base64。", options.from)))
             .push(row![from("uri-list", "URI 列表"), from("clash", "Clash"), from("surge-list", "Surge 列表"),
-                from("singbox", "sing-box")].spacing(6))
+                from("singbox", "sing-box"), from("auto", "逐文件自动识别")].spacing(6))
             .push(caption("UTF-8 文件绝对路径 / 每次添加一份，按顺序合并。"))
             .push(row![ui::with_submit(input("本地列表文件", &self.source_path)
                 .on_input(|value| Message::Convert(Event::Source(value))), add.clone()),

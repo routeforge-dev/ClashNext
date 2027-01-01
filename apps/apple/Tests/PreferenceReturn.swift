@@ -101,6 +101,29 @@ final class NodeListConversionTests: XCTestCase {
     }
 
     @MainActor
+    func testMixedFilesRequireDetectionAndChangingFormatRevokesReview() async throws {
+        let folder = try directory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let uri = folder.appendingPathComponent("one")
+        let surge = folder.appendingPathComponent("two")
+        try Data("http://one.example:8080#One".utf8).write(to: uri)
+        try Data("Two=http,two.example,8080".utf8).write(to: surge)
+        let session = NodeListConversion()
+        session.append([uri, surge])
+        await session.operation?.value
+        session.options.from = .auto
+        session.preview()
+        await session.operation?.value
+        XCTAssertEqual(session.summary?.nodes, 2)
+        session.options.from = .uri
+        XCTAssertNil(session.summary)
+        session.preview()
+        await session.operation?.value
+        XCTAssertNil(session.summary)
+        XCTAssertTrue(session.message.contains("列表 2"))
+    }
+
+    @MainActor
     func testInvalidAppendDoesNotKeepApprovalOrPartOfTheBatch() async throws {
         let folder = try directory()
         defer { try? FileManager.default.removeItem(at: folder) }

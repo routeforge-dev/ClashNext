@@ -27,7 +27,7 @@ struct NodeListSheet: View {
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("只在本机合并节点，不连接、不应用配置。请选择相同格式的 UTF-8 文件，合计不超过 8 MiB，单份 URI 列表不超过 4 MiB。")
+                        Text("只在本机合并节点，不连接、不应用配置。混合格式请选择逐文件自动识别。UTF-8 文件合计不超过 8 MiB，单份 URI 列表不超过 4 MiB。")
                             .font(InstrumentType.text(.subheadline)).foregroundStyle(palette.inkSecondary)
                         sources
                         InstrumentRule()

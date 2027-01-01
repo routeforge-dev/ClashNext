@@ -66,6 +66,10 @@ fn base64_surge_and_clash_are_lists_and_diagnostics_hide_source_text() {
         let review = preview(&Options { from, ..Options::default() }, &[source(root.path(), 1, text)]).unwrap();
         assert!(review.summary.contains("节点 1"));
     }
+    let mixed = [source(root.path(), 3, PRIVATE), source(root.path(), 4, "New=http,new.example,80")];
+    let options = Options { from: "auto", ..Options::default() };
+    assert!(preview(&options, &mixed).unwrap().summary.contains("节点 2"));
+    assert!(preview(&Options::default(), &mixed).is_err());
     let sources = [source(root.path(), 1, PRIVATE),
         source(root.path(), 2, "\nhttp://guest:fixture-secret@broken.example/path#Private")];
     let error = preview(&Options::default(), &sources).err().unwrap();
