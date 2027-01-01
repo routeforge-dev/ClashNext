@@ -695,6 +695,9 @@
                     <TextBlock x:Name="CacheHit" Style="{StaticResource Caption}"/>
                     <TextBlock Text="Fake-IP 池"/>
                     <TextBlock x:Name="PoolUsage" Style="{StaticResource Caption}" FontFamily="{StaticResource HubFont}"/>
+                    <Button x:Name="ClearUpstreamCache" Content="清空上游 DNS 缓存…" Style="{StaticResource CutButton}"
+                            IsEnabled="False" Click="ClearUpstreamCacheClick"/>
+                    <TextBlock x:Name="CacheReceipt" Style="{StaticResource Caption}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                   </StackPanel>
                 </Grid>
               </StackPanel>

@@ -818,6 +818,49 @@ public sealed partial class MainWindow : Window
         if (Groups.SelectedItem is Choice g && Members.SelectedItem is Choice m) await TrayMember(g.Key, m.Key);
     }
     private string? dnsAnswer;
+    private ContentDialog? cachePrompt;
+    private ulong cacheReceiptSession;
+    private async void ClearUpstreamCacheClick(object sender, RoutedEventArgs e) => await Action(async () =>
+    {
+        var session = runtime.SessionId;
+        if (!runtime.Running || sampleSession != session || (bool?)SampleTakeover?["dns_enabled"] != true) return;
+        cacheReceiptSession = session;
+        CacheReceipt.Text = "";
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
+            Title = "清空上游 DNS 缓存？", Content = "仅清空当前连接的上游应答缓存并重建上游会话。保留 Fake-IP 映射和现有代理连接，不修改设置。",
+            PrimaryButtonText = "清空上游缓存", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
+            PrimaryButtonStyle = ConsoleStyle("PrimaryButton"), CloseButtonStyle = ConsoleStyle("CutButton")
+        };
+        cachePrompt = dialog;
+        try
+        {
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+            {
+                CacheReceipt.Text = "已取消清空 DNS 缓存。";
+                return;
+            }
+            if (quitting || !runtime.Running || runtime.SessionId != session) return;
+            CacheReceipt.Text = "正在清空上游缓存…";
+            var used = await runtime.ClearDnsUpstreams(session);
+            CacheReceipt.Text = $"已清空上游 DNS 缓存。Fake-IP 映射：IPv4 {used.IPv4} / IPv6 {used.IPv6}。";
+            await Refresh();
+        }
+        catch (System.Net.Http.HttpRequestException error)
+        {
+            CacheReceipt.Text = error.StatusCode switch
+            {
+                System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden => "本地控制器认证失败。",
+                System.Net.HttpStatusCode.Conflict => "当前连接的 DNS 不可用。",
+                _ => "未能确认清空，请检查本地内核。"
+            };
+        }
+        catch (Exception error) when (error is OperationCanceledException or InvalidOperationException or
+            InvalidDataException or System.Text.Json.JsonException)
+        { CacheReceipt.Text = "未能确认清空，请检查当前连接。"; }
+        finally { cachePrompt = null; }
+    });
     private void ResetDnsQuery()
     {
         dnsAnswer = null;
@@ -826,6 +869,9 @@ public sealed partial class MainWindow : Window
     private void PaintDnsQuery(bool live)
     {
         bool unavailable = (bool?)SampleTakeover?["dns_enabled"] == false;
+        bool canClear = live && sampleSession == runtime.SessionId && (bool?)SampleTakeover?["dns_enabled"] == true;
+        ClearUpstreamCache.IsEnabled = canClear && !busy;
+        if (!canClear || cacheReceiptSession != runtime.SessionId) CacheReceipt.Text = "";
         if (!live || unavailable) dnsAnswer = null;
         DnsListen.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
         if (dns.Enable == false) DnsListen.IsChecked = false;

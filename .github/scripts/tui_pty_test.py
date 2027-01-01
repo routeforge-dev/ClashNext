@@ -599,6 +599,82 @@ rules:
                     live.close()
                 print(f"{subcmd} conversion: offline review, cancel, approved bytes, privacy and live F9 return passed", flush=True)
 
+            # The ordinary fixture has no DNS policy. Neither the control socket
+            # nor an authenticated but inactive resolver may open a clear review.
+            for subcmd in ("cui", "tui"):
+                for endpoint_args, message in [
+                    (["--control", ctrl_addr], "DNS cache requires --http-controller"),
+                    (["--http-controller", ready["http_controller"], "--secret", secret], "no active DNS policy"),
+                ]:
+                    panel = spawn_pty([cn, subcmd, *endpoint_args])
+                    try:
+                        wait_screen(panel, "Main" if subcmd == "cui" else "CLASHNEXT")
+                        panel.send(b"\x1b[21~")
+                        wait_screen(panel, message)
+                        assert "DNS CACHE" not in panel.output_text() and secret not in panel.output_text()
+                    finally:
+                        panel.close()
+
+            # Use a separate disposable DNS listener. A real client datagram
+            # allocates a mapping; the proxy stream must survive both decisions.
+            dns_file = Path(tmp) / "dns-review.yaml"
+            dns_file.write_text(
+                "dns: {enable: true, listen: '127.0.0.1:0', enhanced-mode: fake-ip, "
+                "fake-ip-range: 198.18.9.0/24, nameserver: ['127.0.0.1'], direct-nameserver: ['127.0.0.1']}\n"
+                + profile.read_text(encoding="utf-8"), encoding="utf-8")
+            dns_daemon = subprocess.Popen([cn, "proxy", "serve", "--sandbox-loopback", "--enable-dns",
+                "--http-controller", f"{LOOPBACK}:0", "--controller-secret", secret, "--profile", str(dns_file)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=flags)
+            try:
+                dns_q = queue.Queue(maxsize=1)
+                threading.Thread(target=lambda: dns_q.put(dns_daemon.stdout.readline()), daemon=True).start()
+                dns_ready = json.loads(dns_q.get(timeout=TIMEOUT))
+                endpoint_args = ["--http-controller", dns_ready["http_controller"], "--secret", secret]
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns_socket:
+                    dns_socket.settimeout(TIMEOUT)
+                    dns_socket.connect((LOOPBACK, int(dns_ready["dns_listening"].rsplit(":", 1)[1])))
+                    dns_socket.send(struct.pack("!6H", 123, 256, 1, 0, 0, 0) + b"\x06review\x04corp\x04test\0\0\1\0\1")
+                    answer = dns_socket.recv(512)
+                    assert answer[:2] == b"\0{" and answer[-4:-1] == bytes([198, 18, 9])
+                    mapped = socket.inet_ntoa(answer[-4:])
+                for subcmd in ("cui", "tui"):
+                    panel = spawn_pty([cn, subcmd, *endpoint_args])
+                    try:
+                        wait_screen(panel, "Main" if subcmd == "cui" else "CLASHNEXT")
+                        port = int(dns_ready["listening"].rsplit(":", 1)[1])
+                        with open_socks5_stream(port, "held.corp.test", 443) as stream:
+                            for key, result in [(b"\x1b", "已取消清空 DNS 缓存"), (b"y", "已清空上游 DNS 缓存")]:
+                                panel.send(b"\x1b[21~")
+                                wait_screen(panel, "DNS CACHE")
+                                screen = wait_screen(panel, "IPv4 1/")
+                                if key == b"y":
+                                    capture(f"{subcmd}-dns-cache-review", panel, screen)
+                                panel.send(key)
+                                wait_screen(panel, result)
+                                stream.sendall(b"d")
+                                assert stream.recv(4) == b"S1:d"
+                                connection = http.client.HTTPConnection(LOOPBACK, int(dns_ready["http_controller"].rsplit(":", 1)[1]), timeout=TIMEOUT)
+                                try:
+                                    connection.request("POST", "/v2/dns/query", json.dumps({"name": mapped, "type": "reverse"}),
+                                        {"Authorization": "Bearer " + secret, "Content-Type": "application/json"})
+                                    response = connection.getresponse()
+                                    assert response.status == 200 and json.load(response)["domain"] == "review.corp.test"
+                                finally:
+                                    connection.close()
+                        assert secret not in panel.output_text() and "review.corp.test" not in panel.output_text()
+                        panel.send(b"\x1b" if subcmd == "cui" else b"q")
+                        assert panel.wait_exit() == 0
+                    finally:
+                        panel.close()
+                    print(f"{subcmd} DNS cache: authorization, inactive policy, cancel, clear, reverse mapping and live proxy stream passed", flush=True)
+            finally:
+                dns_daemon.terminate()
+                try:
+                    dns_daemon.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    dns_daemon.kill()
+                    dns_daemon.wait(timeout=5)
+
             # 1. Non-TTY guard check for both `cn cui` and `cn tui`
             for subcmd, expected_hint in (("cui", "cn groups"), ("tui", "cn status")):
                 non_tty = subprocess.run(

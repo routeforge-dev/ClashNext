@@ -516,6 +516,13 @@ static async Task VerifyDns(string profile)
     var reverse = await resolver.QueryDns(address, "reverse");
     Require(reverse.domain == "tun.test" && Presentation.DnsResult(reverse).Contains("tun.test"), "shared Fake-IP reverse result");
     Require((int)(await resolver.Snapshot())["takeover"]!["fake_ip_pool"]!["ipv4_used"]! == 1, "reverse mutated the pool");
+    var session = resolver.SessionId;
+    try { await resolver.ClearDnsUpstreams(session + 1); throw new Exception("stale DNS clear accepted"); }
+    catch (InvalidOperationException) { }
+    var retained = await resolver.ClearDnsUpstreams(session);
+    Require(retained == (1UL, 0UL) && resolver.SessionId == session &&
+        (await resolver.QueryDns(address, "reverse")).domain == "tun.test", "clearing upstream DNS lost a live Fake-IP");
+    Console.WriteLine("DNS cache: stale session rejected, live UDP mapping retained and reverse lookup verified");
 }
 
 static async Task VerifySelections(string directory, byte[] original)
