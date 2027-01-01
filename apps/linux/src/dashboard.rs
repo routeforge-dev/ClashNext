@@ -16,6 +16,9 @@ mod hub;
 mod sync;
 #[path = "feeds.rs"]
 mod feeds;
+#[path = "node_conversion.rs"]
+mod conversion;
+pub(crate) use conversion::convert_nodes;
 #[path = "local_certificate.rs"]
 mod certificate;
 #[path = "requests.rs"]
@@ -568,6 +571,7 @@ enum Message {
     Certificate(certificate::Event),
     Requests(requests::Event),
     Feeds(feeds::Event),
+    Convert(conversion::Event),
     Health(health::Event),
     SwitchOverrides,
     PreviewOverride,
@@ -924,6 +928,7 @@ struct Dashboard {
     preview: Option<Review>,
     sync: sync::Form,
     feeds: feeds::State,
+    conversion: Option<conversion::Form>,
     health: health::State,
     certificate: certificate::Manager,
     managed: Option<profile::Managed>,
@@ -1034,6 +1039,7 @@ pub fn run(
                 sync: sync::Form::new(path.is_none() && managed.is_none()),
                 managed,
                 feeds: feeds::State::default(),
+                conversion: None,
                 health: health::State::default(),
                 certificate: certificate::Manager::default(),
                 draft: None,
@@ -1625,7 +1631,8 @@ impl Dashboard {
     }
 
     fn can_choose_file(&self) -> bool {
-        self.tun.is_none() && !self.tun_confirm && !self.reading && !self.starting && !self.service_starting && !self.proxy_confirm
+        self.conversion.is_none() && self.tun.is_none() && !self.tun_confirm && !self.reading
+            && !self.starting && !self.service_starting && !self.proxy_confirm
             && self.draft.is_none() && self.preview.is_none() && self.dns_draft.is_none() && self.pin_confirm.is_none()
     }
 
@@ -1816,6 +1823,7 @@ impl Dashboard {
             }
             Message::Page(destination) => {
                 self.disconnect_confirm = false;
+                self.conversion = None;
                 self.fallback = !self.available(destination) || (destination == Page::Subscriptions
                     && !self.feeds.open && !self.can_choose_file());
                 let destination = if self.fallback { Page::Status } else { destination };
@@ -1855,6 +1863,7 @@ impl Dashboard {
             }
             Message::Certificate(event) => return self.certificate.update(event, matches!(self.page, Page::Settings | Page::Mitm)),
             Message::Requests(event) if self.page == Page::Connections => self.request_event(event),
+            Message::Convert(event) if self.page == Page::Profile => return self.conversion_event(event),
             Message::Feeds(event) => {
                 if matches!(event, feeds::Event::Focus(false)) && matches!(self.page, Page::Settings | Page::Mitm) {
                     self.certificate.leave();
@@ -2929,6 +2938,7 @@ impl Dashboard {
             }
             Message::CancelTakeover if self.disconnect_confirm => self.disconnect_confirm = false,
             Message::CancelTakeover if self.proxy_confirm || self.tun_confirm => self.cancel_takeover(),
+            Message::CancelTakeover if self.conversion.is_some() => return self.conversion_event(conversion::Event::Cancel),
             Message::ProxyReadback(check, matches) if self.proxy_check.as_ref().is_some_and(|pending| Arc::ptr_eq(pending, &check)) => {
                 self.proxy_check = None;
                 if !matches {
@@ -2939,6 +2949,7 @@ impl Dashboard {
                 }
             }
             Message::Quit => {
+                self.conversion = None;
                 self.proxy_confirm = false;
                 self.tun_confirm = false;
                 self.drop_system_proxy(false);
@@ -3520,6 +3531,9 @@ impl Dashboard {
     }
 
     fn profile(&self) -> Column<'_, Message> {
+        if let Some(form) = &self.conversion {
+            return form.view(if self.feeds.open { "返回订阅" } else { "返回配置" });
+        }
         if self.feeds.open { return self.feed_page(); }
         if self.sync.choosing_preferences() { return self.preference_page(); }
         if let Some(review) = self.sync_review() { return review; }
@@ -3607,6 +3621,7 @@ impl Dashboard {
                         (choose && self.offline() && !self.feeds.active(&self.pins)).then_some(Message::OpenEditor(Editor::Source)),
                     ),
                     action("管理订阅", Tone::Panel, choose.then_some(Message::Feeds(feeds::Event::Open))),
+                    action("节点转换", Tone::Panel, choose.then_some(Message::Convert(conversion::Event::Open))),
                 ].spacing(8),
                 column![].push_maybe((self.source.0 == "clash").then(|| {
                     let ready = choose && self.offline();
