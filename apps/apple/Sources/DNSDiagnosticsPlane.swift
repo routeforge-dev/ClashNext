@@ -1,5 +1,35 @@
 import SwiftUI
 
+// The parent repaints live pool counts. Keep an in-flight press on the same
+// control until the lookup itself or its selected kind changes.
+@MainActor
+private struct DNSKindSelector: View, Equatable {
+    let lookup: DNSLookup
+    let current: DNSQuery.Kind
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.lookup === rhs.lookup && lhs.current == rhs.current
+    }
+
+    var body: some View {
+        InstrumentActionRow {
+            ForEach(DNSQuery.Kind.allCases, id: \.self) { kind in
+                let selected = current == kind
+                Button { lookup.type = kind } label: {
+                    Text(kind == .reverse ? "Fake-IP 反查" : kind.rawValue)
+                        .frame(minHeight: 36).contentShape(Rectangle())
+                }
+                .buttonStyle(InstrumentButtonStyle(selected: selected))
+                .accessibilityActivationPoint(UnitPoint.center)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("dns-kind-\(kind.rawValue)")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("查询类型")
+    }
+}
+
 @MainActor
 struct DNSDiagnosticsPlane: View {
     let store: ClashNextStore
@@ -25,21 +55,7 @@ struct DNSDiagnosticsPlane: View {
             } else {
                 InstrumentEmpty(message: "请先连接本地代理或系统隧道。")
             }
-            InstrumentActionRow {
-                ForEach(DNSQuery.Kind.allCases, id: \.self) { kind in
-                    let selected = lookup.type == kind
-                    Button { lookup.type = kind } label: {
-                        Text(kind == .reverse ? "Fake-IP 反查" : kind.rawValue)
-                            .frame(minHeight: 36).contentShape(Rectangle())
-                    }
-                    .buttonStyle(InstrumentButtonStyle(selected: selected))
-                    .accessibilityActivationPoint(UnitPoint.center)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("dns-kind-\(kind.rawValue)")
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("查询类型")
+            DNSKindSelector(lookup: lookup, current: lookup.type).equatable()
             TextField(lookup.type == .reverse ? "Fake-IP 地址" : "域名", text: $lookup.name)
                 .font(.body.monospaced())
                 .focused($editing)
