@@ -399,20 +399,37 @@ private struct PortableConnection: View, Equatable {
     }
 }
 
+private struct PortableModeSelector: View, Equatable {
+    let store: ClashNextStore
+    let current: RoutingModeOption?
+    let enabled: Bool
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.store === rhs.store && lhs.current == rhs.current && lhs.enabled == rhs.enabled
+    }
+
+    var body: some View {
+        PortableSegment(options: RoutingModeOption.allCases, current: current,
+                        label: { $0.title }, id: { $0.accessibilityID }, prefix: "临时切换为") { option in
+            Task { await store.setRoutingMode(option) }
+        }
+        .disabled(!enabled)
+    }
+}
+
 struct PortableMode: View {
     let store: ClashNextStore
     var showsPreferences = true
     var body: some View {
         let running = store.isLocalRuntimeRunning || store.isSystemTunnelConnected
         VStack(alignment: .leading, spacing: 2) {
-            PortableSegment(options: RoutingModeOption.allCases, current: running ? store.activeMode : store.nextConnectionMode,
-                            label: { $0.title }, id: { $0.accessibilityID }, prefix: "临时切换为") { option in
-                Task { await store.setRoutingMode(option) }
-            }
+            PortableModeSelector(store: store, current: running ? store.activeMode : store.nextConnectionMode,
+                                 enabled: store.canEditMode)
+                .equatable()
             if !store.modeFeedback.isEmpty { Text(store.modeFeedback).font(InstrumentType.text(.caption)) }
             if showsPreferences { PortableModePreferences(store: store) }
         }
-        .disabled(!store.canEditMode).accessibilityElement(children: .contain).accessibilityLabel("路由模式")
+        .accessibilityElement(children: .contain).accessibilityLabel("路由模式")
     }
 }
 
