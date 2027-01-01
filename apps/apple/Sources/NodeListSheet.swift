@@ -33,7 +33,10 @@ struct NodeListSheet: View {
                         InstrumentRule()
                         options
                         InstrumentRule()
-                        VStack(alignment: .leading, spacing: 12) { result }.id("conversion-result")
+                        // Include the primary pill's offset outline in the scroll target.
+                        VStack(alignment: .leading, spacing: 12) { result }
+                            .padding(.bottom, 8)
+                            .id("conversion-result")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .disabled(session.operation != nil || picking)

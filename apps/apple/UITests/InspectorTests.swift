@@ -1025,7 +1025,10 @@ final class InspectorTests: XCTestCase {
         let options = app.scrollViews.containing(.button, identifier: "node-conversion-add").firstMatch
         if !preview.exists || preview.frame.isEmpty || !options.frame.contains(preview.frame) { options.swipeUp() }
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
-        XCTAssertTrue(!preview.frame.isEmpty && options.frame.contains(preview.frame))
+        let viewport = options.frame
+        let previewFrame = preview.frame
+        XCTAssertTrue(!previewFrame.isEmpty && viewport.contains(previewFrame),
+                      "Preview \(previewFrame) outside conversion viewport \(viewport)")
         XCTAssertFalse(preview.isEnabled)
         XCTAssertFalse(app.buttons["选择本地导出文件夹…"].exists)
         XCTAssertFalse(app.buttons["node-conversion-confirm"].exists)
