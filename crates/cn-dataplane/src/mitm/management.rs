@@ -124,11 +124,33 @@ fn matching_pem(dir: &Path, der: &[u8]) -> io::Result<String> {
     Ok(pem)
 }
 
-fn verified_key(file: fs::File, der: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
+pub(super) struct ValidityWindow(std::ops::RangeInclusive<u64>);
+
+impl ValidityWindow {
+    fn from_certificate(cert: &Certificate) -> Self {
+        let validity = &cert.tbs_certificate.validity;
+        Self(validity.not_before.to_unix_duration().as_secs()..=validity.not_after.to_unix_duration().as_secs())
+    }
+
+    fn contains(&self, now: std::time::SystemTime) -> bool {
+        now.duration_since(std::time::UNIX_EPOCH).is_ok_and(|t| self.0.contains(&t.as_secs()))
+    }
+
+    pub(super) fn current(&self) -> bool { self.contains(std::time::SystemTime::now()) }
+}
+
+pub(super) struct VerifiedKey {
+    pub(super) bytes: Zeroizing<Vec<u8>>,
+    pub(super) validity: ValidityWindow,
+}
+
+fn verified_key(file: fs::File, der: &[u8]) -> io::Result<VerifiedKey> {
     let mut bytes = Zeroizing::new(Vec::new());
     read_bounded(file, 16 * 1024, &mut bytes)?;
     let key = Ed25519KeyPair::from_pkcs8(&bytes).map_err(|_| invalid())?;
     let cert = Certificate::from_der(der).map_err(|_| invalid())?;
+    let validity = ValidityWindow::from_certificate(&cert);
+    if !validity.current() { return Err(invalid()); }
     let tbs = &cert.tbs_certificate;
     let spki = &tbs.subject_public_key_info;
     let ed = ObjectIdentifier::new_unwrap("1.3.101.112");
@@ -141,16 +163,83 @@ fn verified_key(file: fs::File, der: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
     UnparsedPublicKey::new(&ED25519, key.public_key().as_ref())
         .verify(&tbs.to_der().map_err(|_| invalid())?, cert.signature.as_bytes().ok_or_else(invalid)?)
         .map_err(|_| invalid())?;
-    Ok(bytes)
+    Ok(VerifiedKey { bytes, validity })
 }
 
-pub(super) fn load_pair(dir: &Path) -> io::Result<(Zeroizing<Vec<u8>>, Vec<u8>, String)> {
+pub(super) fn load_pair(dir: &Path) -> io::Result<(VerifiedKey, Vec<u8>, String)> {
     let _lock = lock(dir)?;
     if exists(&dir.join(REVOKED_FILE))? { return Err(io::ErrorKind::PermissionDenied.into()); }
     let file = open_key(&dir.join(CA_KEY_FILE), false)?.ok_or_else(unsafe_key)?;
     let der = read_public(&dir.join(CA_DER_FILE), CERT_LIMIT)?;
     let pem = matching_pem(dir, &der)?;
     Ok((verified_key(file, &der)?, der, pem))
+}
+
+#[cfg(test)]
+#[test]
+fn ca_time_limits_include_both_endpoints_and_reject_clock_rollback() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let dir = super::tests::TempDir::new();
+    let info = init_ca(dir.path()).unwrap();
+    let cert = Certificate::from_der(&fs::read(info.cert_der_path).unwrap()).unwrap();
+    let window = ValidityWindow::from_certificate(&cert);
+    let start = UNIX_EPOCH + cert.tbs_certificate.validity.not_before.to_unix_duration();
+    let end = UNIX_EPOCH + cert.tbs_certificate.validity.not_after.to_unix_duration();
+    let second = Duration::from_secs(1);
+    assert!(!window.contains(UNIX_EPOCH - second));
+    assert!(!window.contains(start - second));
+    assert!(window.contains(start));
+    assert!(window.contains(end));
+    assert!(!window.contains(end + second));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn invalid_time_retires_cached_and_paused_grants() {
+    let dir = super::tests::TempDir::new();
+    init_ca(dir.path()).unwrap();
+    let host = "api.owned.test";
+    for paused in [false, true] {
+        let mut auth = MitmAuthority::load(dir.path(), &[host.into()]).unwrap();
+        auth.server_config_for(host).unwrap();
+        if paused { auth.update(Some(false), None).unwrap(); }
+        // Simulate crossing the signed time bound without changing the machine clock.
+        Arc::get_mut(&mut auth).unwrap().validity = ValidityWindow(0..=1);
+        assert!(!auth.is_enabled());
+        assert_eq!(auth.status()["enabled"], false);
+        assert!(!auth.should_intercept(host));
+        assert!(auth.server_config_for(host).is_err());
+        assert!(auth.update(Some(true), None).is_err());
+        tokio::time::timeout(std::time::Duration::from_secs(5), Arc::clone(&auth).watch_revocation()).await.unwrap();
+        assert_eq!(auth.status()["revoked"], true);
+        assert!(auth.status()["hosts"].as_array().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn expired_local_identity_cannot_load_but_can_still_be_revoked() {
+    use x509_cert::der::asn1::UtcTime;
+    let dir = super::tests::TempDir::new();
+    let info = init_ca(dir.path()).unwrap();
+    let (key, der, _) = load_pair(dir.path()).unwrap();
+    let mut cert = Certificate::from_der(&der).unwrap();
+    let signer = Ed25519KeyPair::from_pkcs8(&key.bytes).unwrap();
+    // A valid signature and matching PEM isolate the time check from corruption.
+    let utc = |seconds| x509_cert::time::Time::UtcTime(
+        UtcTime::from_unix_duration(std::time::Duration::from_secs(seconds)).unwrap());
+    cert.tbs_certificate.validity.not_before = utc(946684800);
+    cert.tbs_certificate.validity.not_after = utc(978307200);
+    let signature = signer.sign(&cert.tbs_certificate.to_der().unwrap());
+    cert.signature = x509_cert::der::asn1::BitString::from_bytes(signature.as_ref()).unwrap();
+    let expired = cert.to_der().unwrap();
+    fs::write(info.cert_der_path, &expired).unwrap();
+    fs::write(info.cert_pem_path, der_to_pem(&expired)).unwrap();
+    let state = inspect(dir.path()).unwrap();
+    assert_eq!(state["key_protected"], true);
+    assert_eq!(state["identity_valid"], false);
+    assert!(MitmAuthority::load(dir.path(), &["owned.test".into()]).is_err());
+    assert_eq!(revoke(dir.path(), &sha256_hex(&expired)).unwrap()["status"], "revoked");
 }
 
 fn marker(dir: &Path) -> io::Result<Option<Value>> {

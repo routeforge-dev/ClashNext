@@ -48,7 +48,7 @@ starts a request, enables interception or grants access to files.
 lowercase SHA-256 displayed by `cn mitm status --state-dir DIR`. An old review
 cannot revoke a replacement certificate. The CLI's public DER and PEM files are
 not private keys. Do not trust a certificate when `key_protected` or `identity_valid`
-is false. The latter checks the key pair, CA signature, and matching public PEM;
+is false. The latter checks the validity period, key pair, CA signature and matching public PEM;
 it does not check installation or trust in the OS.
 
 Native hosts call `cn_ca_manage_json` on a worker or `cn mitm manage --state-dir DIR`
@@ -77,7 +77,8 @@ suspends interception. A rejected update returns 400 and changes neither field.
 Changing the active grant ends existing intercepted connections and discards cached
 leaf credentials. Both public copies (`ca.der` and the generated `ca.pem`) must match
 at startup. While running, including while paused, the CLI checks the private key,
-its permissions, both public copies and the revocation marker once per second.
+its permissions, the CA validity period, both public copies and the revocation marker once per second.
+A certificate outside its validity period can still be revoked by fingerprint.
 A failed check permanently retires that session's grant, clears its key and cache,
 and prevents re-enabling it, even if a new CA is created in the same directory.
 Revocation does not uninstall the public root from a device. Remove that trust separately.
