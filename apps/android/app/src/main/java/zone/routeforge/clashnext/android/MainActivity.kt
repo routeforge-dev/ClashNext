@@ -458,6 +458,7 @@ private enum class Page(val tab: String, val title: String, val icon: MobileIcon
                             SectionTitle("订阅", "SUBSCRIPTIONS", TitleInk.Subscriptions)
                             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface)
                             SubscriptionEntry(inspector, vpn, Modifier.fillMaxWidth(), showSubscriptions)
+                            NodeListEntry()
                             if (current != null && inspector.comparison == null) {
                                 TextButton(onClick = { section = PolicySection.Nodes; page = Page.Policy }) {
                                     Text("节点 / ${current.counts.field("nodes")}　›")

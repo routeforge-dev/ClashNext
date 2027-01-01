@@ -2084,6 +2084,7 @@ class FixtureInstrumentation : Instrumentation() {
                 exerciseDns()
                 exerciseSelections()
                 exerciseSubscriptions()
+                exerciseNodeLists()
                 exerciseProfileSync()
                 exerciseSessionProbes()
                 exerciseFields()
@@ -2184,7 +2185,7 @@ class FixtureInstrumentation : Instrumentation() {
             }
             finish(Activity.RESULT_OK, Bundle().apply { putString("fixture", "published") })
         } catch (e: Exception) {
-            val frame = e.stackTrace.firstOrNull { it.fileName in listOf("FixtureInstrumentation.kt", "SubscriptionInstrumentation.kt", "SyncInstrumentation.kt", "DailyInstrumentation.kt") }
+            val frame = e.stackTrace.firstOrNull { it.fileName in listOf("FixtureInstrumentation.kt", "SubscriptionInstrumentation.kt", "NodeListInstrumentation.kt", "SyncInstrumentation.kt", "DailyInstrumentation.kt") }
             finish(Activity.RESULT_CANCELED, Bundle().apply {
                 putString("fixture", "${e.javaClass.simpleName}:${frame?.fileName}:${frame?.lineNumber}")
                 if (dailyUi) {
