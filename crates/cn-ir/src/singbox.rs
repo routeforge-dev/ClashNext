@@ -63,11 +63,18 @@ impl JsonFields {
 /// Imports the static Sing-box JSON configuration subset (`log`, `inbounds`, `outbounds`, `route`)
 /// into [`IrProfile`]. Unknown or unrepresentable fields fail explicitly rather than altering routing silently.
 pub fn import_singbox_json(input: &str) -> ImportResult<IrProfile> {
+    import_document(input, false)
+}
+
+pub(crate) fn import_document(input: &str, nodes_only: bool) -> ImportResult<IrProfile> {
     let root_val: Value =
         serde_json::from_str(input).map_err(|_| import_err("JSON", "invalid JSON document"))?;
     let Value::Object(map) = root_val else {
         return Err(import_err("JSON", "expected top-level JSON object"));
     };
+    if nodes_only && (map.len() != 1 || !map.contains_key("outbounds")) {
+        return Err(import_err("config", "expected only an outbounds list"));
+    }
     let mut root = JsonFields {
         path: "config".into(),
         map,
@@ -142,6 +149,9 @@ pub fn import_singbox_json(input: &str) -> ImportResult<IrProfile> {
             let kind = f.text("type")?;
             let tag = f.text("tag")?;
             match kind.as_str() {
+                "direct" | "block" | "selector" | "urltest" if nodes_only => {
+                    return Err(import_err(path, "expected proxy nodes, not policies"));
+                }
                 "direct" => {
                     f.finish()?;
                     if tag == "DIRECT" {
@@ -1592,7 +1602,7 @@ fn validate_shadowtls_singbox_export(
     Ok(())
 }
 
-fn export_singbox_node(node: &OutboundNode, index: usize) -> Result<Value, ExportError> {
+pub(crate) fn export_singbox_node(node: &OutboundNode, index: usize) -> Result<Value, ExportError> {
     let prefix = format!("nodes[{index}]");
     match &node.settings {
         OutboundSettings::Direct => return Ok(json!({"type": "direct", "tag": node.name})),

@@ -551,6 +551,47 @@ rules:
                 frame.with_suffix(".ansi").write_bytes(ansi.encode("utf-8"))
                 frame.with_suffix(".txt").write_bytes((text + "\n").encode("utf-8"))
 
+            # No controller: review only counts and file paths. A cancelled review
+            # must not publish anything; changing the source cannot swap approved bytes.
+            for subcmd in ("cui", "tui"):
+                source = Path(tmp) / f"{subcmd}-source.txt"
+                output = Path(tmp) / f"{subcmd}-result.yaml"
+                source.write_text("socks5://alice:private-fixture@edge.example:1080#East", encoding="utf-8")
+                form = spawn_pty([cn, subcmd, "--convert"], cols=80, rows=24)
+                try:
+                    wait_screen(form, "CONVERT", 80, 24)
+                    form.send(str(source).encode() + b"\t" + str(output).encode() + b"\r")
+                    wait_screen(form, "[y]", 80, 24)
+                    form.send(b"\x1b")
+                    wait_screen(form, "Ctrl+N", 80, 24)
+                    assert not output.exists()
+                    form.send(b"\r")
+                    screen = wait_screen(form, "[y]", 80, 24)
+                    assert "private-fixture" not in form.output_text() and "edge.example" not in form.output_text()
+                    capture(f"{subcmd}-convert-review", form, screen)
+                    source.write_text("socks5://replacement.example:8080#West", encoding="utf-8")
+                    form.send(b"y")
+                    wait_screen(form, "已新建节点文件", 80, 24)
+                    saved = output.read_text(encoding="utf-8")
+                    assert "edge.example" in saved and "replacement.example" not in saved and "rules:" not in saved
+                    assert "private-fixture" not in form.output_text()
+                    form.send(b"\x1b")
+                    assert form.wait_exit() == 0
+                finally:
+                    form.close()
+                live = spawn_pty([cn, subcmd, "--control", ctrl_addr])
+                try:
+                    wait_screen(live, "Main" if subcmd == "cui" else "CLASHNEXT")
+                    live.send(b"\x1b[20~")
+                    wait_screen(live, "CONVERT")
+                    live.send(b"\x1b")
+                    wait_screen(live, "Main" if subcmd == "cui" else "CLASHNEXT")
+                    live.send(b"\x1b" if subcmd == "cui" else b"q")
+                    assert live.wait_exit() == 0
+                finally:
+                    live.close()
+                print(f"{subcmd} conversion: offline review, cancel, approved bytes, privacy and live F9 return passed", flush=True)
+
             # 1. Non-TTY guard check for both `cn cui` and `cn tui`
             for subcmd, expected_hint in (("cui", "cn groups"), ("tui", "cn status")):
                 non_tty = subprocess.run(

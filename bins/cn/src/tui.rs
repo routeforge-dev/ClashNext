@@ -7,6 +7,9 @@ pub(crate) const NON_TTY_TUI_HINT: &str =
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct TuiArgs {
+    /// Open offline node-list conversion without a controller (F9 when connected).
+    #[arg(long, conflicts_with_all = ["control", "http_controller", "secret"])]
+    pub convert: bool,
     #[command(flatten)]
     pub controller: ControllerArgs,
     /// Poll interval for live runtime snapshots in milliseconds.
@@ -2183,7 +2186,7 @@ mod imp {
                 TuiPane::Home if state.snapshot.capabilities.traffic_history => " v 流量  b 策略/节点/出口  PgUp/PgDn 翻页  Home 首屏",
                 TuiPane::Home => " b 策略/节点/出口  PgUp/PgDn 翻页  Home 首屏",
                 TuiPane::Traffic => " w 今日/近7天  b 策略/节点/出口  PgUp/PgDn 翻页  Esc 返回",
-                TuiPane::Advanced => " PgUp/PgDn 翻页  Home 首屏",
+                TuiPane::Advanced => " F9 节点转换  PgUp/PgDn 翻页  Home 首屏",
                 TuiPane::Requests => " r 清除规则  PgUp/PgDn 翻页  Home 首屏  Esc 返回",
                 TuiPane::Config if state.snapshot.capabilities.requests => " j/k 规则  p 查看请求  Enter 活动连接  Home/End 首尾",
                 TuiPane::Config => " j/k 选择规则  Enter 查看活动连接  Home/End 首尾",
@@ -2284,9 +2287,31 @@ mod imp {
         }
     }
 
+    fn convert(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, theme: &Theme) -> Result<(), String> {
+        use crate::conversion_ui::Ink;
+        crate::conversion_ui::run(|lines, _| {
+            terminal.draw(|frame| {
+                let rows: Vec<_> = lines.iter().map(|(ink, text)| Line::styled(text.as_str(), match ink {
+                    Ink::Title => theme.bar(TitleInk::Subscriptions),
+                    Ink::Focus => theme.selected,
+                    Ink::Detail => theme.title(TitleInk::Nodes),
+                    Ink::Help => theme.command,
+                    Ink::Text => theme.panel,
+                })).collect();
+                frame.render_widget(Paragraph::new(rows).style(theme.panel), frame.area());
+            }).map(|_| ()).map_err(|e| e.to_string())
+        })
+    }
+
     pub(crate) fn run(args: TuiArgs) -> Result<Option<Value>, String> {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(NON_TTY_TUI_HINT.to_owned());
+        }
+        if args.convert {
+            let _guard = TerminalGuard::enter()?;
+            let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout())).map_err(|e| e.to_string())?;
+            convert(&mut terminal, &Theme::detect())?;
+            return Ok(None);
         }
         let client = LiveClient::from_args(&args.controller)?;
         fn exec_cli<T, F: std::future::Future<Output = Result<T, String>>>(
@@ -2339,6 +2364,10 @@ mod imp {
                             pending = None;
                             group_preview = None;
                             state.status_note = "Save cancelled".into();
+                            continue;
+                        }
+                        if key.code == KeyCode::F(9) && !state.filter_editing && pending.is_none() && group_preview.is_none() {
+                            convert(&mut terminal, &state.theme)?;
                             continue;
                         }
                         if !state.filter_editing && state.connected {

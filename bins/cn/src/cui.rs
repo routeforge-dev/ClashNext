@@ -7,6 +7,9 @@ pub(crate) const NON_TTY_CUI_HINT: &str =
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct CuiArgs {
+    /// Open offline node-list conversion without a controller (F9 when connected).
+    #[arg(long, conflicts_with_all = ["control", "http_controller", "secret", "group", "json"])]
+    pub convert: bool,
     #[command(flatten)]
     pub controller: ControllerArgs,
     /// Optional policy group name to pre-focus.
@@ -1069,10 +1072,10 @@ mod imp {
             if h >= 2 {
                 let action = if self.focus == CuiFocus::Groups { "Enter 展开" } else { "Enter 切换" };
                 let help = match w {
-                    78.. if cfg!(target_os = "linux") => format!("{action} Esc取消 Tab ↑↓ /筛 t测 F2规则 {} F6切 F7存 F8组", takeover_keys(w)),
-                    80.. => format!("{action} Esc 取消  Tab 换栏  ↑↓ 移动  /筛选  t探测  F2规则  F6临时 F7存模式 F8存组"),
-                    48.. => format!("{action} Esc取消 Tab换栏 F2规则 F6切 F7存 F8组"),
-                    30.. => "Enter Esc Tab / t F2 F6 F7 F8".to_owned(),
+                    78.. if cfg!(target_os = "linux") => format!("{action} Esc取消 Tab ↑↓ /筛 t测 F2规则 F9转换 {} F6切 F7存 F8组", takeover_keys(w)),
+                    80.. => format!("{action} Esc取消 Tab换栏 ↑↓移动 /筛选 t探测 F2规则 F6切 F7存 F8组 F9转换"),
+                    48.. => format!("{action} Esc取消 Tab F2规则 F6切 F7存 F8组 F9转换"),
+                    30.. => "Enter Esc Tab / t F2 F6-9".to_owned(),
                     _ => "Enter Esc Tab / t".to_owned(),
                 };
                 lines.push(row(Tone::Bar, &help, w));
@@ -1125,6 +1128,20 @@ mod imp {
                 lines_drawn: 0,
                 restored: false,
                 theme: Theme::detect(theme::rgb, crossterm::style::Color::AnsiValue),
+            })
+        }
+
+        fn convert(&mut self) -> Result<(), String> {
+            use crate::conversion_ui::Ink;
+            crate::conversion_ui::run(|lines, w| {
+                let rows: Vec<_> = lines.iter().map(|(ink, text)| row(match ink {
+                    Ink::Title => Tone::Heading(TitleInk::Subscriptions),
+                    Ink::Focus => Tone::Current,
+                    Ink::Detail => Tone::Data(1),
+                    Ink::Help => Tone::Bar,
+                    Ink::Text => Tone::Panel,
+                }, text, w)).collect();
+                self.draw(&rows)
             })
         }
 
@@ -1187,6 +1204,10 @@ mod imp {
     pub(crate) fn run(args: CuiArgs) -> Result<Option<Value>, String> {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(NON_TTY_CUI_HINT.into());
+        }
+        if args.convert {
+            RawModeGuard::enter()?.convert()?;
+            return Ok(None);
         }
         let client = LiveClient::from_args(&args.controller)?;
         let decode = |raw: Value| Sample::try_from(raw).map_err(|e| format!("invalid runtime snapshot: {e}"));
@@ -1257,6 +1278,10 @@ mod imp {
 
             if model.rule_page.is_none() {
                 if key.kind == KeyEventKind::Press {
+                    if !reviewing && key.code == KeyCode::F(9) {
+                        guard.convert()?;
+                        continue;
+                    }
                     if let Some(preview) = group_preview.take() {
                         if let Some(raw) = preview.finish(key, &client, &mut model.status_note) {
                             match decode(raw) {
