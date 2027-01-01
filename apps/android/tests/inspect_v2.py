@@ -1012,9 +1012,49 @@ def exercise_managed_replacement(profile):
     print('managed replacement: draft rejected, managed copy unchanged', flush=True)
 
 
+def exercise_node_conversion():
+    def button(node, label, enabled=True):
+        # Compose can expose the text as a child of the actual button.
+        if node.get('package') != fixture.PACKAGE or node.get('enabled') != str(enabled).lower():
+            return False
+        if node.get('clickable') != 'true' and (enabled or node.get('class') != 'android.widget.Button'):
+            return False
+        if not any(fixture.label(child) == label for child in node.iter('node')):
+            return False
+        left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+        return min(right - left, bottom - top) >= 48 * 2.25
+
+    def empty_form():
+        nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+        if any(fixture.label(n) in ('清空列表', '转换预览', '确认导出明文') for n in nodes):
+            raise RuntimeError('Empty node conversion exposed a list, review or export')
+        return nodes
+
+    # Capture the entry before any address is entered. The dialog itself is
+    # FLAG_SECURE: inspect its controls without saving the window or its tree.
+    entry = fixture.wait(lambda n: button(n, '节点转换'), 'node conversion entry', scroll=True)
+    (SYSTEM_CONTROLS / 'node-conversion-entry.png').write_bytes(
+        subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
+    fixture.tap(entry)
+    fixture.app('来源格式')
+    form = empty_form()
+    if not {'URI 列表（含 Base64）', 'Clash', 'Surge 列表', 'sing-box'} <= {fixture.label(n) for n in form}:
+        raise RuntimeError('Missing node conversion source formats')
+    if not any(button(n, '添加列表文件') for n in form):
+        raise RuntimeError('Missing enabled node list picker')
+    fixture.app('目标格式', scroll=True)
+    close = fixture.wait(lambda n: button(n, '关闭转换'), 'close node conversion', scroll=True)
+    if not any(button(n, '预览转换', enabled=False) for n in empty_form()):
+        raise RuntimeError('Empty node conversion must show a disabled preview button')
+    fixture.tap(close)
+    fixture.app('管理订阅')
+    print('Node conversion UI: source formats, enabled picker, target format, disabled empty preview, no export and close verified', flush=True)
+
+
 def exercise_subscriptions():
     adb, click, app = fixture.adb, fixture.click, fixture.app
     click('配置')
+    exercise_node_conversion()
     click('管理订阅')
     app('订阅 1 / 版本与恢复')
     click('开启自动更新')
@@ -1669,7 +1709,8 @@ def main():
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     from android_preference_return import receive
     receive(notes, fixture.PACKAGE)
-    for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'profile documents:', 'session probes:',
+    for marker in ('node search:', 'node lists:', 'private requests:', 'request reasons:', 'subscription recovery:',
+                   'profile sync review:', 'profile documents:', 'session probes:',
                    'profile export:', 'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
                    'desktop preferences Windows:', 'desktop preferences Linux:',
                    'preference JNI WebDAV:', 'preference JNI S3:', 'preference cloud WebDAV:', 'preference cloud S3:',
