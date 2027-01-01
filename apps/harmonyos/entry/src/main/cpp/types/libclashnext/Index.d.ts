@@ -25,6 +25,10 @@ export const saveProfile: (directory: string, profile: ArrayBuffer, expected: st
 export const moduleLibrary: (directory: string, profile: ArrayBuffer, operation: ArrayBuffer, expected: string) => string;
 /** Blocking, taskpool only. Both preview and confirmation download the module. */
 export const moduleRemote: (directory: string, profile: ArrayBuffer, operation: ArrayBuffer, expected: string) => string;
+/** Taskpool only. Empty expected previews; the confirmed document contains credentials. */
+export const nodeList: (request: ArrayBuffer, expected: string) => string;
+/** Exclusively create a single file in a borrowed picker directory, never replace. */
+export const publishNodes: (directory: number, name: string, document: ArrayBuffer) => void;
 export const diff: (before: ArrayBuffer, after: ArrayBuffer) => string;
 export const fields: (draft: ArrayBuffer, offset: number) => string;
 export const patch: (draft: ArrayBuffer, key: ArrayBuffer, value: ArrayBuffer) => string;

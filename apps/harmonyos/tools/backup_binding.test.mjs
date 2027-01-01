@@ -10,6 +10,7 @@ import { BackupDocuments, PreferenceDocuments } from '../entry/src/main/ets/Back
 import { guardStatus, kernelGuard } from '../entry/src/main/ets/ConnectionState.ts';
 import { DnsSettings, preferenceSelection, PreferenceState } from '../entry/src/main/ets/DnsSettings.ts';
 import { ProfileSession } from '../entry/src/main/ets/SourceEdit.ts';
+import { NodeLists, NodeOptions } from '../entry/src/main/ets/NodeLists.ts';
 
 // Node supplies the host N-API environment only. The registration table, C
 // callbacks, Rust store library and review transaction are the application code.
@@ -19,6 +20,167 @@ const bytes = text => new TextEncoder().encode(text).buffer;
 const digest = data => createHash('sha256').update(new Uint8Array(data)).digest('hex');
 const key = bytes(fixture.test_password);
 
+const nodeInput = text => ({ text, bytes: Buffer.byteLength(text) });
+const nodeCall = async (request, expected) => JSON.parse(core.nodeList(bytes(request), expected));
+const nodeLink = 'http://user:local-only@node.example:8080#Zulu';
+
+function nodeFolder(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'node-lists-'));
+  const fd = openSync(dir, 'r');
+  t.after(() => { closeSync(fd); rmSync(dir, { recursive: true, force: true }); });
+  return { dir, fd };
+}
+
+test('CN37-C Harmony N-API: redacted merge, exact review, sorted sing-box export and Clash readback', async t => {
+  const { dir, fd } = nodeFolder(t);
+  const lists = new NodeLists();
+  const options = Object.assign(new NodeOptions(), { to: 'singbox', filter: '^(Alpha|Zulu|Skip)$', exclude: '^Skip$',
+    sort: true, deduplicate: true, name: 'merged' });
+  const first = nodeLink + '\r\nhttp://skip.example:8888#Skip\r\n';
+  const second = Buffer.from(nodeLink + '\nhttp://a.example:8080#Alpha\nhttp://other.example:8888#Other').toString('base64');
+  lists.add(nodeInput(first));
+  lists.add(nodeInput(second));
+  let request, revision, size;
+  const review = async (raw, expected) => {
+    const reply = await nodeCall(raw, expected);
+    if (!expected) {
+      request = raw;
+      const inputs = JSON.parse(raw).inputs;
+      assert.ok(inputs[0] === first && inputs[1] === second);
+      assert.equal(reply.status, 'preview');
+      assert.ok(!/document|local-only|node\.example|Zulu/.test(JSON.stringify(reply)));
+      revision = reply.revision;
+      size = reply.bytes;
+    } else {
+      assert.ok(expected === revision && raw === request);
+      assert.equal(reply.status, 'rendered');
+    }
+    return reply;
+  };
+  assert.equal(await lists.preview(options, review), '');
+  assert.equal(lists.summary(), `来源 2 / 节点 2 / 已过滤 2 / 已去重 1 / ${size} 字节`);
+  assert.ok(revision === digest(bytes(request)));
+  assert.deepEqual(await nodeCall(request + ' ', revision), { status: 'conflict' });
+  const exportResult = await lists.confirm(options, async () => dir, review, async (folder, name, text, length) => {
+    assert.equal(folder, dir);
+    assert.equal(name, 'merged.json');
+    assert.equal(Buffer.byteLength(text), length);
+    core.publishNodes(fd, name, bytes(text));
+  });
+  assert.match(exportResult, /已导出/);
+  assert.equal(lists.summary(), '');
+  const rendered = readFileSync(join(dir, 'merged.json'), 'utf8');
+  assert.equal(Buffer.byteLength(rendered), size);
+  assert.deepEqual(JSON.parse(rendered).outbounds.map(node => node.tag), ['Alpha', 'Zulu']);
+  assert.ok(rendered.includes('local-only'));
+  const back = JSON.stringify({ from: 'singbox', to: 'clash', inputs: [rendered] });
+  const check = await nodeCall(back, '');
+  assert.equal(check.nodes, 2);
+  const clash = await nodeCall(back, check.revision);
+  assert.ok(clash.document.includes('node.example') && clash.document.includes('local-only'));
+  const again = await nodeCall(JSON.stringify({ from: 'clash', to: 'singbox', inputs: [clash.document] }), '');
+  assert.equal(again.nodes, 2);
+  const surge = await nodeCall(JSON.stringify({ from: 'surge-list', to: 'clash', inputs: ['Web = http, web.example, 8080'] }), '');
+  assert.equal(surge.nodes, 1);
+});
+
+test('CN37-C Harmony N-API: invalid input reports only location, regex errors and strict revision bounds', async () => {
+  const lists = new NodeLists();
+  const options = new NodeOptions();
+  lists.add(nodeInput(nodeLink));
+  lists.add(nodeInput('\nwrong://local-only@bad.example:80'));
+  assert.equal(await lists.preview(options, nodeCall), '列表 2 / 第 2 行 / 链接格式错误或不支持。');
+  assert.equal(lists.summary(), '');
+  lists.remove(1);
+  options.filter = '[local-only';
+  assert.equal(await lists.preview(options, nodeCall), '包含或排除的正则表达式无效。');
+  for (const invalid of ['0'.repeat(63), 'x'.repeat(64), '0'.repeat(65), '0'.repeat(63) + '\0']) {
+    assert.throws(() => core.nodeList(bytes('{}'), invalid), /Invalid node list request/);
+  }
+  assert.throws(() => core.nodeList(new ArrayBuffer(0), ''), /Invalid node list request/);
+  assert.throws(() => core.nodeList(new ArrayBuffer(16 * 1024 * 1024 + 1), ''), /Invalid node list request/);
+});
+
+test('CN37-C Harmony N-API: edits, reordering, dismissal and late replies revoke approval', async () => {
+  const lists = new NodeLists();
+  const options = new NodeOptions();
+  lists.add(nodeInput(nodeLink));
+  lists.add(nodeInput('http://b.example:8080#Beta'));
+  let picked = 0, rendered = 0, published = 0;
+  const convert = async (request, expected) => {
+    if (expected) rendered++;
+    return nodeCall(request, expected);
+  };
+  const pick = async () => { picked++; return 'chosen'; };
+  const write = async () => { published++; };
+  const preview = async () => assert.equal(await lists.preview(options, convert), '');
+  const stale = async () => assert.match(await lists.confirm(options, pick, convert, write), /失效/);
+  for (const edit of [() => lists.moveUp(1), () => lists.remove(1), () => lists.add(nodeInput('http://c.example:8080#C')),
+    () => lists.cancel(), () => { options.sort = true; }, () => { options.exclude = 'no-match'; },
+    () => { options.to = 'singbox'; }, () => { options.name = 'different'; }]) {
+    await preview();
+    edit();
+    await stale();
+  }
+  await preview();
+  assert.match(await lists.confirm(options, async () => '', convert, write), /取消/);
+  await stale();
+  await preview();
+  assert.match(await lists.confirm(options, async () => { lists.cancel(); return 'late'; }, convert, write), /失效/);
+  assert.deepEqual([picked, rendered, published], [0, 0, 0]);
+  const pending = lists.preview(options, convert);
+  lists.cancel();
+  assert.match(await pending, /失效/);
+  assert.equal(lists.summary(), '');
+  await preview();
+  const result = await lists.confirm(options, pick, async (raw, expected) => {
+    const reply = await convert(raw, expected);
+    lists.clear();
+    return reply;
+  }, write);
+  assert.match(result, /失效/);
+  assert.deepEqual([picked, rendered, published], [1, 1, 0]);
+  assert.deepEqual(lists.sizes(), []);
+});
+
+test('CN37-C Harmony N-API: a second preview or a revision conflict cannot be exported', async () => {
+  const lists = new NodeLists();
+  lists.add(nodeInput(nodeLink));
+  const options = new NodeOptions();
+  let writes = 0;
+  for (const run of [raw => nodeCall(raw, ''), (raw, expected) => nodeCall(raw + ' ', expected)]) {
+    assert.equal(await lists.preview(options, nodeCall), '');
+    const message = await lists.confirm(options, async () => 'chosen', run, async () => { writes++; });
+    assert.match(message, /重新预览/);
+    assert.equal(lists.summary(), '');
+  }
+  assert.equal(writes, 0);
+});
+
+test('CN37-C Harmony N-API: exclusive publication refuses the source, empty files, links and traversal', async t => {
+  const { dir, fd } = nodeFolder(t);
+  const source = join(dir, 'source.yaml');
+  writeFileSync(source, nodeLink);
+  writeFileSync(join(dir, 'empty.yaml'), '');
+  symlinkSync(source, join(dir, 'link.yaml'));
+  const lists = new NodeLists();
+  lists.add(nodeInput(readFileSync(source, 'utf8')));
+  const options = new NodeOptions();
+  for (const base of ['source', 'empty', 'link']) {
+    options.name = base;
+    assert.equal(await lists.preview(options, nodeCall), '');
+    const message = await lists.confirm(options, async () => dir, nodeCall, async (_, name, document) => {
+      core.publishNodes(fd, name, bytes(document));
+    });
+    assert.match(message, /未确认/);
+    assert.equal(lists.summary(), '');
+  }
+  assert.throws(() => core.publishNodes(fd, '../escape.yaml', bytes('nodes')), /Invalid node list destination/);
+  assert.throws(() => core.publishNodes(fd, 'name\0.yaml', bytes('nodes')), /Invalid node list destination/);
+  assert.ok(readFileSync(source, 'utf8') === nodeLink);
+  assert.equal(lstatSync(join(dir, 'empty.yaml')).size, 0);
+  assert.ok(lstatSync(join(dir, 'link.yaml')).isSymbolicLink());
+});
 // This host test owns only a prepared Rust TUN handle, never a system VPN or a packet descriptor.
 test('CN26-37-39-HARMONYOS host N-API: preview, prepared TUN guard readback and release without device takeover', () => {
   const profile = bytes("mode: rule\ndns: {enable: true, nameserver: ['192.0.2.53']}\nrules: ['MATCH,REJECT']\n");

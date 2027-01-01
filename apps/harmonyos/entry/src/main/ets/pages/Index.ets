@@ -31,7 +31,8 @@ import { READ_CAPTURE, REQUEST_REPLY, RequestInspector, RequestReply, RequestSam
 import taskpool from '@ohos.taskpool';
 import systemDateTime from '@ohos.systemDateTime';
 import { backupWorker, certificateWorker, PrivateSyncFiles, readBackupWorker, remoteModuleWorker, rewriteWorker,
-  PreferenceFile, preferenceSyncWorker, readPreferenceWorker, syncWorker, writeBackupWorker } from '../ProfileSync';
+  PreferenceFile, preferenceSyncWorker, readPreferenceWorker, syncWorker, writeBackupWorker,
+  nodeListWorker, readNodesWorker, writeNodesWorker } from '../ProfileSync';
 import { CloudInput, CloudReview, PreferenceCloud, SyncTarget } from '../PreferenceCloud';
 import { BackupDocuments, BackupReview, BackupSource, PreferenceDocuments, PreferenceReview } from '../BackupDocuments';
 import { SyncCredentials, SyncOutcome, SyncSlot } from '../SyncSlot';
@@ -39,6 +40,7 @@ import { CertificateView, LocalCertificate } from '../LocalCertificate';
 import { PROBE_NOTICE, ProbeConsent, START_PROBES, STOP_PROBES } from '../HealthProbes';
 import { SubscriptionRow, Subscriptions } from '../Subscriptions';
 import { PrivateSubscriptions, SubscriptionDownload } from '../SubscriptionIO';
+import { NodeInput, NodeLists, NodeOptions, NodeReply } from '../NodeLists';
 
 interface PreferenceContext {
   source: BackupSource | undefined;
@@ -408,6 +410,208 @@ struct EfAction {
   }
 }
 
+interface ListFormat extends SelectOption {
+  value: string;
+  code: string;
+}
+
+const LIST_SOURCES: ListFormat[] = [
+  { value: 'URI 列表（含 Base64）', code: 'uri-list' },
+  { value: 'Clash', code: 'clash' },
+  { value: 'Surge 节点列表', code: 'surge-list' },
+  { value: 'sing-box', code: 'singbox' }
+];
+const LIST_TARGETS: ListFormat[] = [LIST_SOURCES[1], LIST_SOURCES[3]];
+
+@Component
+struct NodeConverter {
+  close: () => void = () => {};
+  @Prop @Watch('inactive') hiddenEpoch: number = 0;
+  @StorageLink('backupBlur') @Watch('inactive') blurEpoch: number = 0;
+  @State @Watch('invalidate') options: NodeOptions = new NodeOptions();
+  @State sizes: number[] = [];
+  @State summary: string = '';
+  @State notice: string = '';
+  @State busy: boolean = false;
+  private lists: NodeLists = new NodeLists();
+  private picking: boolean = false;
+  private closed: boolean = false;
+  private writing?: taskpool.Task;
+
+  private inactive(): void {
+    // The document picker itself can hide the page. No reusable preview
+    // survives this handoff: add invalidates it and confirm consumes it.
+    if (!this.picking) this.leave();
+  }
+
+  private leave(): void {
+    this.discard();
+    this.close();
+  }
+
+  aboutToDisappear(): void {
+    this.discard();
+  }
+
+  private discard(): void {
+    this.closed = true;
+    this.lists.clear();
+    if (this.writing) {
+      try { taskpool.cancel(this.writing); } catch { /* Already finished. */ }
+      this.writing = undefined;
+    }
+  }
+
+  private invalidate(): void {
+    this.lists.cancel();
+    this.summary = '';
+    this.notice = '';
+  }
+
+  private async pick(folder: boolean): Promise<string> {
+    this.picking = true;
+    try {
+      const chooser = new picker.DocumentViewPicker(getContext(this) as common.UIAbilityContext);
+      const selected = await chooser.select({ maxSelectNumber: 1,
+        selectMode: folder ? picker.DocumentSelectMode.FOLDER : picker.DocumentSelectMode.FILE });
+      if (this.closed || !selected.length) return '';
+      if (selected.length !== 1 || !selected[0].startsWith('file://')) throw new Error('invalid selection');
+      return selected[0];
+    } finally {
+      this.picking = false;
+    }
+  }
+
+  private async add(): Promise<void> {
+    if (this.busy || this.closed) return;
+    this.invalidate();
+    this.busy = true;
+    try {
+      const uri = await this.pick(false);
+      if (!uri || this.closed) return;
+      const task = new taskpool.Task(readNodesWorker, uri, this.lists.remaining());
+      const source = await taskpool.execute(task) as NodeInput;
+      if (this.closed) return;
+      this.lists.add(source);
+      this.sizes = this.lists.sizes();
+    } catch {
+      if (!this.closed) this.notice = '请选择可读取的本地 UTF-8 节点列表，合计不超过 8 MiB。';
+    } finally {
+      if (!this.closed) this.busy = false;
+    }
+  }
+
+  private async run(confirm: boolean): Promise<void> {
+    if (this.busy || this.closed) return;
+    this.busy = true;
+    this.summary = '';
+    this.notice = confirm ? '请选择本地文件夹。' : '正在本机预览…';
+    const convert = async (request: string, revision: string): Promise<NodeReply> => {
+      return await taskpool.execute(new taskpool.Task(nodeListWorker, request, revision)) as NodeReply;
+    };
+    try {
+      const message = confirm ? await this.lists.confirm(this.options, (): Promise<string> => this.pick(true), convert,
+        async (folder: string, name: string, document: string, bytes: number): Promise<void> => {
+          this.notice = '正在写入新文件…';
+          const task = new taskpool.Task(writeNodesWorker, folder, name, document, bytes);
+          this.writing = task;
+          await taskpool.execute(task);
+        }) : await this.lists.preview(this.options, convert);
+      if (this.closed) return;
+      this.summary = this.lists.summary();
+      this.notice = message;
+    } finally {
+      this.writing = undefined;
+      if (!this.closed) this.busy = false;
+    }
+  }
+
+  @Builder
+  formatMenu(source: boolean, choices: ListFormat[], index: number) {
+    Detail({ value: source ? '来源格式' : '目标格式' })
+    Select(choices).menuStyle().selected(index).value(choices[index].value)
+      .width('100%').height(48).borderRadius(0).backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
+      .accessibilityText((source ? '来源格式，' : '目标格式，') + choices[index].value)
+      .enabled(!this.busy).onSelect((next: number) => {
+        if (source) this.options.from = choices[next].code;
+        else this.options.to = choices[next].code;
+      })
+  }
+
+  @Builder
+  inputList() {
+    Detail({ value: '按添加顺序合并同一格式的 UTF-8 文件，合计最多 8 MiB，每份 URI 列表最多 4 MiB。' })
+    ForEach(this.sizes, (size: number, index: number) => {
+      Column({ space: 6 }) {
+        Text(`列表 ${index + 1} / ${size} 字节`).fontFamily(DISPLAY).fontSize(14).fontColor($r('app.color.ink'))
+        Row({ space: 8 }) {
+          EfAction({ label: `上移列表 ${index + 1}`, actionEnabled: index > 0 && !this.busy, onPress: () => {
+            this.invalidate();
+            this.lists.moveUp(index);
+            this.sizes = this.lists.sizes();
+          } }).layoutWeight(1)
+          EfAction({ label: `移除列表 ${index + 1}`, actionEnabled: !this.busy, onPress: () => {
+            this.invalidate();
+            this.lists.remove(index);
+            this.sizes = this.lists.sizes();
+          } }).layoutWeight(1)
+        }.width('100%')
+      }.alignItems(HorizontalAlign.Start).width('100%')
+    }, (size: number, index: number): string => `${index}:${size}`)
+    EfAction({ label: '添加本地节点列表', actionEnabled: !this.busy, onPress: () => { this.add(); } })
+    if (this.sizes.length) {
+      EfAction({ label: '清空列表', actionEnabled: !this.busy, onPress: () => {
+        this.invalidate();
+        this.lists.clear();
+        this.sizes = [];
+      } })
+    }
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      EfAction({ label: '返回配置', onPress: () => this.leave() })
+      SectionTitle({ title: '节点转换', label: 'NODE CONVERSION', category: 'NODES' })
+      Detail({ value: '仅在本机转换节点列表，不联网、不应用配置。退出后清空输入和预览。' })
+      this.formatMenu(true, LIST_SOURCES, LIST_SOURCES.findIndex((item: ListFormat): boolean => item.code === this.options.from))
+      this.inputList()
+      Divider().color($r('app.color.outline'))
+      this.formatMenu(false, LIST_TARGETS, LIST_TARGETS.findIndex((item: ListFormat): boolean => item.code === this.options.to))
+      TextInput({ text: this.options.filter, placeholder: '包含名称（正则，可选）' }).fieldStyle()
+        .enableAutoFill(false).copyOption(CopyOptions.None).accessibilityText('包含名称正则表达式，可选')
+        .enabled(!this.busy).onChange((value: string) => { this.options.filter = value; })
+      TextInput({ text: this.options.exclude, placeholder: '排除名称（正则，可选）' }).fieldStyle()
+        .enableAutoFill(false).copyOption(CopyOptions.None).accessibilityText('排除名称正则表达式，可选')
+        .enabled(!this.busy).onChange((value: string) => { this.options.exclude = value; })
+      EfAction({ label: this.options.sort ? '按名称排序：开' : '按名称排序：关', selected: this.options.sort,
+        actionEnabled: !this.busy, onPress: () => { this.options.sort = !this.options.sort; } })
+      EfAction({ label: this.options.deduplicate ? '相同节点去重：开' : '相同节点去重：关', selected: this.options.deduplicate,
+        actionEnabled: !this.busy, onPress: () => { this.options.deduplicate = !this.options.deduplicate; } })
+      Detail({ value: this.options.to === 'clash' ? '新文件名（自动添加 .yaml）' : '新文件名（自动添加 .json）' })
+      TextInput({ text: this.options.name, placeholder: '不含路径和扩展名' }).fieldStyle().maxLength(60)
+        .enableAutoFill(false).accessibilityText('新文件名，不含路径和扩展名')
+        .enabled(!this.busy).onChange((value: string) => { this.options.name = value; })
+      Divider().color($r('app.color.outline'))
+      if (this.summary) {
+        SectionTitle({ title: '转换预览', label: 'PREVIEW', category: 'NODES' })
+        Text(this.summary).fontFamily(DISPLAY).fontSize(16).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        Detail({ value: '新文件包含明文凭据。请选择安全的本地文件夹，不会覆盖原文件或同名文件。' })
+        EfAction({ label: '确认明文导出并选择文件夹', primary: true, onPress: () => { this.run(true); } })
+        EfAction({ label: '取消预览', onPress: () => this.invalidate() })
+      } else {
+        EfAction({ label: '预览转换', primary: true, actionEnabled: !!this.sizes.length && !this.busy,
+          onPress: () => { this.run(false); } })
+      }
+      if (this.notice) { Detail({ value: this.notice }) }
+    }.width('100%').constraintSize({ maxWidth: 720 }).padding(16).alignItems(HorizontalAlign.Start)
+      .onKeyEvent((event: KeyEvent): boolean => {
+        if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_ESCAPE) return false;
+        this.leave();
+        return true;
+      })
+  }
+}
+
 @CustomDialog
 struct DisconnectBand {
   controller?: CustomDialogController;
@@ -641,6 +845,14 @@ struct Index {
   @State refreshingFeed: boolean = false;
   @State subscriptionInput: string = '';
   @State subscriptionMessage: string = '';
+  @State converting: boolean = false;
+  @State nodeHidden: number = 0;
+
+  onBackPress(): boolean {
+    if (!this.converting) return false;
+    this.converting = false;
+    return true;
+  }
 
   aboutToAppear(): void {
     this.discardRequestReply();
@@ -701,6 +913,7 @@ struct Index {
   }
 
   onPageHide(): void {
+    if (this.converting) this.nodeHidden++;
     this.hideSubscriptions();
     this.clearRequests();
     this.resetCertificate();
@@ -2954,7 +3167,8 @@ struct Index {
       } else if (this.active === 2) {
         Text(this.view?.active === undefined ? '活动连接 / 未采样' : `${quantity(this.view?.active)} 个活动连接`)
           .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.secondary')).textAlign(TextAlign.End)
-      } else if (this.active === this.profileTab && !this.editing && !this.showSync && !this.showModules && !this.showDocuments) {
+      } else if (this.active === this.profileTab && !this.editing && !this.showSync && !this.showModules &&
+        !this.showDocuments && !this.converting) {
         this.smallAction('工具与设置', () => this.openTools())
       }
     }.width('100%').constraintSize({ maxWidth: 720, minHeight: 64 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -5120,6 +5334,10 @@ struct Index {
   @Builder
   profilePage() {
     Column({ space: 16 }) {
+      EfAction({ label: '节点转换', onPress: () => {
+        this.subscriptionInput = '';
+        this.converting = true;
+      } })
       if (this.subsFirst) { this.subscriptionPanel() }
       if (!this.imported) {
         Column({ space: 12 }) {
@@ -5817,7 +6035,11 @@ struct Index {
           }.tabBar(this.tab(3, '增强', 'ENHANCE'))
         }
         TabContent() {
-          if (this.editing) {
+          if (this.converting) {
+            Scroll() {
+              NodeConverter({ hiddenEpoch: this.nodeHidden, close: () => { this.converting = false; } })
+            }.align(Alignment.Top)
+          } else if (this.editing) {
             this.sourceEditor()
           } else if (this.showModules && this.active === this.profileTab) {
             Scroll() { this.modulePage() }.align(Alignment.Top)
@@ -5834,6 +6056,7 @@ struct Index {
         .onChange((index: number) => {
           this.active = index;
           if (index !== this.profileTab) {
+            this.converting = false;
             this.subscriptionInput = '';
             this.subsFirst = false;
           } else if (!this.editing) {
