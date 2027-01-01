@@ -55,6 +55,40 @@ fn preview_and_export_are_private_ordered_and_create_only() {
 }
 
 #[test]
+fn mixed_files_keep_order_and_reject_the_entire_batch_on_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.json");
+    let inputs = [
+        "socks5://alice:fixture-private@west.example:1080#West",
+        "c29ja3M1Oi8vbG9jYWxob3N0OjEwODAjQQ==",
+        "# local\nEast = http,east.example,8080",
+        "# local\nproxies: [{name: North, type: http, server: north.example, port: 80}]",
+        r#"{ "outbounds": [{"type":"http","tag":"South","server":"south.example","server_port":8080}]}"#,
+    ];
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cn"));
+    command.args(["sub", "convert", "--from", "auto", "--to", "singbox", "--output"]).arg(&out);
+    for (index, text) in inputs.iter().enumerate() {
+        let path = dir.path().join(index.to_string());
+        fs::write(&path, text).unwrap();
+        command.arg("--input").arg(path);
+    }
+    let first = command.output().unwrap();
+    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    let data: serde_json::Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    let tags: Vec<_> = data["outbounds"].as_array().unwrap().iter().map(|n| n["tag"].as_str().unwrap()).collect();
+    assert_eq!(tags, ["West", "A", "East", "North", "South"]);
+    fs::remove_file(&out).unwrap();
+    for bad in ["East=http,east.example,8080,ecn=true", "proxies: []\nrules: ['MATCH,DIRECT']",
+        "\nunknown://fixture-private@east.example:80", "A=http,east.example,80\nhttp://west.example:80"] {
+        fs::write(dir.path().join("2"), bad).unwrap();
+        let reply = command.output().unwrap();
+        let error = String::from_utf8_lossy(&reply.stderr);
+        assert!(!reply.status.success() && !out.exists());
+        assert!(error.contains("input 3") && !error.contains("fixture-private") && !error.contains(".example"));
+    }
+}
+
+#[test]
 fn isolated_node_documents_round_trip_without_adding_a_route() {
     let source = Conversion::new(None, None, false).unwrap()
         .add(Source::SurgeList, "second=http,edge.example,8080").unwrap()

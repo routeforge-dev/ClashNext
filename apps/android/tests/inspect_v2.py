@@ -1038,9 +1038,11 @@ def exercise_node_conversion():
     fixture.tap(entry)
     fixture.app('来源格式')
     form = empty_form()
-    if not {'URI 列表（含 Base64）', 'Clash', 'Surge 列表', 'sing-box'} <= {fixture.label(n) for n in form}:
+    if not {'URI 列表（含 Base64）', 'Clash', 'Surge 列表', 'sing-box', '逐文件自动识别'} <= {fixture.label(n) for n in form}:
         raise RuntimeError('Missing node conversion source formats')
-    if not any(button(n, '添加列表文件') for n in form):
+    fixture.click('逐文件自动识别')
+    fixture.app('添加列表文件', scroll=True)
+    if not any(button(n, '添加列表文件') for n in empty_form()):
         raise RuntimeError('Missing enabled node list picker')
     fixture.app('目标格式', scroll=True)
     close = fixture.wait(lambda n: button(n, '关闭转换'), 'close node conversion', scroll=True)

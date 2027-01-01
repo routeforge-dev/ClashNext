@@ -308,11 +308,11 @@ def exercise(window, directory, theme, state):
         assert top-22 >= 80 and bottom+38 < dock, 'converter clipped by header or command dock'
         verify_caption(form.crop((left-2, top-2, left+82, top+21)), panel, '节点转换', 20)
 
-        # Two selected format plates, with three source alternatives and one
+        # Two selected format plates, with four source alternatives and one
         # target alternative. A source record would push the target row down.
         source, target = bands(form, left+9, body)
         assert top < source < add < target < bottom and 65 < target-add < 95, 'expected empty source list'
-        for y, count in ((source, 3), (target, 1)):
+        for y, count in ((source, 4), (target, 1)):
             fill = tuple(bytes.fromhex(chip))
             runs = groupby(range(left, right), lambda x: form.getpixel((x, y-13)) == fill)
             assert sum(1 for solid, run in runs if solid and len(list(run)) > 45) == count, 'format choices clipped'

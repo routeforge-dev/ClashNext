@@ -27,8 +27,8 @@ public sealed partial class MainWindow
         if (nodeDialog != null || quitting) return;
         var conversion = new NodeListConversion();
         var window = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        var from = new ComboBox { Header = "来源格式（所有列表相同）", HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = new[] { "URI 列表（含 Base64）", "Clash YAML", "Surge 节点列表", "sing-box JSON" }, SelectedIndex = 0 };
+        var from = new ComboBox { Header = "来源格式", HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = new[] { "URI 列表（含 Base64）", "Clash YAML", "Surge 节点列表", "sing-box JSON", "逐文件自动识别" }, SelectedIndex = 0 };
         var to = new ComboBox { Header = "目标格式", HorizontalAlignment = HorizontalAlignment.Stretch,
             ItemsSource = new[] { "Clash YAML", "sing-box JSON" }, SelectedIndex = 0 };
         var sources = new ComboBox { Header = "来源顺序", HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -170,7 +170,11 @@ public sealed partial class MainWindow
             await Run("正在本机预览…", async () =>
             {
                 Reset("正在本机预览…");
-                string source = from.SelectedIndex switch { 0 => "uri-list", 1 => "clash", 2 => "surge-list", _ => "singbox" };
+                string source = from.SelectedIndex switch
+                {
+                    0 => "uri-list", 1 => "clash", 2 => "surge-list", 3 => "singbox", 4 => "auto",
+                    _ => throw new InvalidOperationException()
+                };
                 await conversion.PreviewAsync(source, to.SelectedIndex == 0 ? "clash" : "singbox", filter.Text, exclude.Text,
                     sort.IsChecked == true, deduplicate.IsChecked == true);
                 report.Text = conversion.Preview!.ToString();

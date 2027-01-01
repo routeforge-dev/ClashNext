@@ -114,7 +114,13 @@ pub(crate) fn parse_nodes(format: ProxyProviderFormat, input: &str, nodes_only: 
                     }) {
                         return Err(invalid("expected Surge proxy lines"));
                     }
-                    surge::import_surge_conf(&format!("[Proxy]\n{input}\n[Rule]\nFINAL,DIRECT"))?
+                    let (profile, warnings) = surge::import_surge_with_base(
+                        &format!("[Proxy]\n{input}\n[Rule]\nFINAL,DIRECT"), None,
+                    )?;
+                    if nodes_only && !warnings.is_empty() {
+                        return Err(invalid("unsupported Surge proxy options"));
+                    }
+                    profile
                 }
                 ProxyProviderFormat::SingBox => singbox::import_document(input, nodes_only)?,
                 ProxyProviderFormat::UriList => unreachable!(),

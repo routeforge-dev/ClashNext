@@ -6,13 +6,45 @@ use crate::{
     singbox::export_singbox_node,
 };
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy)]
 pub enum Target { Clash, SingBox }
+
+// Detection belongs to offline conversion, never to persisted provider formats.
+#[derive(Clone, Copy, Deserialize)]
+pub enum Source {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(untagged)]
+    Fixed(ProxyProviderFormat),
+}
+
+impl Source {
+    // Select one strict parser per file. Never retry malformed documents as
+    // another format, or interpret Base64 padding as a Surge assignment.
+    pub fn resolve(self, text: &str) -> ProxyProviderFormat {
+        use ProxyProviderFormat::*;
+        if let Self::Fixed(format) = self { return format; }
+        let text = text.trim_start();
+        if let Some(object) = text.strip_prefix('{') {
+            return if object.trim_start().starts_with("\"outbounds\"") { SingBox } else { Clash };
+        }
+        let first = text.lines().map(str::trim).find(|line| {
+            !line.is_empty() && !line.starts_with(['#', ';']) && !line.starts_with("//")
+        }).unwrap_or_default();
+        if first == "---" || first.split_once(':').is_some_and(|(k, _)| {
+            matches!(k.trim_end(), "proxies" | "\"proxies\"" | "'proxies'")
+        }) { return Clash; }
+        if first.split_once('=').is_some_and(|(name, value)| !name.contains("://") && value.contains(',')) {
+            return SurgeList;
+        }
+        UriList
+    }
+}
 
 // Diagnostics must not carry node names, URLs, raw parser errors or credentials.
 #[derive(Debug, Error)]

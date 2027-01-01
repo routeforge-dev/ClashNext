@@ -122,6 +122,9 @@ internal fun Instrumentation.exerciseNodeLists() = runBlocking {
         lists.configure(NodeOptions(from = NodeFormat.Surge))
         lists.append(file("East=http,east.example,8080".encodeToByteArray()))
         check(review().nodes == 1)
+        lists.append(first)
+        lists.configure(NodeOptions(from = NodeFormat.Auto))
+        check(review().nodes == 2)
         lists.cancel()
         check(lists.preview == null)
 

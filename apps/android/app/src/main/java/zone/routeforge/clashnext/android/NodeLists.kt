@@ -20,7 +20,7 @@ import org.json.JSONObject
 
 internal enum class NodeFormat(val wire: String, val label: String) {
     Links("uri-list", "URI 列表（含 Base64）"), Clash("clash", "Clash"),
-    Surge("surge-list", "Surge 列表"), SingBox("singbox", "sing-box")
+    Surge("surge-list", "Surge 列表"), SingBox("singbox", "sing-box"), Auto("auto", "逐文件自动识别")
 }
 
 internal data class NodeOptions(

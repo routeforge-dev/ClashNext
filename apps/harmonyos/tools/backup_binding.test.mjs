@@ -82,6 +82,9 @@ test('CN37-C Harmony N-API: redacted merge, exact review, sorted sing-box export
   assert.equal(again.nodes, 2);
   const surge = await nodeCall(JSON.stringify({ from: 'surge-list', to: 'clash', inputs: ['Web = http, web.example, 8080'] }), '');
   assert.equal(surge.nodes, 1);
+  const mixed = await nodeCall(JSON.stringify({ from: 'auto', to: 'clash', inputs: [rendered, 'Web = http, web.example, 8080'] }), '');
+  assert.equal(mixed.nodes, 3);
+  assert.equal(mixed.document, undefined);
 });
 
 test('CN37-C Harmony N-API: invalid input reports only location, regex errors and strict revision bounds', async () => {

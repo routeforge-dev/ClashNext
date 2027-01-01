@@ -6,9 +6,10 @@ use std::path::PathBuf;
 #[derive(Clone, Copy)]
 pub(crate) enum Ink { Title, Focus, Detail, Help, Text }
 
-const FROM: [(ListSource, &str); 4] = [
+const FROM: [(ListSource, &str); 5] = [
     (ListSource::UriList, "URI / Base64"), (ListSource::Clash, "Clash"),
     (ListSource::SurgeList, "Surge"), (ListSource::Singbox, "sing-box"),
+    (ListSource::Auto, "逐文件自动识别"),
 ];
 const TO: [(OutputFormat, &str); 2] = [(OutputFormat::Clash, "Clash"), (OutputFormat::Singbox, "sing-box")];
 
@@ -75,7 +76,7 @@ impl Form {
                 }
             }
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => match self.focus - n {
-                3 => self.from = (self.from + if key == KeyCode::Left { 3 } else { 1 }) % FROM.len(),
+                3 => self.from = (self.from + if key == KeyCode::Left { FROM.len() - 1 } else { 1 }) % FROM.len(),
                 4 => self.to = 1 - self.to,
                 5 => self.deduplicate = !self.deduplicate,
                 _ => self.sort = !self.sort,
