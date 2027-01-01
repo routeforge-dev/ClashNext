@@ -1648,7 +1648,7 @@ def main():
     from android_preference_return import receive
     receive(notes, fixture.PACKAGE)
     for marker in ('node search:', 'private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'profile documents:', 'session probes:',
-                   'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
+                   'profile export:', 'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
                    'desktop preferences Windows:', 'desktop preferences Linux:',
                    'preference JNI WebDAV:', 'preference JNI S3:', 'preference cloud WebDAV:', 'preference cloud S3:',
                    'preference projection WebDAV:', 'preference projection S3:',

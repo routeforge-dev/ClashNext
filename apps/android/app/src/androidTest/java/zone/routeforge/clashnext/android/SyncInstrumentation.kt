@@ -286,6 +286,20 @@ private fun Instrumentation.exerciseDocuments(root: File, first: ByteArray, seco
         writer.act { from.prepareBackup(checkNotNull(from.syncSession), password) { pending = it } }
         val export = checkNotNull(pending)
         check(from.syncSession == null && from.canOpenSync)
+        fun rejectedExport() {
+            writer.act { from.saveBackup(export, uri) }
+            check("未写入备份" in from.feedback && from.canOpenSync && !from.canRecoverSync)
+            check(checkNotNull(resolver.openFileDescriptor(uri, "r")).use { it.statSize } == 0L)
+        }
+        writer.managed.writeBytes(first)
+        rejectedExport()
+        check(writer.managed.readBytes().contentEquals(first))
+        writer.managed.writeBytes(second)
+        val preferences = RuntimePreferences(writer.root)
+        preferences.saveTakeover(false)
+        rejectedExport()
+        check(!preferences.localOnly())
+        preferences.saveTakeover(true)
         writer.act { from.saveBackup(export, uri) }
         check("已新建并回读" in from.feedback)
         val vault = BackupDocuments.read(resolver, uri)
@@ -342,6 +356,7 @@ private fun Instrumentation.exerciseDocuments(root: File, first: ByteArray, seco
         check(BackupDocuments.transform(first, "a".repeat(1025), false) == null)
         check(BackupDocuments.transform(ByteArray(LIMIT + 62), password, true) == null)
         Log.i("ClashNextVPN", "profile documents: JNI, MediaStore create, readback, no overwrite, authentication, re-encryption refusal, removed file, managed source and offline undo verified")
+        Log.i("ClashNextVPN", "profile export: changed source and takeover left the destination empty; restored inputs saved and read back")
     } finally { if (!removedFromProvider) resolver.delete(uri, null, null) }
 }
 

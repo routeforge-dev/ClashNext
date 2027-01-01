@@ -103,9 +103,11 @@ internal object BackupDocuments {
 
     // ACTION_CREATE_DOCUMENT grants a new item. Do not open it with truncation:
     // reject a provider returning an existing nonempty or unverifiable object.
-    suspend fun write(resolver: ContentResolver, uri: Uri, vault: ByteArray, validate: () -> Unit = {}) {
+    suspend fun write(resolver: ContentResolver, uri: Uri, vault: ByteArray, validate: () -> Unit) {
         require(uri.scheme == ContentResolver.SCHEME_CONTENT)
         checkNotNull(resolver.openFileDescriptor(uri, "rw")).use { document ->
+            // Opening a remote document can block. Recheck the approval with the handle held.
+            coroutineContext.ensureActive()
             validate()
             check(document.statSize == 0L)
             val fd = document.fileDescriptor
