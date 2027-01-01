@@ -36,7 +36,7 @@ pub(crate) struct DocumentPaths {
     target: PathBuf,
 }
 
-fn read_document(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>>, String> {
+pub(crate) fn read_document(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>>, String> {
     // Refuse links and special files at open, not just in a path preflight.
     #[cfg(unix)]
     let file = {
@@ -65,17 +65,17 @@ fn read_document(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>>, String> 
     Ok(input)
 }
 
-fn publish_document(path: &Path, data: &[u8], directory: [u64; 2]) -> Result<(), String> {
+pub(crate) fn publish_document(path: &Path, data: &[u8], directory: [u64; 2]) -> Result<(), String> {
     let check = || crate::parent_id(path).ok() == Some(directory);
-    if !check() { return Err("backup directory changed; select it again".into()); }
+    if !check() { return Err("output directory changed; select it again".into()); }
     let mut pending = tempfile::Builder::new().prefix(".cn-document-")
-        .tempfile_in(super::profile_dir(path)).map_err(|_| "cannot stage backup output")?;
+        .tempfile_in(super::profile_dir(path)).map_err(|_| "cannot stage document output")?;
     pending.write_all(data).and_then(|_| pending.as_file().sync_all())
-        .map_err(|_| "cannot write backup output")?;
-    if !check() { return Err("backup directory changed; select it again".into()); }
+        .map_err(|_| "cannot write document output")?;
+    if !check() { return Err("output directory changed; select it again".into()); }
     pending.persist_noclobber(path)
         .map_err(|_| "choose a new output file; existing files cannot be replaced")?;
-    if !check() { return Err("backup written but directory changed; check the destination".into()); }
+    if !check() { return Err("document written but directory changed; check the destination".into()); }
     Ok(())
 }
 

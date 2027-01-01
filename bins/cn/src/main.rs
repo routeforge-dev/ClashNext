@@ -67,7 +67,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Update or list subscription providers.
+    /// Convert local node lists, update or list subscription providers.
     #[command(subcommand)]
     Sub(sub::Action),
     /// Inspect Surge `.sgmodule` / Egern modules or apply them to a profile.

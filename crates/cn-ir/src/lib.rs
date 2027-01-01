@@ -4,6 +4,7 @@ pub mod export;
 pub mod model;
 pub mod modules;
 pub mod network;
+pub mod node_list;
 pub mod overrides;
 pub mod providers;
 pub mod rewrite;

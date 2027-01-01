@@ -15,6 +15,33 @@ use std::{
 
 #[derive(Subcommand)]
 pub(crate) enum Action {
+    /// Convert local node lists offline. Preview prints counts only; output must be a new private file.
+    Convert {
+        #[arg(long, value_enum)]
+        from: ListSource,
+        #[arg(long, value_enum)]
+        to: super::OutputFormat,
+        /// Repeat for more sources of the same format, in merge order.
+        #[arg(long, required = true)]
+        input: Vec<PathBuf>,
+        /// Keep names matching this regular expression.
+        #[arg(long)]
+        filter: Option<String>,
+        /// Exclude matching names after inclusion.
+        #[arg(long)]
+        exclude: Option<String>,
+        /// Remove identical nodes across sources. Conflicting names always fail.
+        #[arg(long)]
+        deduplicate: bool,
+        /// Sort retained nodes by name instead of source order.
+        #[arg(long)]
+        sort: bool,
+        #[arg(long, conflicts_with = "output", required_unless_present = "output")]
+        preview: bool,
+        /// Contains node credentials. Never replaces an existing file.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// Fetch subscriptions directly and atomically replace validated caches.
     Update {
         #[arg(long)]
@@ -32,6 +59,9 @@ pub(crate) enum Action {
         state_dir: PathBuf,
     },
 }
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum ListSource { UriList, Clash, SurgeList, Singbox }
 
 fn report(name: &str, meta: Option<&Metadata>, failure: Option<&RefreshFailure>) -> Value {
     let meta = meta.filter(|m| failure.is_none_or(|f| f.matches(m)));
@@ -98,6 +128,34 @@ fn list(state: &Path) -> Result<Value, String> {
 
 pub(crate) fn run(action: Action) -> Result<Value, String> {
     match action {
+        Action::Convert { from, to, input, filter, exclude, deduplicate, sort, output, .. } => {
+            use cn_ir::{model::ProxyProviderFormat as Format, node_list::{Conversion, Target}};
+            let from = match from {
+                ListSource::UriList => Format::UriList,
+                ListSource::Clash => Format::Clash,
+                ListSource::SurgeList => Format::SurgeList,
+                ListSource::Singbox => Format::SingBox,
+            };
+            let target = match to {
+                super::OutputFormat::Clash => Target::Clash,
+                super::OutputFormat::Singbox => Target::SingBox,
+            };
+            let mut conversion = Conversion::new(filter.as_deref(), exclude.as_deref(), deduplicate)
+                .map_err(|e| e.to_string())?;
+            for path in &input {
+                let bytes = crate::sync_cli::read_document(path, conversion.remaining_bytes() as u64)?;
+                let text = std::str::from_utf8(&bytes).map_err(|_| "node list is not UTF-8")?;
+                conversion = conversion.add(from, text).map_err(|e| e.to_string())?;
+            }
+            let result = conversion.finish(target, sort).map_err(|e| e.to_string())?;
+            if let Some(path) = &output {
+                crate::sync_cli::publish_document(path, result.document.as_bytes(), crate::parent_id(path)
+                    .map_err(|_| "cannot identify output directory")?)?;
+            }
+            Ok(json!({"status":if output.is_some() {"saved"} else {"preview"},
+                "sources":input.len(), "nodes":result.nodes, "filtered":result.filtered,
+                "duplicates":result.duplicates, "bytes":result.document.len()}))
+        }
         Action::List { state_dir } => list(&state_dir),
         Action::Update {
             profile,

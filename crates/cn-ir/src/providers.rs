@@ -83,11 +83,21 @@ fn filters(
 }
 
 pub fn parse(spec: &ProxyProviderSpec, input: &str) -> Result<Vec<OutboundNode>> {
+    let mut nodes = parse_nodes(spec.format, input, false)?;
+    let keep = filters(&spec.filter, &spec.exclude_filter, "proxy-providers")?;
+    nodes.retain(|n| keep(&n.name));
+    if nodes.is_empty() {
+        return Err(invalid("empty provider"));
+    }
+    Ok(nodes)
+}
+
+pub(crate) fn parse_nodes(format: ProxyProviderFormat, input: &str, nodes_only: bool) -> Result<Vec<OutboundNode>> {
     if input.len() > LIMIT {
         return Err(invalid("provider too large"));
     }
-    let mut nodes = match spec.format {
-        ProxyProviderFormat::UriList => subscription::import_subscription(input)?,
+    let nodes = match format {
+        ProxyProviderFormat::UriList => subscription::parse_links(input, nodes_only)?,
         format => {
             let profile = match format {
                 ProxyProviderFormat::Clash => {
@@ -106,7 +116,7 @@ pub fn parse(spec: &ProxyProviderSpec, input: &str) -> Result<Vec<OutboundNode>>
                     }
                     surge::import_surge_conf(&format!("[Proxy]\n{input}\n[Rule]\nFINAL,DIRECT"))?
                 }
-                ProxyProviderFormat::SingBox => singbox::import_singbox_json(input)?,
+                ProxyProviderFormat::SingBox => singbox::import_document(input, nodes_only)?,
                 ProxyProviderFormat::UriList => unreachable!(),
             };
             if !profile.groups.is_empty() {
@@ -119,11 +129,6 @@ pub fn parse(spec: &ProxyProviderSpec, input: &str) -> Result<Vec<OutboundNode>>
                 .collect()
         }
     };
-    let keep = filters(&spec.filter, &spec.exclude_filter, "proxy-providers")?;
-    nodes.retain(|n| keep(&n.name));
-    if nodes.is_empty() {
-        return Err(invalid("empty provider"));
-    }
     Ok(nodes)
 }
 
