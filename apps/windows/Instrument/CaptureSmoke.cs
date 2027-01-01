@@ -23,7 +23,7 @@ public sealed partial class MainWindow
         {
             var (theme, commit, output) = (args[3], args[4], args[5]);
             if (!Regex.IsMatch(commit, "^[0-9a-f]{40}$")) throw new ArgumentException();
-            await CaptureUnconfigured(theme, commit, Path.Combine(output, "ui-audit"));
+            await CaptureUnconfigured(theme, commit, output);
             await PickProfile(args[2]);
             ExerciseReadingBoundaries();
             await ExerciseSyncReview(args[2], theme, commit, output);
@@ -1838,7 +1838,8 @@ public sealed partial class MainWindow
                 "sync-destination" or "preference-remote" => "isolated_profile_sync",
                 "backup-document" or "preference-document" or "preference-reselect" => "isolated_profile_file",
                 "override-protocols" => "offline_settings_preview",
-                "overview-empty" or "navigation-empty" or "flyout-empty" => "unconfigured", _ => "live_runtime" } }));
+                "overview-empty" or "navigation-empty" or "flyout-empty" or "node-conversion-entry" or "node-conversion-empty" => "unconfigured",
+                _ => "live_runtime" } }));
         if (!visible) throw new InvalidDataException($"Clipped or missing content in {name}");
     }
 }

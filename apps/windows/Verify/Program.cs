@@ -129,6 +129,7 @@ if (args is ["--isolated-wintun"] && Environment.GetEnvironmentVariable("GITHUB_
     return 0;
 }
 if (args is not [var profile]) return 2;
+await VerifyNodeLists.Run();
 using var runtime = new Runtime();
 await runtime.Start(profile, sandbox: true);
 using var child = Process.GetProcessById(runtime.Pid);
