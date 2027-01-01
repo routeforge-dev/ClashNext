@@ -295,7 +295,7 @@ def exercise(window, directory, theme, state):
             normalized = ink.point(lambda p: p * 153 / peak).convert('RGB')
             verify_caption(normalized, '000000', label, size)
 
-        def button(frame, x, label, *, required=False):
+        def button(frame, x, label, *, required=False, disabled=False):
             # Sample inside the rounded end, then match the actual glyphs.
             candidates = []
             end = x + 14*len(label) + 46
@@ -305,7 +305,9 @@ def exercise(window, directory, theme, state):
                 if pixels(frame, (end+1, y-3, end+5, y+3), panel, 3) != 24:
                     continue
                 dot = (end-17, y-1, end-13, y+2)
-                if not any(pixels(frame, dot, color, 12) >= 9 for color in (body, quiet)):
+                # Back and Add share a column, width and four-character label.
+                # Only Add and Preview are disabled on the empty form.
+                if pixels(frame, dot, quiet if disabled else body, 12) < 9:
                     continue
                 try:
                     caption(frame.crop((x+14, y-11, x+18+14*len(label), y+11)), chip, label, 14)
@@ -323,10 +325,10 @@ def exercise(window, directory, theme, state):
         mouse(entry+44, entry_y)
         back = right - (4*14 + 46)
         preview = left + 2*14 + 46 + 8  # after 清空
-        form = capture('node-conversion-empty', lambda im: button(im, preview, '预览转换') and button(im, back, '返回订阅'))
-        top = button(form, back, '返回订阅')
-        add = button(form, back, '添加列表', required=True)
-        bottom = button(form, preview, '预览转换', required=True)
+        form = capture('node-conversion-empty', lambda im: button(im, preview, '预览转换', disabled=True) and button(im, back, '返回订阅'))
+        top = button(form, back, '返回订阅', required=True)
+        add = button(form, back, '添加列表', required=True, disabled=True)
+        bottom = button(form, preview, '预览转换', required=True, disabled=True)
         clear = button(form, left, '清空', required=True)
         assert clear == bottom, f'misaligned converter controls: clear={clear}, preview={bottom}'
         assert top-22 >= 80 and bottom+38 < dock, 'converter clipped by header or command dock'
@@ -335,7 +337,8 @@ def exercise(window, directory, theme, state):
         # Two selected format plates, with four source alternatives and one
         # target alternative. A source record would push the target row down.
         source, target = bands(form, left+9, body)
-        assert top < source < add < target < bottom and 65 < target-add < 95, 'expected empty source list'
+        assert top < source < add < target < bottom and 65 < target-add < 95, (
+            f'expected empty source list: {top=}, {source=}, {add=}, {target=}, {bottom=}')
         for y, count in ((source, 4), (target, 1)):
             fill = tuple(bytes.fromhex(chip))
             runs = groupby(range(left, right), lambda x: form.getpixel((x, y-13)) == fill)
@@ -356,9 +359,9 @@ def exercise(window, directory, theme, state):
         assert pixels(form, (left, bottom+38, right, dock), paper, 3) == (right-left)*(dock-bottom-38), 'unexpected export row'
 
         subprocess.run(['xdotool', 'key', 'Escape'], check=True, timeout=4)
-        cancelled = capture('node-conversion-cancelled', lambda im: (button(im, preview, '预览转换') or 0) > bottom)
+        cancelled = capture('node-conversion-cancelled', lambda im: (button(im, preview, '预览转换', disabled=True) or 0) > bottom)
         # Cancellation inserts a notice below the unchanged privacy caption.
-        shift = button(cancelled, preview, '预览转换', required=True) - bottom
+        shift = button(cancelled, preview, '预览转换', required=True, disabled=True) - bottom
         caption(cancelled.crop((left-2, top+54, left+105, top+54+shift)), panel, '已取消，未导出', 15)
         assert button(cancelled, back, '返回订阅') == top, 'missing return after cancellation'
         mouse(back+44, top)
