@@ -54,19 +54,37 @@ enum ProfileBackup {
         return output
     }
 
-    private static func withAccess<T>(_ url: URL, _ body: () throws -> T) throws -> T {
+    static func read(_ url: URL, maximum: Int = limit + overhead) throws -> (data: Data, revision: Revision) {
+        guard url.pathExtension.lowercased() == "cns" else { throw Failure.invalid }
+        let (data, device, inode) = try ScopedDocument.read(url, minimum: overhead + 1, maximum: maximum)
+        return (data, Revision(file: url, digest: data.sha256Hex, device: device, inode: inode))
+    }
+
+    static func publish(_ data: Data, to selection: Selection) throws {
+        try ScopedDocument.publish(data, in: selection.url, filename: selection.filename)
+    }
+}
+
+// Both backup and offline conversion use bounded, coordinated reads and create-only publication.
+enum ScopedDocument {
+    private typealias Failure = ProfileBackup.Failure
+
+    private static func withAccess<T>(_ url: URL, localOnly: Bool, _ body: () throws -> T) throws -> T {
         guard url.isFileURL, url.host?.isEmpty != false || url.host == "localhost" else { throw Failure.invalid }
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        if localOnly {
+            let location = try url.resourceValues(forKeys: [.volumeIsLocalKey, .isUbiquitousItemKey])
+            guard location.volumeIsLocal == true, location.isUbiquitousItem != true else { throw Failure.unavailable }
+        }
         return try body()
     }
 
-    // Capture identity from the same open file as the ciphertext, not a later path lookup.
-    static func read(_ url: URL, maximum: Int = limit + overhead) throws -> (data: Data, revision: Revision) {
-        guard url.pathExtension.lowercased() == "cns" else { throw Failure.invalid }
-        return try withAccess(url) {
+    // Capture identity from the same open file as the bytes, not a later path lookup.
+    static func read(_ url: URL, minimum: Int, maximum: Int, localOnly: Bool = false) throws -> (Data, dev_t, ino_t) {
+        try withAccess(url, localOnly: localOnly) {
             var error: NSError?
-            var result: Result<(data: Data, revision: Revision), Error>?
+            var result: Result<(Data, dev_t, ino_t), Error>?
             NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { file in
                 result = Result {
                     let fd = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -75,7 +93,7 @@ enum ProfileBackup {
                     defer { try? handle.close() }
                     var info = stat()
                     guard fstat(fd, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
-                          info.st_nlink == 1, info.st_size > overhead, info.st_size <= maximum else {
+                          info.st_nlink == 1, info.st_size >= minimum, info.st_size <= maximum else {
                         throw Failure.invalid
                     }
                     let data = try handle.read(upToCount: Int(info.st_size) + 1) ?? Data()
@@ -84,7 +102,7 @@ enum ProfileBackup {
                           info.st_dev == latest.st_dev, info.st_ino == latest.st_ino,
                           info.st_ctimespec.tv_sec == latest.st_ctimespec.tv_sec,
                           info.st_ctimespec.tv_nsec == latest.st_ctimespec.tv_nsec else { throw Failure.changed }
-                    return (data, Revision(file: url, digest: data.sha256Hex, device: info.st_dev, inode: info.st_ino))
+                    return (data, info.st_dev, info.st_ino)
                 }
             }
             guard error == nil, let result else { throw Failure.unavailable }
@@ -92,16 +110,26 @@ enum ProfileBackup {
         }
     }
 
-    static func publish(_ data: Data, to selection: Selection) throws {
-        try withAccess(selection.url) {
-            let file = selection.url.appendingPathComponent(selection.filename)
+    static func publish(_ data: Data, in directory: URL, filename: String, localOnly: Bool = false) throws {
+        guard !filename.isEmpty, filename != ".", filename != "..", !filename.utf8.contains(0x2f), !filename.utf8.contains(0) else {
+            throw Failure.invalid
+        }
+        try withAccess(directory, localOnly: localOnly) {
+            let file = directory.appendingPathComponent(filename)
             var error: NSError?
             var result: Result<Void, Error>?
             NSFileCoordinator().coordinate(writingItemAt: file, options: [], error: &error) { target in
                 result = Result {
+                    try Task.checkCancellation()
                     let folder = Darwin.open(target.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                     guard folder >= 0 else { throw Failure.unavailable }
                     defer { _ = Darwin.close(folder) }
+                    // Avoid staging credentials for a known collision. RENAME_EXCL still closes the race.
+                    var existing = stat()
+                    guard fstatat(folder, target.lastPathComponent, &existing, AT_SYMLINK_NOFOLLOW) != 0 else {
+                        throw Failure.collision
+                    }
+                    guard errno == ENOENT else { throw Failure.unavailable }
                     let temporary = ".\(UUID().uuidString).tmp"
                     let fd = openat(folder, temporary, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
                     guard fd >= 0 else { throw Failure.unavailable }
@@ -120,7 +148,9 @@ enum ProfileBackup {
             try result.get()
         }
     }
+}
 
+extension ProfileBackup {
     // Run on the generic executor, keeping the parent's cancellation signal even
     // while the provider is downloading a document or the native call is busy.
     static func transfer(_ selection: Selection, password: String, in context: ProfileSync.Context) async throws -> ProfileSync.Review? {
