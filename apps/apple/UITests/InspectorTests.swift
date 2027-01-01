@@ -219,19 +219,19 @@ final class InspectorTests: XCTestCase {
             empty.name = "empty-" + name
             empty.lifetime = .keepAlways
             add(empty)
-            let file = app.buttons["open-profile-button"].firstMatch
+            // Resolve identity and enabled state in one snapshot. Polling three
+            // separate properties can exhaust the waiter on a loaded simulator.
+            let file = app.buttons.matching(identifier: "open-profile-button")
+                .matching(NSPredicate(format: "enabled == true")).firstMatch
             open.tap()
-            // Repeat a missed simulator tap only if Home is still the active
-            // screen. Never tap through a transition or bypass the import link.
-            if !file.waitForExistence(timeout: 5), open.exists, open.isHittable, app.buttons["首页"].firstMatch.isSelected {
-                open.tap()
+            guard file.waitForExistence(timeout: 5) else {
+                capture("empty-import-\(name)-failed", app: app)
+                return XCTFail("Missing or disabled file import after a single Home tap")
             }
-            let importReady = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "exists == true AND hittable == true AND enabled == true"), object: file)
-            guard XCTWaiter.wait(for: [importReady], timeout: 10) == .completed,
+            guard file.wait(for: \.isHittable, toEqual: true, timeout: 10),
                   app.buttons["配置"].firstMatch.isSelected else {
                 capture("empty-import-\(name)-failed", app: app)
-                return XCTFail("Home did not reach profile import\n\(app.debugDescription)")
+                return XCTFail("File import not hittable or profile tab not selected")
             }
             XCTAssertFalse(app.staticTexts["profile-counts-summary"].firstMatch.exists)
             app.terminate()
