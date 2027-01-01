@@ -9,7 +9,6 @@ struct PortableHome: View {
     let requestDisconnect: (ConnectionSwitchTarget) -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var expanded: Bool
     @Binding var highlighted: String?
     @Binding var dimension: PortableTrafficDimension
@@ -156,7 +155,7 @@ struct PortableHome: View {
             }.buttonStyle(PortablePress()).accessibilityHint("查看配置来源")
             if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
             if let traffic = store.snapshot?.traffic {
-                transfer(up: InstrumentFormat.rate(traffic.up_bps), down: InstrumentFormat.rate(traffic.down_bps))
+                transfer(up: InstrumentFormat.rate(traffic.up_bps), down: InstrumentFormat.rate(traffic.down_bps), palette: palette)
                     .instrumentReading(.footnote, weight: 700).layoutPriority(1)
             } else {
                 Text("速率 / 未采样").foregroundStyle(palette.inkSecondary)
@@ -164,31 +163,16 @@ struct PortableHome: View {
         }.font(InstrumentType.text(.footnote))
     }
 
-    private func transfer(up: String, down: String) -> some View {
-        (Text(verbatim: "↑ \(up)   ").foregroundColor(palette.rateInk(upload: true))
-            + Text(verbatim: "↓ \(down)").foregroundColor(palette.rateInk(upload: false)))
-    }
-
     private func legend(_ readings: DailyBreakdown) -> some View {
         let snapshot = store.snapshot
         let daily = snapshot?.traffic.daily
         return VStack(alignment: .leading, spacing: 4) {
-            Button {
-                withAnimation(reduceMotion ? nil : InstrumentLayout.press) {
-                    expanded.toggle()
-                    if !expanded { highlighted = nil }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: expanded ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill").font(.caption2)
-                    Text("今日策略流量").fontWeight(.semibold).foregroundStyle(palette.ink(.policies))
-                    if let daily {
-                        transfer(up: InstrumentFormat.bytes(daily.uploaded), down: InstrumentFormat.bytes(daily.downloaded))
-                            .instrumentReading(.caption)
-                    } else { Text("未采样") }
-                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            }.buttonStyle(PortablePress()).accessibilityValue(expanded ? "已展开" : "已收起")
-                .accessibilityIdentifier("home-policy-legend")
+            // Keep the press target independent of the rolling window and policy rows below.
+            PortableLegendToggle(uploaded: daily?.uploaded, downloaded: daily?.downloaded, expanded: expanded) {
+                expanded.toggle()
+                if !expanded { highlighted = nil }
+            }
+            .equatable()
             if expanded {
                 if let daily, let snapshot {
                     Text(verbatim: DailyWindow(daily, through: snapshot.sampled_unix_ms).label)
@@ -332,6 +316,46 @@ struct PortableHome: View {
             } else { Text("追踪地址后，这里会显示规则和出站链路。").font(InstrumentType.text(.footnote)) }
             Button("追踪其他地址") { store.selectedSection = .advanced }.buttonStyle(PortablePillStyle(small: true))
         }.privacySensitive()
+    }
+}
+
+private func transfer(up: String, down: String, palette: InstrumentPalette) -> some View {
+    Text(verbatim: "↑ \(up)   ").foregroundColor(palette.rateInk(upload: true))
+        + Text(verbatim: "↓ \(down)").foregroundColor(palette.rateInk(upload: false))
+}
+
+private struct PortableLegendToggle: View, Equatable {
+    let uploaded: UInt64?
+    let downloaded: UInt64?
+    let expanded: Bool
+    let toggle: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.expanded == rhs.expanded && lhs.uploaded == rhs.uploaded && lhs.downloaded == rhs.downloaded
+    }
+
+    var body: some View {
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        Button {
+            withAnimation(reduceMotion ? nil : InstrumentLayout.press) { toggle() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: expanded ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill").font(.caption2)
+                Text("今日策略流量").fontWeight(.semibold).foregroundStyle(palette.ink(.policies))
+                if let uploaded, let downloaded {
+                    transfer(up: InstrumentFormat.bytes(uploaded), down: InstrumentFormat.bytes(downloaded), palette: palette)
+                        .instrumentReading(.caption)
+                } else { Text("未采样") }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PortablePress())
+        .accessibilityActivationPoint(UnitPoint.center)
+        .accessibilityValue(expanded ? "已展开" : "已收起")
+        .accessibilityIdentifier("home-policy-legend")
     }
 }
 
