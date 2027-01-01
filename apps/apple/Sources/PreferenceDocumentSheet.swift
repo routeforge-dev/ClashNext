@@ -26,6 +26,7 @@ struct PreferenceDocumentSheet: View {
     }
 
     private var keys: [PortablePreference] { PortablePreference.allCases.filter(selected.contains) }
+    private var canInspect: Bool { focused != "sync-account" && storage.ready && !selected.isEmpty }
     private var canExport: Bool {
         !selected.isEmpty && selected.allSatisfy { $0.display(store.runtimeSettings) != nil }
     }
@@ -96,9 +97,9 @@ struct PreferenceDocumentSheet: View {
                         remote = false
                         store.discardPreferenceReview()
                     }.accessibilityIdentifier("preferences-back")
-                    Button("推送偏好…") { inspect(.push) }.disabled(!storage.ready || !canExport)
+                    Button("推送偏好…") { inspect(.push) }.disabled(!canInspect || !canExport)
                         .accessibilityIdentifier("preferences-push")
-                    Button("拉取偏好…") { inspect(.pull) }.disabled(!storage.ready || selected.isEmpty)
+                    Button("拉取偏好…") { inspect(.pull) }.disabled(!canInspect)
                         .accessibilityIdentifier("preferences-pull")
                 }.buttonStyle(InstrumentButtonStyle()).disabled(!store.canTransferPreferences)
             } else if selection == nil {
@@ -160,7 +161,7 @@ struct PreferenceDocumentSheet: View {
     }
 
     private func inspect(_ action: ProfileSyncRequest.Action) {
-        guard phase == .active, storage.ready, !selected.isEmpty else { return }
+        guard phase == .active, canInspect else { return }
         focused = nil
         pickerNotice = ""
         storage.action = action
