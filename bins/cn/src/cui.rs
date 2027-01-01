@@ -37,7 +37,7 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 #[cfg(not(target_os = "ios"))]
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
-    use crate::live_cli::{block_on_cli, mode_label, node_exit, optional_count, probe_reading, sample_age, success_rate, write_stdout, ControllerPreview, LiveClient};
+    use crate::live_cli::{block_on_cli, mode_label, node_exit, optional_count, probe_reading, sample_age, success_rate, write_stdout, ControllerPreview, LiveClient, NodeFilter};
     use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, takeover_keys, truncate_to_cols, Sample};
     use crate::tui::TitleInk;
     use cn_client::{series, GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
@@ -84,6 +84,7 @@ mod imp {
         pub focus: CuiFocus,
         pub group_query: String,
         pub candidate_query: String,
+        node_filter: NodeFilter,
         pub filter_locked: bool,
         pub selected_group_name: String,
         pub group_cursor: usize,
@@ -367,6 +368,7 @@ mod imp {
                 focus: CuiFocus::Candidates,
                 group_query: String::new(),
                 candidate_query: String::new(),
+                node_filter: NodeFilter::All,
                 filter_locked: false,
                 selected_group_name: initial_group,
                 group_cursor: 0,
@@ -465,13 +467,12 @@ mod imp {
             let Some(group) = self.snapshot.groups.get(&self.selected_group_name) else {
                 return Vec::new();
             };
+            let candidates = group.all.iter().filter(|member| self.node_filter == NodeFilter::All ||
+                self.node_filter.matches(member, &self.raw["nodes"][member.as_str()], self.snapshot.sampled_unix_ms));
             if self.candidate_query.trim().is_empty() {
-                return group.all.clone();
+                return candidates.cloned().collect();
             }
-            let mut scored: Vec<(i64, usize, String)> = group
-                .all
-                .iter()
-                .enumerate()
+            let mut scored: Vec<(i64, usize, String)> = candidates.enumerate()
                 .filter_map(|(idx, member)| {
                     let mut best = fuzzy_score(&self.candidate_query, member);
                     if best.is_none() {
@@ -637,6 +638,13 @@ mod imp {
 
             match key.code {
                 KeyCode::Esc => CuiCommand::Cancel,
+                KeyCode::F(12) if key.kind == KeyEventKind::Press => {
+                    self.node_filter = self.node_filter.next();
+                    self.focus = CuiFocus::Candidates;
+                    self.align_candidate_cursor_to_now();
+                    self.status_note = format!("节点筛选：{}", self.node_filter.label());
+                    CuiCommand::None
+                }
                 KeyCode::Tab | KeyCode::BackTab => {
                     self.focus = match self.focus {
                         CuiFocus::Groups => CuiFocus::Candidates,
@@ -766,10 +774,14 @@ mod imp {
             let url_override = self.active_group().and_then(|g| g.url.clone());
             let target = match self.focus {
                 CuiFocus::Groups => self.selected_group_name.clone(),
-                CuiFocus::Candidates => self
-                    .highlighted_candidate()
-                    .filter(|m| !matches!(m.as_str(), "DIRECT" | "REJECT" | "REJECT-DROP"))
-                    .unwrap_or_else(|| self.selected_group_name.clone()),
+                CuiFocus::Candidates => match self.highlighted_candidate() {
+                    None => {
+                        self.status_note = "没有匹配的成员，未发起探测".into();
+                        return CuiCommand::None;
+                    }
+                    Some(member) if matches!(member.as_str(), "DIRECT" | "REJECT" | "REJECT-DROP") => self.selected_group_name.clone(),
+                    Some(member) => member,
+                },
             };
             self.status_note = format!("Probing '{target}'...");
             CuiCommand::Probe {
@@ -1030,7 +1042,9 @@ mod imp {
             let members = self.filtered_candidates();
             if h >= 6 {
                 let lock = if self.filter_locked { "[LOCK] " } else { "" };
-                let prefix = if w < 32 {
+                let prefix = if self.node_filter != NodeFilter::All && self.focus == CuiFocus::Candidates {
+                    format!("{} {lock}> ", self.node_filter.label())
+                } else if w < 32 {
                     "/ ".to_owned()
                 } else if self.focus == CuiFocus::Groups {
                     format!("筛选策略组 {lock}> ")
@@ -1072,10 +1086,10 @@ mod imp {
             if h >= 2 {
                 let action = if self.focus == CuiFocus::Groups { "Enter 展开" } else { "Enter 切换" };
                 let help = match w {
-                    78.. if cfg!(target_os = "linux") => format!("{action} Esc Tab /筛 t测 F2规则 F9转换 F10缓存 {} F6切 F7存 F8组", takeover_keys(w)),
-                    80.. => format!("{action} Esc取消 Tab换栏 ↑↓移动 /筛 t测 F2规则 F6切 F7存 F8组 F9转换 F10缓存"),
-                    48.. => "Enter Esc Tab F2规则 F6切 F7存 F8组 F9转换 F10缓存".to_owned(),
-                    30.. => "Enter Esc Tab / t F2 F6-10".to_owned(),
+                    78.. if cfg!(target_os = "linux") => format!("{action} Esc Tab F12筛 F2规则 F9转换 F10缓存 {} F6切 F7存 F8组", takeover_keys(w)),
+                    80.. => format!("{action} Esc取消 Tab换栏 /筛 t测 F12状态 F2规则 F6切 F7存 F8组 F9转换 F10缓存"),
+                    47.. => "Enter Esc Tab F12筛 F2规则 F6-8 F9转换 F10缓存".to_owned(),
+                    30.. => "Enter Esc Tab / t F2 F6-10 F12".to_owned(),
                     _ => "Enter Esc Tab / t".to_owned(),
                 };
                 lines.push(row(Tone::Bar, &help, w));
@@ -1742,6 +1756,21 @@ mod imp {
             assert_eq!(success_rate(Some(0)), "0.0%");
             assert_eq!(success_rate(Some(1_000_001)), MISSING);
             assert_eq!(truncate_to_cols("\x1b中\t文", 4), "中文");
+        }
+
+        #[test]
+        fn picker_intersects_text_and_status_without_probing_hidden_members() {
+            let mut snap = sample_snapshot();
+            snap.nodes.get_mut("s2-bravo").unwrap().last_error = Some("timed_out".into());
+            let mut model = CuiModel::new(snap, "local".into(), None).unwrap();
+            model.handle_key(key_press(KeyCode::F(12)));
+            assert_eq!(model.filtered_candidates(), ["s2-bravo"]);
+            model.candidate_query = "alpha".into();
+            assert!(model.filtered_candidates().is_empty());
+            assert_eq!(model.build_probe_command(), CuiCommand::None);
+            assert_eq!(model.handle_key(key_press(KeyCode::Enter)), CuiCommand::None);
+            for _ in 0..3 { model.handle_key(key_press(KeyCode::F(12))); }
+            assert_eq!(model.filtered_candidates(), ["s1-alpha"]);
         }
 
         #[test]
