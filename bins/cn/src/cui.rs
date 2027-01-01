@@ -37,7 +37,7 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 #[cfg(not(target_os = "ios"))]
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
-    use crate::live_cli::{block_on_cli, mode_label, node_exit, optional_count, probe_reading, sample_age, success_rate, write_stdout, LiveClient};
+    use crate::live_cli::{block_on_cli, mode_label, node_exit, optional_count, probe_reading, sample_age, success_rate, write_stdout, ControllerPreview, LiveClient};
     use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, takeover_keys, truncate_to_cols, Sample};
     use crate::tui::TitleInk;
     use cn_client::{series, GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
@@ -1072,10 +1072,10 @@ mod imp {
             if h >= 2 {
                 let action = if self.focus == CuiFocus::Groups { "Enter 展开" } else { "Enter 切换" };
                 let help = match w {
-                    78.. if cfg!(target_os = "linux") => format!("{action} Esc取消 Tab ↑↓ /筛 t测 F2规则 F9转换 {} F6切 F7存 F8组", takeover_keys(w)),
-                    80.. => format!("{action} Esc取消 Tab换栏 ↑↓移动 /筛选 t探测 F2规则 F6切 F7存 F8组 F9转换"),
-                    48.. => format!("{action} Esc取消 Tab F2规则 F6切 F7存 F8组 F9转换"),
-                    30.. => "Enter Esc Tab / t F2 F6-9".to_owned(),
+                    78.. if cfg!(target_os = "linux") => format!("{action} Esc Tab /筛 t测 F2规则 F9转换 F10缓存 {} F6切 F7存 F8组", takeover_keys(w)),
+                    80.. => format!("{action} Esc取消 Tab换栏 ↑↓移动 /筛 t测 F2规则 F6切 F7存 F8组 F9转换 F10缓存"),
+                    48.. => "Enter Esc Tab F2规则 F6切 F7存 F8组 F9转换 F10缓存".to_owned(),
+                    30.. => "Enter Esc Tab / t F2 F6-10".to_owned(),
                     _ => "Enter Esc Tab / t".to_owned(),
                 };
                 lines.push(row(Tone::Bar, &help, w));
@@ -1218,19 +1218,20 @@ mod imp {
         let mut guard = RawModeGuard::enter()?;
         let timeout_ms = args.timeout_ms.clamp(50, 30_000);
         let mut pending = None;
-        let mut group_preview: Option<crate::live_cli::GroupPreview> = None;
+        let mut review: Option<ControllerPreview> = None;
 
         loop {
             let (cols, rows) = terminal::size().unwrap_or((100, 24));
-            let reviewing = pending.is_some() || group_preview.is_some();
+            let reviewing = pending.is_some() || review.is_some();
             let mut visible = true;
             if reviewing {
                 let w = usize::from(cols.saturating_sub(1));
                 let h = usize::from(rows.saturating_sub(1));
-                let mut lines = vec![row(Tone::Heading(TitleInk::Diagnostics), " // REVIEW │ 确认保存", w)];
+                let (title, keys) = ControllerPreview::labels(review.as_ref());
+                let mut lines = vec![row(Tone::Heading(TitleInk::Diagnostics), title, w)];
                 if let Some(parts) = review_rows(&model.status_note, w, h.saturating_sub(2)) {
                     lines.extend(parts.iter().map(|s| row(Tone::Panel, s, w)));
-                    lines.push(row(Tone::Current, " [y] 保存   [Esc] 取消", w));
+                    lines.push(row(Tone::Current, keys, w));
                 } else {
                     visible = false;
                     lines.push(row(Tone::Body, "无法完整显示，请取消后扩大终端。", w));
@@ -1258,8 +1259,8 @@ mod imp {
             let Event::Key(key) = ev else {
                 if reviewing && matches!(ev, Event::Resize(..)) {
                     pending = None;
-                    group_preview = None;
-                    model.status_note = "Save cancelled".into();
+                    review = None;
+                    model.status_note = "已取消操作".into();
                 }
                 continue;
             };
@@ -1268,11 +1269,11 @@ mod imp {
             }
             if reviewing && key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'C')) {
                 pending = None;
-                group_preview = None;
+                review = None;
             } else if !visible {
                 pending = None;
-                group_preview = None;
-                model.status_note = "Save cancelled".into();
+                review = None;
+                model.status_note = "已取消操作".into();
                 continue;
             }
 
@@ -1282,7 +1283,11 @@ mod imp {
                         guard.convert()?;
                         continue;
                     }
-                    if let Some(preview) = group_preview.take() {
+                    if !reviewing && key.code == KeyCode::F(10) && !model.filter_locked {
+                        review = ControllerPreview::dns(&client, &mut model.status_note);
+                        continue;
+                    }
+                    if let Some(preview) = review.take() {
                         if let Some(raw) = preview.finish(key, &client, &mut model.status_note) {
                             match decode(raw) {
                                 Ok(snap) => model.update_snapshot(snap, None),
@@ -1294,8 +1299,8 @@ mod imp {
                     if pending.is_none() && key.code == KeyCode::F(8) {
                         if model.focus == CuiFocus::Candidates && model.active_group().is_some_and(|g| g.kind == "select") {
                             if let Some(member) = model.highlighted_candidate() {
-                                group_preview = crate::live_cli::GroupPreview::review(&client,
-                                    model.selected_group_name.clone(), member, &mut model.status_note);
+                                review = crate::live_cli::GroupPreview::review(&client,
+                                    model.selected_group_name.clone(), member, &mut model.status_note).map(ControllerPreview::Selection);
                                 continue;
                             }
                         }

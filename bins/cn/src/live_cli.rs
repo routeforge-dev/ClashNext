@@ -2105,9 +2105,54 @@ impl GroupPreview {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
+pub(crate) enum ControllerPreview {
+    Selection(GroupPreview),
+    DnsCache,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl ControllerPreview {
+    pub(crate) fn dns(client: &LiveClient, note: &mut String) -> Option<Self> {
+        match dns_cache_report(client, false) {
+            Ok(report) => {
+                *note = format!("仅清空上游 DNS 缓存？保留现有连接及 Fake-IP 映射。IPv4 {}/{}，IPv6 {}/{}。",
+                    report["ipv4"]["used"], report["ipv4"]["capacity"], report["ipv6"]["used"], report["ipv6"]["capacity"]);
+                Some(Self::DnsCache)
+            }
+            Err(error) => { *note = error; None }
+        }
+    }
+
+    pub(crate) fn labels(review: Option<&Self>) -> (&'static str, &'static str) {
+        if matches!(review, Some(Self::DnsCache)) {
+            (" // DNS CACHE │ 上游缓存", " [y] 清空   [Esc] 取消")
+        } else {
+            (" // REVIEW │ 确认保存", " [y] 保存   [Esc] 取消")
+        }
+    }
+
+    pub(crate) fn finish(self, key: crossterm::event::KeyEvent, client: &LiveClient, note: &mut String) -> Option<Value> {
+        if let Self::Selection(group) = self { return group.finish(key, client, note); }
+        if key.code != crossterm::event::KeyCode::Char('y') || !key.modifiers.is_empty() {
+            *note = "已取消清空 DNS 缓存".into();
+            return None;
+        }
+        *note = match dns_cache_report(client, true) {
+            Ok(report) => format!("已清空上游 DNS 缓存 │ Fake-IP IPv4 {} / IPv6 {}", report["ipv4"]["used"], report["ipv6"]["used"]),
+            Err(error) => format!("DNS 清空未确认：{error}"),
+        };
+        None
+    }
+}
+
 pub(crate) fn run_dns_cache(args: &ControllerArgs, clear: bool) -> Result<Option<Value>, String> {
-    let client = LiveClient::from_args(args)?;
-    let (addr, secret) = settings_controller(&client)?;
+    dns_cache_report(&LiveClient::from_args(args)?, clear).map(Some)
+}
+
+fn dns_cache_report(client: &LiveClient, clear: bool) -> Result<Value, String> {
+    let (addr, secret) = settings_controller(client)
+        .map_err(|_| "DNS cache requires --http-controller and --secret")?;
     let (method, path) = if clear { ("POST", "/v2/dns/cache/clear-upstreams") } else { ("GET", "/v2/dns/cache") };
     let (code, body) = block_on_cli(LiveClient::http_call(
         addr, Some(secret), method, path, None, DEFAULT_CTRL_TIMEOUT,
@@ -2121,7 +2166,7 @@ pub(crate) fn run_dns_cache(args: &ControllerArgs, clear: bool) -> Result<Option
                 if used > capacity { return Err("invalid DNS cache report".into()); }
                 report[family] = json!({"used":used,"capacity":capacity});
             }
-            Ok(Some(report))
+            Ok(report)
         }
         401 | 403 => Err("DNS controller authorization required".into()),
         409 => Err("no active DNS policy".into()),

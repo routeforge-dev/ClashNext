@@ -18,8 +18,12 @@ resolver's transport. Network routes report `udp_tcp`, `tls`, `https`, `quic`
 or `h3` even when a selected upstream fails. The report omits endpoint addresses.
 
 Authenticated GET /v2/dns/cache reports IPv4 and IPv6 Fake-IP usage and capacity.
-Use cn dns cache --http-controller ADDR --secret TOKEN to inspect it. Only an
-explicit --clear-upstreams sends a bodyless POST /v2/dns/cache/clear-upstreams.
+Use `cn dns cache --http-controller ADDR --secret TOKEN` to inspect it. Pass
+`--clear-upstreams` to clear. CUI and TUI use F10 with the authenticated HTTP
+controller: review both pool counts, then press `y` to clear or Esc to cancel.
+The control socket alone cannot clear the cache. In Windows, select **清空上游 DNS 缓存**
+on the DNS page and confirm for the current connection. Only an explicit clear
+sends a bodyless POST `/v2/dns/cache/clear-upstreams`.
 It retires bootstrap answers and pooled upstream sessions, retaining existing
 Fake-IP mappings. Neither operation lists hostnames or changes saved settings.
 

@@ -400,6 +400,22 @@ public sealed class Runtime : IDisposable
     public sealed record DnsReport(string status, string? source, string? type, string[]? addresses,
         uint? ttl, string? fake_ip, ulong? elapsed_ms, string? domain);
 
+    public async Task<(ulong IPv4, ulong IPv6)> ClearDnsUpstreams(ulong session)
+    {
+        if (!Running || SessionId != session) throw new InvalidOperationException();
+        // This endpoint accepts only an empty body, not a JSON null or object.
+        using var response = await controller!.PostAsync("v2/dns/cache/clear-upstreams", null);
+        response.EnsureSuccessStatusCode();
+        if (response.StatusCode != HttpStatusCode.OK) throw new InvalidDataException();
+        var report = JsonNode.Parse(await response.Content.ReadAsStringAsync()) as JsonObject;
+        if (!Running || session != SessionId || report == null || report["upstreams_cleared"] is not JsonValue cleared ||
+            !cleared.TryGetValue<bool>(out var ok) || !ok) throw new InvalidDataException();
+        static ulong Used(JsonNode? pool) => pool is JsonObject obj && obj["used"] is JsonValue u &&
+            obj["capacity"] is JsonValue c && u.TryGetValue<ulong>(out var used) &&
+            c.TryGetValue<ulong>(out var capacity) && used <= capacity ? used : throw new InvalidDataException();
+        return (Used(report["ipv4"]), Used(report["ipv6"]));
+    }
+
     public async Task<DnsReport> QueryDns(string name, string kind)
     {
         if (kind is not ("A" or "AAAA" or "reverse")) throw new ArgumentException(nameof(kind));

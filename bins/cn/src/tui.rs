@@ -328,7 +328,7 @@ mod imp {
     use crate::live_cli::{
         block_on_cli, daily_window, dns_report, format_bytes, format_rate,
         format_total, mode_label, network_scope_label, node_exit, optional_count, probe_reading, sample_age, share, sparkline, success_rate,
-        traffic_chart, Breakdown, LiveClient, NodeExit, UNSAMPLED as NA, UNSAVED_TRAFFIC,
+        traffic_chart, Breakdown, ControllerPreview, LiveClient, NodeExit, UNSAMPLED as NA, UNSAVED_TRAFFIC,
     };
     use cn_client::{series, ConnectionSnapshotV2, RouteTraceV2, RuntimeSnapshotV2};
     use crossterm::{
@@ -2186,7 +2186,7 @@ mod imp {
                 TuiPane::Home if state.snapshot.capabilities.traffic_history => " v 流量  b 策略/节点/出口  PgUp/PgDn 翻页  Home 首屏",
                 TuiPane::Home => " b 策略/节点/出口  PgUp/PgDn 翻页  Home 首屏",
                 TuiPane::Traffic => " w 今日/近7天  b 策略/节点/出口  PgUp/PgDn 翻页  Esc 返回",
-                TuiPane::Advanced => " F9 节点转换  PgUp/PgDn 翻页  Home 首屏",
+                TuiPane::Advanced => " F10 DNS 缓存  F9 节点转换  PgUp/PgDn 翻页  Home 首屏",
                 TuiPane::Requests => " r 清除规则  PgUp/PgDn 翻页  Home 首屏  Esc 返回",
                 TuiPane::Config if state.snapshot.capabilities.requests => " j/k 规则  p 查看请求  Enter 活动连接  Home/End 首尾",
                 TuiPane::Config => " j/k 选择规则  Enter 查看活动连接  Home/End 首尾",
@@ -2228,7 +2228,7 @@ mod imp {
         frame.render_widget(Paragraph::new(lines).style(state.theme.command), rect);
     }
 
-    fn draw_review(frame: &mut Frame<'_>, state: &TuiState) -> bool {
+    fn draw_review(frame: &mut Frame<'_>, state: &TuiState, review: Option<&ControllerPreview>) -> bool {
         let area = frame.area();
         let rows = review_rows(
             &state.status_note,
@@ -2236,10 +2236,11 @@ mod imp {
             usize::from(area.height.saturating_sub(2)),
         );
         let fits = rows.is_some();
-        let mut lines = vec![Line::styled(" // REVIEW │ 确认保存", state.theme.bar(TitleInk::Diagnostics))];
+        let (title, keys) = ControllerPreview::labels(review);
+        let mut lines = vec![Line::styled(title, state.theme.bar(TitleInk::Diagnostics))];
         if let Some(rows) = rows {
             lines.extend(rows.into_iter().map(Line::from));
-            lines.push(Line::styled(" [y] 保存   [Esc] 取消", state.theme.selected));
+            lines.push(Line::styled(keys, state.theme.selected));
         } else {
             lines.push(Line::from("无法完整显示，请取消后扩大终端。"));
             lines.push(Line::styled(" [Esc] 取消", state.theme.selected));
@@ -2336,14 +2337,14 @@ mod imp {
         let refresh = Duration::from_millis(args.refresh_ms.clamp(100, 10_000));
         let mut next_tick = Instant::now() + refresh;
         let mut pending = None;
-        let mut group_preview: Option<crate::live_cli::GroupPreview> = None;
+        let mut review: Option<ControllerPreview> = None;
 
         loop {
             let mut review_visible = true;
             terminal
                 .draw(|f| {
-                    if pending.is_some() || group_preview.is_some() {
-                        review_visible = draw_review(f, &state);
+                    if pending.is_some() || review.is_some() {
+                        review_visible = draw_review(f, &state, review.as_ref());
                     } else {
                         draw_ui(f, &state);
                     }
@@ -2362,17 +2363,17 @@ mod imp {
                         }
                         if !review_visible {
                             pending = None;
-                            group_preview = None;
-                            state.status_note = "Save cancelled".into();
+                            review = None;
+                            state.status_note = "已取消操作".into();
                             continue;
                         }
-                        if key.code == KeyCode::F(9) && !state.filter_editing && pending.is_none() && group_preview.is_none() {
+                        if key.code == KeyCode::F(9) && !state.filter_editing && pending.is_none() && review.is_none() {
                             convert(&mut terminal, &state.theme)?;
                             continue;
                         }
                         if !state.filter_editing && state.connected {
                             if key.kind == KeyEventKind::Press {
-                                if let Some(preview) = group_preview.take() {
+                                if let Some(preview) = review.take() {
                                     if let Some(raw) = preview.finish(key, &client, &mut state.status_note) {
                                         match decode(raw) {
                                             Ok(sample) => state.update_snapshot(sample),
@@ -2381,9 +2382,14 @@ mod imp {
                                     }
                                     continue;
                                 }
+                                if pending.is_none() && key.code == KeyCode::F(10) {
+                                    review = ControllerPreview::dns(&client, &mut state.status_note);
+                                    continue;
+                                }
                                 if pending.is_none() && key.code == KeyCode::F(8) && state.pane == TuiPane::Nodes {
                                     if let (Some(group), Some(member)) = (state.selected_group_name(), state.current_candidates().get(state.node_idx).cloned()) {
-                                        group_preview = crate::live_cli::GroupPreview::review(&client, group, member, &mut state.status_note);
+                                        review = crate::live_cli::GroupPreview::review(&client, group, member, &mut state.status_note)
+                                            .map(ControllerPreview::Selection);
                                     }
                                     continue;
                                 }
@@ -2470,8 +2476,8 @@ mod imp {
                         }
                     }
                     Event::Resize(_, _) => {
-                        if pending.take().is_some() || group_preview.take().is_some() {
-                            state.status_note = "Save cancelled".into();
+                        if pending.take().is_some() || review.take().is_some() {
+                            state.status_note = "已取消操作".into();
                         }
                     }
                     _ => {}
@@ -2485,7 +2491,7 @@ mod imp {
                     Ok(snap) => state.update_snapshot(snap),
                     Err(err) => {
                         pending = None;
-                        group_preview = None;
+                        review = None;
                         state.mark_disconnected(err);
                     }
                 }

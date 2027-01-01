@@ -50,7 +50,7 @@ public sealed partial class MainWindow
             var check = await ComposeDns(ManagedPath, dns.Encode());
             if (dns.Ipv6 != false || DnsDirty || await ReadSource() != original || check.Revision == managedBase)
                 throw new InvalidDataException("DNS override changed the reviewed source or was ignored");
-            await ExerciseDnsQueries();
+            await ExerciseDnsQueries(theme, commit, output);
             if (DnsSave.IsEnabled || DnsUpstream.IsEnabled || DnsClear.IsEnabled || DnsExcludeSimple.IsEnabled ||
                 !DnsStatus.Text.Contains("已生效") || DnsSummary != check.Summary)
                 throw new InvalidDataException("Live DNS editing allowed or revision mismatch");
@@ -1167,14 +1167,14 @@ public sealed partial class MainWindow
         Console.WriteLine("lossy-conversion: sing-box override refused with the lossless notice, syntax error kept the general notice, preferences unchanged");
     }
 
-    private async Task ExerciseDnsQueries()
+    private async Task ExerciseDnsQueries(string theme, string commit, string output)
     {
         OpenPage(4);
         DnsName.Text = "cached.example";
-        if (Advanced.Visibility != Visibility.Visible || DnsQueryButton.IsEnabled || !DnsAnswer.Text.Contains("未启动"))
+        if (Advanced.Visibility != Visibility.Visible || DnsQueryButton.IsEnabled || ClearUpstreamCache.IsEnabled || !DnsAnswer.Text.Contains("未启动"))
             throw new InvalidDataException("Offline DNS state missing");
         await StartVerified(true);
-        if (DnsQueryButton.IsEnabled || !DnsAnswer.Text.Contains("DNS 不可用") || !DnsStatus.Text.Contains("未启用 DNS"))
+        if (DnsQueryButton.IsEnabled || ClearUpstreamCache.IsEnabled || !DnsAnswer.Text.Contains("DNS 不可用") || !DnsStatus.Text.Contains("未启用 DNS"))
             throw new InvalidDataException("Missing resolver confused with stopped runtime");
         await StopConnection();
         if (!DnsListen.IsEnabled) throw new InvalidDataException("Cannot opt into DNS while disconnected");
@@ -1199,6 +1199,26 @@ public sealed partial class MainWindow
         DnsName.Text = "198.18.0.42";
         await RunDnsQuery();
         if (!DnsAnswer.Text.Contains("没有此映射")) throw new InvalidDataException("Reverse miss not reported");
+        var session = runtime.SessionId;
+        foreach (var cancel in new[] { true, false })
+        {
+            await ActivateReading(ClearUpstreamCache);
+            var prompt = cachePrompt ?? throw new InvalidDataException("Missing DNS cache review");
+            await WaitForLayout(prompt);
+            if (prompt.DefaultButton != ContentDialogButton.Close || prompt.ActualTheme != Surface.ActualTheme ||
+                ClearUpstreamCache.IsEnabled || prompt.Content is not string text || !text.Contains("保留 Fake-IP"))
+                throw new InvalidDataException("Unsafe DNS clear review");
+            var choice = DialogButton(prompt, cancel ? "取消" : "清空上游缓存") ?? throw new InvalidDataException("Missing DNS decision");
+            await WaitForLayout(choice);
+            if (cancel) await Capture(prompt, "dns-cache-review", theme, commit, output);
+            await InvokeReading(choice);
+            using var deadline = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (busy) await Task.Delay(16, deadline.Token);
+            if (!runtime.Running || runtime.SessionId != session || !ClearUpstreamCache.IsEnabled ||
+                !CacheReceipt.Text.Contains(cancel ? "已取消" : "已清空上游 DNS 缓存。Fake-IP"))
+                throw new InvalidDataException("DNS clear did not preserve the session or receipt");
+        }
+        Console.WriteLine($"dns-cache/{theme}: unavailable disabled, cancel, clear, session and Fake-IP receipt passed");
         OpenPage(0);
     }
 
