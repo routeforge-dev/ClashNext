@@ -1028,6 +1028,13 @@ internal class ProfileInspector internal constructor(application: Application, p
         }
     }
 
+    private fun checkExportSource(ticket: BackupTicket, revision: String?) {
+        ticket.original?.let { checkManagedVersion(it) }
+        if (ticket.original?.let { syncRevision(it.bytes) } != revision || preferences.localOnly() != ticket.local ||
+            profile !== ticket.original || localOnly != ticket.local || !subscriptionOffline || subscriptions.review != null ||
+            ticket.generation != Tunnel.generation) throw SettingsConflict()
+    }
+
     fun saveBackup(export: BackupExport, uri: Uri) {
         val ticket = export.ticket
         if (!ticket.matches(this) || ticket.original == null) {
@@ -1037,13 +1044,13 @@ internal class ProfileInspector internal constructor(application: Application, p
         work {
             try {
                 withContext(Dispatchers.IO) {
-                    checkManagedVersion(ticket.original)
-                    if (ticket.generation != Tunnel.generation || syncRevision(ticket.original.bytes) != export.revision ||
-                        preferences.localOnly() != ticket.local) throw SettingsConflict()
-                    BackupDocuments.write(getApplication<Application>().contentResolver, uri, export.vault)
+                    BackupDocuments.write(getApplication<Application>().contentResolver, uri, export.vault) {
+                        checkExportSource(ticket, export.revision)
+                    }
                 }
                 feedback = "已新建并回读加密文件，未修改同步基线。"
             } catch (e: CancellationException) { throw e }
+            catch (_: SettingsConflict) { feedback = "配置或连接已变化，未写入备份。" }
             catch (_: Exception) { feedback = "无法确认保存，未覆盖非空文件。请核对权限和新文件后重试。" }
         }
     }
@@ -1155,11 +1162,9 @@ internal class ProfileInspector internal constructor(application: Application, p
             try {
                 withContext(Dispatchers.IO) {
                     BackupDocuments.write(getApplication<Application>().contentResolver, uri, export.vault) {
-                        ticket.original?.let { checkManagedVersion(it) }
+                        checkExportSource(ticket, export.revision)
                         preferences.checkVersion(export.before)
-                        if (profile !== ticket.original || ticket.original?.let { syncRevision(it.bytes) } != export.revision ||
-                            ticket.generation != Tunnel.generation || !subscriptionOffline || ticket.local != preferences.localOnly() ||
-                            ticket.local != localOnly || SystemClock.elapsedRealtime() >= export.expires) throw SettingsConflict()
+                        if (SystemClock.elapsedRealtime() >= export.expires) throw SettingsConflict()
                     }
                 }
                 feedback = "已新建并回读加密偏好文件。"
