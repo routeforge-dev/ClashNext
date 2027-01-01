@@ -23,7 +23,8 @@ internal fun Instrumentation.exerciseNodeLists() = runBlocking {
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }))
         files.add(uri)
-        if (bytes != null) checkNotNull(resolver.openOutputStream(uri)).use { it.write(bytes) }
+        // A pending MediaStore row has no backing file until the first writable open.
+        checkNotNull(resolver.openOutputStream(uri, "w")).use { if (bytes != null) it.write(bytes) }
         return uri
     }
     fun read(uri: Uri) = BackupDocuments.read(resolver, uri).decodeToString()
@@ -151,6 +152,7 @@ internal fun Instrumentation.exerciseNodeLists() = runBlocking {
         lists.close()
         lists.save(cancelled)
         check(empty(cancelled) && lists.count == 0)
+        android.util.Log.i("ClashNextVPN", "node lists: JNI, redacted preview, stale approval, confirmed bytes, exclusive save and cancellation passed")
     } finally {
         lists.close()
         for (uri in files) resolver.delete(uri, null, null)
