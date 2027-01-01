@@ -42,6 +42,12 @@ whitespace, at most 8192 UTF-8 bytes. The library rejects file-backed maps
 and more than 256 enabled rewrite rules. Neither action changes the library,
 starts a request, enables interception or grants access to files.
 
+### Offline node lists
+
+`cn_node_list_json`, `cn_client::node_list::request` and `cn sub render` (stdin, private pipe) accept a UTF-8 JSON object with `from` (`uri-list`, `clash`, `surge-list`, `singbox`), `to` (`clash`, `singbox`), and `inputs` (one string per local node list, in order). Optional `filter` and `exclude` are name regexes; `sort` and `deduplicate` are booleans, default false. Limit the request to 16 MiB, combined input text to 8 MiB, each URI list to 4 MiB. No network or file access is performed by the converter.
+
+Preview without a revision returns `status: preview`, `revision`, `sources`, `nodes`, `filtered`, `duplicates` and `bytes`. Keep the exact request in memory only. After explicit review pass its 64-byte ASCII revision (`--expect-revision` on CLI) with the identical bytes to receive `status: rendered` and private `document` text. Reject `conflict` or `invalid` and check `reason` and optional one-based `input`, `line` or `node`. Do not log request, response or revision. Only publish to a new user-selected file. Discard approval on edits, cancellation or leaving the screen. This is not a runtime profile or a grant to connect.
+
 ### Local CA authorization and revocation
 
 `cn mitm revoke --state-dir DIR --expect-fingerprint SHA256` now requires the

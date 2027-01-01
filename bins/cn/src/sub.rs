@@ -25,6 +25,11 @@ pub(crate) enum Action {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Private host protocol. Reads a node-list request from stdin. Confirmed output contains credentials.
+    Render {
+        #[arg(long)]
+        expect_revision: Option<String>,
+    },
     /// Fetch subscriptions directly and atomically replace validated caches.
     Update {
         #[arg(long)]
@@ -167,6 +172,17 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
             Ok(json!({"status":if output.is_some() {"saved"} else {"preview"},
                 "sources":list.input.len(), "nodes":result.nodes, "filtered":result.filtered,
                 "duplicates":result.duplicates, "bytes":result.document.len()}))
+        }
+        Action::Render { expect_revision } => {
+            use cn_client::node_list::{request, REQUEST_LIMIT};
+            let mut bytes = zeroize::Zeroizing::new(Vec::new());
+            std::io::stdin().lock().take(REQUEST_LIMIT as u64 + 1).read_to_end(&mut bytes)
+                .map_err(|_| "cannot read private node-list request")?;
+            let reply = request(&bytes, expect_revision.as_deref());
+            if reply["status"] == "rendered" && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                return Err("confirmed node-list output requires a private pipe".into());
+            }
+            Ok(reply)
         }
         Action::List { state_dir } => list(&state_dir),
         Action::Update {
