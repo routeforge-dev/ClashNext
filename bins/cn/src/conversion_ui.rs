@@ -29,7 +29,7 @@ struct Form {
 
 struct Review {
     directory: [u64; 2],
-    document: cn_ir::node_list::Converted,
+    result: cn_ir::node_list::Converted,
 }
 
 impl Form {
@@ -47,7 +47,7 @@ impl Form {
             exclude: (!self.exclude.is_empty()).then(|| self.exclude.clone()),
             deduplicate: self.deduplicate, sort: self.sort,
         };
-        Ok(Review { directory, document: job.render()? })
+        Ok(Review { directory, result: job.render()? })
     }
 
     fn edit(&mut self, key: KeyCode, ctrl: bool) {
@@ -116,7 +116,7 @@ pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), St
                     };
                     lines.extend(parts.into_iter().map(|text| (Ink::Text, text)));
                 }
-                let doc = &review.document;
+                let doc = &review.result;
                 lines.push((Ink::Detail, format!(" 节点 {} / 排除 {} / 重复 {}", doc.nodes, doc.filtered, doc.duplicates)));
                 lines.push((Ink::Detail, " 输出含明文凭据，仅保存到私有目录。".into()));
                 lines.push((Ink::Focus, " [y] 确认新建   [Esc] 返回修改".into()));
@@ -158,7 +158,7 @@ pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), St
             let approved = pending.take().unwrap();
             // Publish only the bytes that were reviewed, never a re-read of a replaced source.
             form.message = match crate::sync_cli::publish_document(std::path::Path::new(&form.output),
-                approved.document.as_bytes(), approved.directory) {
+                approved.result.document.as_bytes(), approved.directory) {
                 Ok(()) => " 已新建节点文件".into(),
                 Err(error) => error,
             };
