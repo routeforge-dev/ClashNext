@@ -138,6 +138,9 @@ pub(crate) struct GroupsArgs {
 pub(crate) struct NodesArgs {
     #[command(flatten)]
     pub controller: ControllerArgs,
+    /// Show current probe timeouts, conflicting exit regions or unconfirmed regions.
+    #[arg(long, value_enum, default_value_t = NodeFilter::All)]
+    pub filter: NodeFilter,
     /// Emit structured JSON output.
     #[arg(long)]
     pub json: bool,
@@ -897,6 +900,48 @@ fn measured_country(code: &str) -> Option<Cow<'_, str>> {
     } else {
         Cow::Borrowed(code)
     })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub(crate) enum NodeFilter {
+    #[default]
+    All,
+    Timeout,
+    Mismatch,
+    Unverified,
+}
+
+impl NodeFilter {
+    pub(crate) fn matches(self, name: &str, node: &Value, sampled: u64) -> bool {
+        match self {
+            Self::All => true,
+            // A group can also contain policies and built-in actions, not just nodes.
+            _ if !node.is_object() => false,
+            Self::Timeout => node["last_error"] == "timed_out",
+            Self::Mismatch => node_exit(node, sampled).mismatch(name) == Some(true),
+            Self::Unverified => node_exit(node, sampled).country().is_none(),
+        }
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::All => Self::Timeout,
+            Self::Timeout => Self::Mismatch,
+            Self::Mismatch => Self::Unverified,
+            Self::Unverified => Self::All,
+        }
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Timeout => "超时",
+            Self::Mismatch => "出口不符",
+            Self::Unverified => "出口未确认",
+        }
+    }
 }
 
 pub(crate) struct NodeExit<'a> {
@@ -2401,8 +2446,13 @@ impl NodeLayout {
 
 pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
     let client = LiveClient::from_args(&args.controller)?;
-    let snap = block_on_cli(client.snapshot())??;
+    let mut snap = block_on_cli(client.snapshot())??;
     let sampled_ms = snap["sampled_unix_ms"].as_u64().unwrap_or(0);
+    if args.filter != NodeFilter::All {
+        if let Some(nodes) = snap["nodes"].as_object_mut() {
+            nodes.retain(|name, node| args.filter.matches(name, node, sampled_ms));
+        }
+    }
 
     if args.json {
         return Ok(Some(json!({
@@ -2427,7 +2477,8 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
     let layout = NodeLayout::new(names, columns);
     let mut buf = String::new();
     if nodes.is_none_or(|m| m.is_empty()) && columns.is_some() {
-        buf.push_str(&format!("{}  未配置节点\n", theme.label(TitleInk::Nodes, "NODE")));
+        let empty = if args.filter == NodeFilter::All { "未配置节点" } else { "没有匹配的节点" };
+        buf.push_str(&format!("{}  {empty}\n", theme.label(TitleInk::Nodes, "NODE")));
     } else { layout.header(&mut buf, &theme); }
     if let Some(nodes_map) = nodes {
         for (name, n) in nodes_map {
@@ -3238,6 +3289,28 @@ mod node_exit_tests {
                 assert_eq!(node_cells(row.split_once(detail).unwrap().0), header.find("EXIT_IP").unwrap());
             }
         }
+    }
+
+    #[test]
+    fn node_filters_distinguish_timeout_from_failed_or_outdated_exits() {
+        let mut node = measured();
+        node["probe_rtt_ms"] = json!(0);
+        assert!(!NodeFilter::Timeout.matches("日本 01", &node, 7));
+        node["last_error"] = json!("timed_out");
+        assert!(NodeFilter::Timeout.matches("日本 01", &node, 7));
+        assert!(NodeFilter::Mismatch.matches("日本 01", &node, 7));
+        assert!(!NodeFilter::Mismatch.matches("edge", &node, 7));
+        assert!(!NodeFilter::Unverified.matches("edge", &node, 7));
+        for at in [6, 86_400_007] {
+            assert!(!NodeFilter::Mismatch.matches("日本 01", &node, at));
+            assert!(NodeFilter::Unverified.matches("日本 01", &node, at));
+        }
+        node["last_error"] = Value::Null;
+        node["exit_failed_unix_ms"] = json!(7);
+        assert!(!NodeFilter::Timeout.matches("日本 01", &node, 7));
+        assert!(NodeFilter::Unverified.matches("日本 01", &node, 7));
+        assert!(!NodeFilter::Mismatch.matches("日本 01", &node, 7));
+        assert!(!NodeFilter::Unverified.matches("DIRECT", &Value::Null, 7));
     }
 
     #[test]

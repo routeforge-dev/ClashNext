@@ -328,7 +328,7 @@ mod imp {
     use crate::live_cli::{
         block_on_cli, daily_window, dns_report, format_bytes, format_rate,
         format_total, mode_label, network_scope_label, node_exit, optional_count, probe_reading, sample_age, share, sparkline, success_rate,
-        traffic_chart, Breakdown, ControllerPreview, LiveClient, NodeExit, UNSAMPLED as NA, UNSAVED_TRAFFIC,
+        traffic_chart, Breakdown, ControllerPreview, LiveClient, NodeExit, NodeFilter, UNSAMPLED as NA, UNSAVED_TRAFFIC,
     };
     use cn_client::{series, ConnectionSnapshotV2, RouteTraceV2, RuntimeSnapshotV2};
     use crossterm::{
@@ -459,6 +459,7 @@ mod imp {
         pub pane: TuiPane,
         pub group_idx: usize,
         pub node_idx: usize,
+        node_filter: NodeFilter,
         pub conn_idx: usize,
         pub sort: ConnSort,
         pub filter_editing: bool,
@@ -493,6 +494,7 @@ mod imp {
                 pane: TuiPane::Home,
                 group_idx: 0,
                 node_idx: 0,
+                node_filter: NodeFilter::All,
                 conn_idx: 0,
                 sort: ConnSort::Rate,
                 filter_editing: false,
@@ -560,7 +562,9 @@ mod imp {
         pub(crate) fn current_candidates(&self) -> Vec<String> {
             self.selected_group_name()
                 .and_then(|g| self.snapshot.groups.get(&g))
-                .map(|g| g.all.clone())
+                .map(|g| g.all.iter().filter(|name| self.node_filter == NodeFilter::All ||
+                    self.node_filter.matches(name, &self.raw["nodes"][name.as_str()], self.snapshot.sampled_unix_ms))
+                    .cloned().collect())
                 .unwrap_or_default()
         }
 
@@ -773,12 +777,20 @@ mod imp {
                     TuiAction::None
                 }
                 KeyCode::Char('t' | 'T') if self.pane.page() == 2 => self.request_trace(),
+                KeyCode::F(12) if self.pane.page() == 1 => {
+                    self.node_filter = self.node_filter.next();
+                    self.node_idx = 0;
+                    self.pane = TuiPane::Nodes;
+                    self.status_note = format!("节点筛选：{}", self.node_filter.label());
+                    TuiAction::None
+                }
                 KeyCode::Char('t' | 'T') if self.pane.page() == 1 => {
                     let target = if self.pane == TuiPane::Nodes {
-                        self.current_candidates()
-                            .get(self.node_idx)
-                            .cloned()
-                            .filter(|n| !matches!(n.as_str(), "DIRECT" | "REJECT" | "REJECT-DROP"))
+                        let Some(member) = self.current_candidates().get(self.node_idx).cloned() else {
+                            self.status_note = "没有匹配的成员，未发起探测".into();
+                            return TuiAction::None;
+                        };
+                        Some(member).filter(|n| !matches!(n.as_str(), "DIRECT" | "REJECT" | "REJECT-DROP"))
                     } else {
                         None
                     }
@@ -1990,7 +2002,11 @@ mod imp {
                 ListItem::new(lines)
             })
             .collect();
-        let mut title = format!("NODES  /  {gname}  /  {}", cands.len());
+        let mut title = if state.node_filter == NodeFilter::All {
+            format!("NODES  /  {gname}  /  {}", cands.len())
+        } else {
+            format!("NODES / {} {} / {gname}", state.node_filter.label(), cands.len())
+        };
         if focused {
             if let Some(name) = cands.get(state.node_idx) {
                 title.push_str("  /  ");
@@ -2190,8 +2206,8 @@ mod imp {
                 TuiPane::Requests => " r 清除规则  PgUp/PgDn 翻页  Home 首屏  Esc 返回",
                 TuiPane::Config if state.snapshot.capabilities.requests => " j/k 规则  p 查看请求  Enter 活动连接  Home/End 首尾",
                 TuiPane::Config => " j/k 选择规则  Enter 查看活动连接  Home/End 首尾",
-                TuiPane::Groups => " j/k 移动  l/Enter 节点  t 探测组",
-                TuiPane::Nodes => " h 返回  j/k 移动  Enter 切换  t 探测  F8 保存选组",
+                TuiPane::Groups => " F12 节点筛选  j/k 移动  l/Enter 节点  t 探测组",
+                TuiPane::Nodes => " F12 筛选  h 返回  j/k 移动  Enter 切换  t 探测  F8 保存选组",
                 TuiPane::Connections => " / 筛选  r 清除规则  j/k 移动  s 排序  t/Enter 追踪  x 关闭",
                 TuiPane::TraceEvents => " h/Esc 返回  j/k 滚动  Home 首行  t 追踪  x 关闭",
                 _ => "",
@@ -2883,6 +2899,20 @@ mod imp {
                     assert_eq!(screen.contains("> Main"), key == 'h');
                 }
             }
+        }
+
+        #[test]
+        fn filtered_nodes_never_probe_or_select_a_recovered_member() {
+            let mut snap = fixture_snapshot();
+            snap.nodes.get_mut("s1").unwrap().last_error = Some("timed_out".into());
+            let mut state = TuiState::new(snap, String::new());
+            state.handle_key(press(KeyCode::Char('2')));
+            state.handle_key(press(KeyCode::F(12)));
+            assert_eq!(state.current_candidates(), ["s1"]);
+            state.update_snapshot(fixture_snapshot());
+            assert!(state.current_candidates().is_empty());
+            assert!(matches!(state.handle_key(press(KeyCode::Char('t'))), TuiAction::None));
+            assert!(matches!(state.handle_key(press(KeyCode::Enter)), TuiAction::None));
         }
 
         #[test]

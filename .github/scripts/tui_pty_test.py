@@ -1115,6 +1115,15 @@ rules:
             assert probe("wait", 500)["error"] == "probe timed out"
             raw = json.loads(subprocess.check_output([*nodes_cmd, "--json"], timeout=TIMEOUT))["nodes"]["s2-bravo"]
             assert raw["last_error"] == "timed_out" and raw["probe_rtt_ms"] == last
+            def filtered_nodes(kind):
+                result = subprocess.check_output([*nodes_cmd, "--filter", kind, "--json"], timeout=TIMEOUT)
+                return json.loads(result)["nodes"]
+
+            assert list(filtered_nodes("timeout")) == ["s2-bravo"]
+            assert not filtered_nodes("mismatch")
+            assert set(filtered_nodes("unverified")) == {first_name, "s2-bravo"}
+            plain = subprocess.check_output([*nodes_cmd, "--filter", "timeout"], timeout=TIMEOUT).decode()
+            assert "s2-bravo" in plain and first_name not in plain and "timed_out" in plain
             for mode in ("nodes", "cui", "tui"):
                 terminal = spawn_pty([cn, mode, "--control", ctrl_addr], cols=160)
                 try:
@@ -1134,6 +1143,17 @@ rules:
                             assert screen.buffer[y][col].data == value[0], (title, row)
                     capture(mode + "-timeout", terminal, screen)
                     if mode != "nodes":
+                        for label in ("超时", "出口不符", "出口未确认", "全部"):
+                            terminal.send(b"\x1b[24~")
+                            current = wait_screen(terminal, "节点筛选：" + label, cols=160)
+                            text = "\n".join(current.display)
+                            # The group column can still show its active member.
+                            assert ("PROBE=超时" in text) == (label != "出口不符"), text
+                            if label == "超时":
+                                capture(mode + "-filter-timeout", terminal, current)
+                            if label == "出口不符":
+                                terminal.send(b"t")
+                                wait_screen(terminal, "没有匹配的成员，未发起探测", cols=160)
                         terminal.send(b"q" if mode == "tui" else b"\x1b")
                     assert terminal.wait_exit() == 0
                 finally:
@@ -1166,6 +1186,8 @@ rules:
                 picker.close()
             print("48-column CUI: complete probe, counts, error and active member verified", flush=True)
             assert probe("ok", 3000)["ok"]
+            assert not filtered_nodes("timeout")
+            print("Node filters: CLI and both panels agree on timeout, mismatch, unknown region, empty probe and recovery", flush=True)
             recovered = subprocess.check_output(nodes_cmd, timeout=TIMEOUT).decode().splitlines()
             row = next(line for line in recovered if line.startswith("s2-bravo"))
             assert row.split()[4].endswith("ms") and "timed_out" not in row, row
