@@ -246,10 +246,11 @@ pub(crate) fn parse_links(input: &str, converting: bool) -> Result<Vec<OutboundN
     if input.len() > LIMIT {
         return Err(invalid("subscription too large"));
     }
-    let input = input.trim();
     let decoded_list;
     let list = if input.contains("://") {
-        input
+        // Conversion errors refer to physical source lines, including leading blanks.
+        // Preserve generated provider names for existing cached subscriptions.
+        if converting { input } else { input.trim() }
     } else {
         let compact: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
         decoded_list = decode64(&compact).ok_or_else(|| invalid("invalid Base64 or UTF-8"))?;

@@ -20,6 +20,8 @@ For offline **node lists** use `cn sub convert --from uri-list --input nodes.txt
 
 Preview reports counts, not credentials. To export, replace `--preview` with `--output NEW_FILE` in a private directory. This re-reads the inputs and never overwrites a file. The exported document can contain cleartext passwords. No subscription is fetched or activated.
 
+In the interactive terminals, use `cn cui --convert` or `cn tui --convert` offline, or F9 from the live picker or dashboard. Enter local file paths, not share links. Tab moves between fields, Ctrl+N adds a source, Delete removes a source row, and the arrow keys select formats and options. Enter reviews the conversion. Esc cancels the review; `y` writes only the reviewed bytes to the new file. A resize cancels the pending approval.
+
 Use one private `--state-dir DIR` for `cn sub update --profile P`, `cn sub list`, inspection, tracing and serving. Add `--format surge` or `--provider NAME` when updating as needed. Caches can contain node credentials. HTTP fetches bypass proxies, with a 30-second timeout, at most three redirects and an 8 MiB limit. File sources resolve relative to the profile. Positive intervals schedule refreshes in seconds; zero disables them. Surge `policy-path` sources use `surge-1`, `surge-2`, etc. and a daily interval.
 
 Sources: [importers and overlays](../crates/cn-ir/src), [rule compiler](../crates/cn-rules/src/cnrb.rs), [runtime queries](../crates/cn-dataplane/src/runtime.rs), [provider cache](../crates/cn-client/src/providers.rs), [refresh loop](../bins/cn/src/sub.rs), [module CLI](../bins/cn/src/module.rs).

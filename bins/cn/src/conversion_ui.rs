@@ -1,0 +1,174 @@
+//! Shared offline node-list form for the inline picker and full-screen dashboard.
+use crate::{sub::{ListJob, ListSource}, tui::terminal_ui::{query_tail, review_rows}, OutputFormat};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Ink { Title, Focus, Detail, Help, Text }
+
+const FROM: [(ListSource, &str); 4] = [
+    (ListSource::UriList, "URI / Base64"), (ListSource::Clash, "Clash"),
+    (ListSource::SurgeList, "Surge"), (ListSource::Singbox, "sing-box"),
+];
+const TO: [(OutputFormat, &str); 2] = [(OutputFormat::Clash, "Clash"), (OutputFormat::Singbox, "sing-box")];
+
+#[derive(Default)]
+struct Form {
+    // Inputs have their own rows: separators in a valid filename are never interpreted as another file.
+    sources: Vec<String>,
+    output: String,
+    include: String,
+    exclude: String,
+    from: usize,
+    to: usize,
+    deduplicate: bool,
+    sort: bool,
+    focus: usize,
+    message: String,
+}
+
+struct Review {
+    directory: [u64; 2],
+    document: cn_ir::node_list::Converted,
+}
+
+impl Form {
+    fn preview(&self) -> Result<Review, String> {
+        if self.sources.iter().any(String::is_empty) || self.output.is_empty() {
+            return Err("请填写输入和新建文件的路径。".into());
+        }
+        let output = std::path::Path::new(&self.output);
+        if output.try_exists().map_err(|_| "无法检查输出位置")? { return Err("文件已存在，请选择新文件。".into()); }
+        let directory = crate::parent_id(output).map_err(|_| "无法打开输出目录")?;
+        let job = ListJob {
+            from: FROM[self.from].0, to: TO[self.to].0,
+            input: self.sources.iter().map(PathBuf::from).collect(),
+            filter: (!self.include.is_empty()).then(|| self.include.clone()),
+            exclude: (!self.exclude.is_empty()).then(|| self.exclude.clone()),
+            deduplicate: self.deduplicate, sort: self.sort,
+        };
+        Ok(Review { directory, document: job.render()? })
+    }
+
+    fn edit(&mut self, key: KeyCode, ctrl: bool) {
+        let n = self.sources.len();
+        match key {
+            KeyCode::Tab | KeyCode::Down => self.focus = (self.focus + 1) % (n + 7),
+            KeyCode::BackTab | KeyCode::Up => self.focus = (self.focus + n + 6) % (n + 7),
+            KeyCode::Char('n' | 'N') if ctrl => {
+                self.focus = n;
+                self.sources.push(String::new());
+            }
+            KeyCode::Delete if self.focus < n && n > 1 => { self.sources.remove(self.focus); }
+            _ if self.focus < n + 3 => {
+                let text = match self.focus.checked_sub(n) {
+                    None => &mut self.sources[self.focus],
+                    Some(0) => &mut self.output,
+                    Some(1) => &mut self.include,
+                    _ => &mut self.exclude,
+                };
+                match key {
+                    KeyCode::Char('u' | 'U') if ctrl => text.clear(),
+                    KeyCode::Backspace => { text.pop(); }
+                    KeyCode::Char(c) if !ctrl && !c.is_control() && text.len() < 4096 => text.push(c),
+                    _ => return,
+                }
+            }
+            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => match self.focus - n {
+                3 => self.from = (self.from + if key == KeyCode::Left { 3 } else { 1 }) % FROM.len(),
+                4 => self.to = 1 - self.to,
+                5 => self.deduplicate = !self.deduplicate,
+                _ => self.sort = !self.sort,
+            },
+            _ => return,
+        }
+        self.message.clear();
+    }
+
+    fn fields(&self) -> Vec<(String, &str)> {
+        let mut rows: Vec<_> = self.sources.iter().enumerate()
+            .map(|(i, path)| (format!("来源 {}", i + 1), path.as_str())).collect();
+        rows.extend([
+            ("新文件".into(), self.output.as_str()), ("包含".into(), self.include.as_str()),
+            ("排除".into(), self.exclude.as_str()), ("输入".into(), FROM[self.from].1),
+            ("输出".into(), TO[self.to].1), ("去重".into(), if self.deduplicate { "相同节点" } else { "关闭" }),
+            ("排序".into(), if self.sort { "按名称" } else { "来源顺序" }),
+        ]);
+        rows
+    }
+}
+
+pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), String>) -> Result<(), String> {
+    let mut form = Form { sources: vec![String::new()], ..Form::default() };
+    let mut pending: Option<Review> = None;
+    loop {
+        let (cols, rows) = crossterm::terminal::size().map_err(|e| e.to_string())?;
+        let (w, h) = (usize::from(cols.saturating_sub(1)), usize::from(rows.saturating_sub(1)));
+        let mut lines = vec![(Ink::Title, " // CONVERT │ 节点转换".into())];
+        let mut fits = w >= 38 && h >= 13;
+        if fits {
+            let fields = form.fields();
+            if let Some(review) = &pending {
+                for (name, value) in fields {
+                    let Some(parts) = review_rows(&format!(" {name} │ {value}"), w, h.saturating_sub(lines.len() + 3)) else {
+                        fits = false;
+                        break;
+                    };
+                    lines.extend(parts.into_iter().map(|text| (Ink::Text, text)));
+                }
+                let doc = &review.document;
+                lines.push((Ink::Detail, format!(" 节点 {} / 排除 {} / 重复 {}", doc.nodes, doc.filtered, doc.duplicates)));
+                lines.push((Ink::Detail, " 输出含明文凭据，仅保存到私有目录。".into()));
+                lines.push((Ink::Focus, " [y] 确认新建   [Esc] 返回修改".into()));
+            } else {
+                let window = h - 5;
+                let start = (form.focus + 1).saturating_sub(window);
+                for (index, (name, value)) in fields.into_iter().enumerate().skip(start).take(window) {
+                    let active = form.focus == index;
+                    let cursor = if active && index < form.sources.len() + 3 { "_" } else { "" };
+                    let tail = query_tail(value, w.saturating_sub(16));
+                    lines.push((if active { Ink::Focus } else { Ink::Text },
+                                format!(" {name} │ {}{tail}{cursor}", if tail.len() < value.len() { "…" } else { "" })));
+                }
+                lines.push((Ink::Detail, if form.message.is_empty() { " 仅读本机文件，包含与排除使用正则。".into() } else { form.message.clone() }));
+                lines.push((Ink::Help, " Tab 切换  ←/→ 选择  Ctrl+U 清空".into()));
+                lines.push((Ink::Help, " Ctrl+N 添加来源  Del 移除来源".into()));
+                lines.push((Ink::Help, " Enter 预览   Esc 返回".into()));
+            }
+        }
+        if !fits {
+            lines.truncate(1);
+            lines.push((Ink::Detail, "请扩大终端，Esc 返回".into()));
+            lines.truncate(h);
+        }
+        draw(&lines, w)?;
+        let event = event::read().map_err(|e| e.to_string())?;
+        if matches!(event, Event::Resize(..)) { pending = None; continue; }
+        let Event::Key(key) = event else { continue; };
+        if key.kind != KeyEventKind::Press { continue; }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && matches!(key.code, KeyCode::Char('c' | 'C')) { return Ok(()); }
+        if key.code == KeyCode::Esc {
+            if pending.take().is_none() { return Ok(()); }
+            continue;
+        }
+        if !fits { continue; }
+        if pending.is_some() {
+            if key.code != KeyCode::Char('y') || !key.modifiers.is_empty() { continue; }
+            let approved = pending.take().unwrap();
+            // Publish only the bytes that were reviewed, never a re-read of a replaced source.
+            form.message = match crate::sync_cli::publish_document(std::path::Path::new(&form.output),
+                approved.document.as_bytes(), approved.directory) {
+                Ok(()) => " 已新建节点文件".into(),
+                Err(error) => error,
+            };
+        } else if key.code == KeyCode::Enter {
+            match form.preview() {
+                Ok(doc) => pending = Some(doc),
+                Err(error) => form.message = error,
+            }
+        } else {
+            form.edit(key.code, ctrl);
+        }
+    }
+}
