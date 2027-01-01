@@ -319,6 +319,7 @@ private struct SyncField: View {
     let focus: FocusState<String?>.Binding
     var next: String?
     var masked = false
+    var onActivate: (() -> Void)?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.revealSyncField) private var reveal
 
@@ -347,7 +348,10 @@ private struct SyncField: View {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture { focus.wrappedValue = id }
+            .simultaneousGesture(TapGesture().onEnded {
+                onActivate?()
+                focus.wrappedValue = id
+            })
             .accessibilityLabel(Text(verbatim: title))
             .accessibilityIdentifier(id)
         }
@@ -365,6 +369,15 @@ struct StorageFields: View {
     let preferences: Bool
     @Environment(\.revealSyncField) private var reveal
 
+    // A tap can reach the native field before SwiftUI publishes keyboard focus.
+    // Also handle keyboard and VoiceOver navigation without a touch event.
+    private func revokePasswords() {
+        guard !request.secret.isEmpty || !request.password.isEmpty else { return }
+        var next = request
+        next.clearPasswords()
+        request = next
+    }
+
     var body: some View {
         Picker("存储服务", selection: $request.provider) {
             Text("WebDAV").tag("webdav")
@@ -380,14 +393,11 @@ struct StorageFields: View {
             Toggle("路径式寻址", isOn: $request.path_style).toggleStyle(InstrumentToggleStyle())
         }
         SyncField(title: request.provider == "s3" ? "Access Key ID" : "用户名",
-                  value: $request.username, id: "sync-account", focus: focus, next: "sync-secret", masked: true)
+                  value: $request.username, id: "sync-account", focus: focus, next: "sync-secret", masked: true,
+                  onActivate: revokePasswords)
             .onChange(of: focus.wrappedValue) { previous, current in
-                // Re-entering a masked account starts a new authorization,
-                // even before the keyboard commits the first replacement.
-                if current == "sync-account", !request.secret.isEmpty || !request.password.isEmpty {
-                    var next = request
-                    next.clearPasswords()
-                    request = next
+                if current == "sync-account" {
+                    revokePasswords()
                 } else if previous == "sync-password", current == nil, request.provider == "webdav", request.ready {
                     reveal?(preferences ? "preference-storage" : "manual-profile-sync")
                 }
@@ -398,7 +408,8 @@ struct StorageFields: View {
         if request.password.utf8.count > 1024 {
             Text("口令不能超过 1024 个 UTF-8 字节。").font(InstrumentType.text(.caption))
         }
-        if request.ready, let object = try? request.slot(profile: preferences ? "preferences" : "remote") {
+        if focus.wrappedValue != "sync-account", request.ready,
+           let object = try? request.slot(profile: preferences ? "preferences" : "remote") {
             Text(verbatim: "存储目标：\(request.destination) / \(object.prefix(12))")
                 .instrumentReading().accessibilityIdentifier("sync-destination")
         }
@@ -422,6 +433,10 @@ struct ProfileSyncPlane: View {
     @State private var selection: ProfileBackup.Selection?
     @State private var pickerNotice: String?
     @State private var preferencesOpen = false
+
+    private var canSubmit: Bool {
+        focusedField != "sync-account" && request.ready && store.canSyncProfile
+    }
 
     private var fields: Binding<ProfileSyncRequest> {
         Binding(get: { request }, set: { next in
@@ -491,15 +506,15 @@ struct ProfileSyncPlane: View {
                         Button("拉取") { perform(.pull) }.accessibilityIdentifier("sync-pull")
                     }
                     .buttonStyle(InstrumentButtonStyle())
-                    .disabled(!request.ready || !store.canSyncProfile)
-                    if store.canCompareSync(request) {
+                    .disabled(!canSubmit)
+                    if canSubmit && store.canCompareSync(request) {
                         Button("只读对照远端版本") { perform(.pull, compare: true) }
                             .buttonStyle(InstrumentButtonStyle()).accessibilityIdentifier("sync-compare")
                     }
                     if let retry = store.syncRetry {
                         Button(retry == .pull ? "重新拉取" : "重试状态检查") { perform(retry) }
                             .buttonStyle(InstrumentButtonStyle()).accessibilityIdentifier("sync-retry")
-                            .disabled(!request.ready || !store.canSyncProfile)
+                            .disabled(!canSubmit)
                     }
                 }
                 .privacySensitive().autocorrectionDisabled()
@@ -590,6 +605,7 @@ struct ProfileSyncPlane: View {
     }
 
     private func perform(_ action: ProfileSyncRequest.Action, compare: Bool = false) {
+        guard canSubmit else { return }
         var snapshot = request
         snapshot.action = action
         let session = store.sessionRevision
