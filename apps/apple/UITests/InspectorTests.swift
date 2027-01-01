@@ -366,8 +366,10 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(rewriteState.waitForNonExistence(timeout: 5))
         try selectTab("首页", in: app)
         let legend = app.buttons["home-policy-legend"].firstMatch
+        let trafficDetail = app.buttons["home-traffic-detail"].firstMatch
         tapMakingVisible(legend, in: app)
         XCTAssertEqual(legend.value as? String, "已展开")
+        XCTAssertTrue(trafficDetail.exists)
         tapMakingVisible(toggleRuntime, in: app)
         let confirm = app.buttons["confirm-disconnect"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
@@ -379,8 +381,14 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         XCTAssertEqual(runtimeBadge.label, endpoint)
         XCTAssertEqual(legend.value as? String, "已展开")
+        XCTAssertTrue(trafficDetail.exists)
+        XCTAssertGreaterThanOrEqual(legend.frame.height, minimumTouchExtent)
+        capture("Policy-legend-after-cancel", app: app)
         tapMakingVisible(legend, in: app)
         XCTAssertEqual(legend.value as? String, "已收起")
+        XCTAssertFalse(trafficDetail.exists)
+        capture("Policy-legend-collapsed", app: app)
+        print("CN_POLICY_LEGEND_CANCEL_SINGLE_COLLAPSE_OK")
 
         // 4. Temporary routing changes must not alter the saved preference.
         let savedMode = app.staticTexts["saved-mode-readout"].firstMatch
