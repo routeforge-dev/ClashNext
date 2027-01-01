@@ -183,9 +183,17 @@ struct PortablePillStyle: ButtonStyle {
     }
 }
 
-struct PortableDisconnectConfirmation: View {
+struct PortableDisconnectConfirmation: View, Equatable {
+    let reviewID: UUID
+    let phase: ScenePhase
     let cancel: () -> Void
     let confirm: () -> Void
+
+    // Each presentation owns a new review. Traffic ticks must not replace the
+    // pressed button, but a new review or scene transition must replace it.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.reviewID == rhs.reviewID && lhs.phase == rhs.phase
+    }
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @AccessibilityFocusState private var questionFocused: Bool
