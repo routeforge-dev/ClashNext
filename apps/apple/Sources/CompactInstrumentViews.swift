@@ -47,7 +47,7 @@ struct CompactPhoneInstrumentView: View {
         // expose their controls even behind an opaque full-screen presentation.
         Group {
             if let review = pendingDisconnect {
-                PortableDisconnectConfirmation(cancel: {
+                PortableDisconnectConfirmation(reviewID: review.id, phase: scenePhase, cancel: {
                     guard pendingDisconnect?.id == review.id else { return }
                     returnToConnection = true
                     pendingDisconnect = nil
@@ -57,6 +57,7 @@ struct CompactPhoneInstrumentView: View {
                     pendingDisconnect = nil
                     Task { await store.activateConnectionSwitch(review.target) }
                 }
+                .equatable()
                 .transition(.identity)
                 #if DEBUG && targetEnvironment(simulator)
                 .onAppear { print("CN_COMPACT_DISCONNECT_PRESENTED") }
