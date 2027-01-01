@@ -515,6 +515,8 @@
             </Border>
             <Border x:Name="SubscriptionPanel" Style="{StaticResource Module}">
               <StackPanel Spacing="8">
+                <Button Content="节点转换…" Style="{StaticResource CutButton}" Click="OpenNodeConversion"
+                        AutomationProperties.HelpText="离线合并并转换本地节点列表，无需配置或连接。"/>
                 <TextBlock Text="// SUBSCRIPTIONS" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource SubscriptionsInk}"/>
                 <TextBlock Text="HTTPS 订阅" Style="{StaticResource Section}" Foreground="{ThemeResource SubscriptionsInk}"/>
                 <TextBlock Text="地址由 Windows 当前用户加密保护，配置副本以明文保存在本机应用目录。选择来源不会切换连接。" Style="{StaticResource Caption}"/>

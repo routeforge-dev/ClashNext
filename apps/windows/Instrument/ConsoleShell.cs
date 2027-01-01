@@ -362,6 +362,7 @@ public sealed partial class MainWindow
         if (currentPage != (string)destination.Tag)
         {
             nodePage = 0;
+            CloseNodeConversion();
             if (currentPage == "profiles") ClearSyncSecrets();
             if (currentPage is "settings" or "mitm") ResetCertificateReview();
         }

@@ -868,9 +868,10 @@ public sealed partial class MainWindow : Window
             PaintPath(TraceStrip, node?["path"]);
         }
     });
-    private void ShowTray(object sender, RoutedEventArgs e) { AppWindow.Hide(); tray.ShowAtTray(); }
+    private void ShowTray(object sender, RoutedEventArgs e) { CloseNodeConversion(); AppWindow.Hide(); tray.ShowAtTray(); }
     internal async Task Quit()
     {
+        CloseNodeConversion();
         if (busy || quitting) return;
         await Action(async () =>
         {
