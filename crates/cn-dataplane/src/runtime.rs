@@ -1059,25 +1059,35 @@ impl ProxyRuntime {
         self.kill_switch_tripped.load(Ordering::Acquire)
     }
 
+    pub(crate) fn kill_switch_state(&self) -> (bool, bool) {
+        let _guard = self.session_probes.read();
+        (self.kill_switch_enabled(), self.kill_switch_tripped())
+    }
+
     /// Trip the Kill Switch on an abnormal fault when armed: block all new TCP/UDP
     /// connections (including DIRECT) and close active sessions.
     pub fn trip_kill_switch(&self, reason: &str) -> usize {
-        {
-            let mut probes = self.session_probes.write();
-            if !self.kill_switch_enabled() {
-                return 0;
-            }
-            self.kill_switch_tripped.store(true, Ordering::Release);
-            probes.take();
-            self.traffic_stop.send_replace(());
+        self.try_trip_kill_switch(reason).unwrap_or(0)
+    }
+
+    // None means disarmed. An accepted trip can legitimately close zero sessions.
+    pub(crate) fn try_trip_kill_switch(&self, reason: &str) -> Option<usize> {
+        let mut probes = self.session_probes.write();
+        if !self.kill_switch_enabled() {
+            return None;
         }
+        self.kill_switch_tripped.store(true, Ordering::Release);
+        probes.take();
+        self.traffic_stop.send_replace(());
+        // A reset must not admit new sessions into this trip's cancellation sweep.
         let closed = self.close_all_connections();
+        drop(probes);
         self.telemetry.record_event(
             RuntimeEventKind::NodeFailure,
             "kill_switch",
             &format!("tripped:{reason}:closed={closed}"),
         );
-        closed
+        Some(closed)
     }
 
     /// Explicit user-confirmed recovery from a tripped Kill Switch while keeping it armed.
@@ -1711,10 +1721,15 @@ impl ProxyRuntime {
                 start = i + 1;
             }
         }
+        let (health_probes, kill_switch, kill_switch_tripped) = {
+            let probes = self.session_probes.read();
+            (probes.as_ref().is_some_and(crate::prober::SessionProbes::active),
+             self.kill_switch_enabled(), self.kill_switch_tripped())
+        };
         cn_client::RuntimeSnapshotV2 {
             capabilities: cn_client::Capabilities {
                 requests: requests_enabled,
-                health_probes: self.session_probes.read().as_ref().is_some_and(crate::prober::SessionProbes::active),
+                health_probes,
                 rewrite: self.rewrite_enabled(),
                 mitm: self.mitm_authority().is_some_and(|a| a.is_enabled()),
                 path_probe: self.path_probe_enabled(),
@@ -1745,8 +1760,8 @@ impl ProxyRuntime {
                 dns_enabled: dns_opt.is_some(),
                 sniff_enabled: self.sniff_enabled(),
                 fake_ip_pool,
-                kill_switch: Some(self.kill_switch_enabled()),
-                kill_switch_tripped: Some(self.kill_switch_tripped()),
+                kill_switch: Some(kill_switch),
+                kill_switch_tripped: Some(kill_switch_tripped),
             },
             dns_today: dns_opt.as_ref().map(|dns| dns.daily_counts()),
             dns_cache_entries: dns_opt.as_ref().map(|dns| dns.cache_entry_count()),
