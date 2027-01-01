@@ -7,7 +7,7 @@ import Observation
 @MainActor @Observable
 final class NodeListConversion {
     enum Format: String, CaseIterable, Sendable {
-        case uri = "uri-list", clash, surge = "surge-list", singbox
+        case uri = "uri-list", clash, surge = "surge-list", singbox, auto
 
         var title: String {
             switch self {
@@ -15,6 +15,7 @@ final class NodeListConversion {
             case .clash: "Clash YAML"
             case .surge: "Surge 列表"
             case .singbox: "Sing-box JSON"
+            case .auto: "逐文件自动识别"
             }
         }
     }

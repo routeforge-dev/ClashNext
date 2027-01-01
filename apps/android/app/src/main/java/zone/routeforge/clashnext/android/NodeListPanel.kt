@@ -148,7 +148,7 @@ private object CreateNodeFile : ActivityResultContracts.CreateDocument("applicat
             }
         }
     }
-    Reading("逐份添加同一格式的 UTF-8 文件，合计不超过 8 MiB。URI 列表每份不超过 4 MiB。")
+    Reading("混合格式请选择逐文件自动识别。UTF-8 文件合计不超过 8 MiB，URI 列表每份不超过 4 MiB。")
     repeat(lists.count) { index ->
         val number = index + 1
         HorizontalDivider()

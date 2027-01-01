@@ -419,7 +419,8 @@ const LIST_SOURCES: ListFormat[] = [
   { value: 'URI 列表（含 Base64）', code: 'uri-list' },
   { value: 'Clash', code: 'clash' },
   { value: 'Surge 节点列表', code: 'surge-list' },
-  { value: 'sing-box', code: 'singbox' }
+  { value: 'sing-box', code: 'singbox' },
+  { value: '逐文件自动识别', code: 'auto' }
 ];
 const LIST_TARGETS: ListFormat[] = [LIST_SOURCES[1], LIST_SOURCES[3]];
 
@@ -540,7 +541,7 @@ struct NodeConverter {
 
   @Builder
   inputList() {
-    Detail({ value: '按添加顺序合并同一格式的 UTF-8 文件，合计最多 8 MiB，每份 URI 列表最多 4 MiB。' })
+    Detail({ value: '混合格式请选择逐文件自动识别。UTF-8 文件合计最多 8 MiB，每份 URI 列表最多 4 MiB。' })
     ForEach(this.sizes, (size: number, index: number) => {
       Column({ space: 6 }) {
         Text(`列表 ${index + 1} / ${size} 字节`).fontFamily(DISPLAY).fontSize(14).fontColor($r('app.color.ink'))

@@ -52,6 +52,15 @@ fn node_list_review_hides_secrets_and_binds_selection_and_credentials() {
         cn_json_free(reply);
         value
     };
+    let mixed = br#"{"from":"auto","to":"clash","inputs":["http://user:private@node.test:8080#A","B=http,second.example,8080"]}"#;
+    let counts = call(mixed, None);
+    assert_eq!(counts["nodes"], 2);
+    assert!(counts.get("document").is_none());
+    let fixed = str::from_utf8(mixed).unwrap().replace("auto", "uri-list");
+    assert_eq!(call(fixed.as_bytes(), counts["revision"].as_str()), json!({"status":"conflict"}));
+    assert_eq!(call(fixed.as_bytes(), None), json!({"status":"invalid","reason":"input","input":2}));
+    assert_eq!(call(br#"{"from":"auto","to":"auto","inputs":["B=http,second.example,8080"]}"#, None),
+        json!({"status":"invalid","reason":"request"}));
     let raw = br#"{"from":"uri-list","to":"clash","inputs":["http://user:private@node.test:8080"]}"#;
     let preview = call(raw, None);
     assert_eq!(preview["status"], "preview");

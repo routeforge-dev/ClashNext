@@ -66,6 +66,9 @@ internal static class VerifyNodeLists
         await session.AppendAsync(Path.Combine(folder, "converted.yaml"));
         await session.PreviewAsync("clash", "singbox", "", "", false, false);
         Require(session.Preview?.Nodes == 2, "standalone Clash and sing-box lists round-trip");
+        await session.AppendAsync(first);
+        await session.PreviewAsync("auto", "singbox", "", "", false, false);
+        Require(session.Preview is { Sources: 2, Nodes: 3 }, "mixed Clash and URI lists");
         session.Clear();
     }
 

@@ -1283,7 +1283,8 @@ public sealed partial class MainWindow
         var form = (StackPanel)((ScrollViewer)dialog.Content).Content;
         var options = (StackPanel)form.Children[0];
         var formats = options.Children.OfType<ComboBox>();
-        if (!formats.Any(c => c is { Header: "来源格式（所有列表相同）", IsEnabled: true, SelectedItem: "URI 列表（含 Base64）" }) ||
+        if (!formats.Any(c => c is { Header: "来源格式", IsEnabled: true, SelectedItem: "URI 列表（含 Base64）" } &&
+                c.Items.Contains("逐文件自动识别")) ||
             !formats.Any(c => c is { Header: "目标格式", IsEnabled: true, SelectedItem: "Clash YAML" }) ||
             !formats.Any(c => c is { Header: "来源顺序", Visibility: Visibility.Collapsed, SelectedIndex: -1 }) ||
             !options.Children.OfType<TextBox>().Where(t => t.IsEnabled && t.Text == "").Select(t => t.Header)

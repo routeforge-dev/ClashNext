@@ -284,46 +284,73 @@ def exercise(window, directory, theme, state):
                     if 23 <= len(rows) <= 44:
                         yield (rows[0] + rows[-1] + 1) // 2
 
-        def button(frame, x, label):
+        def caption(image, background, label, size):
+            # The same face is painted with normal, muted or disabled ink.
+            # Compare stroke coverage, not a fixed luminance difference from
+            # the paper. Keep the same reference mask and overlap threshold.
+            ink = ImageChops.difference(image, Image.new('RGB', image.size, '#' + background)).convert('L')
+            peak = ink.getextrema()[1]
+            assert peak > 60, f'missing or illegible converter label: {label}'
+            # verify_caption thresholds observed/reference at 60/100.
+            normalized = ink.point(lambda p: p * 153 / peak).convert('RGB')
+            verify_caption(normalized, '000000', label, size)
+
+        def button(frame, x, label, *, required=False, disabled=False):
             # Sample inside the rounded end, then match the actual glyphs.
+            candidates = []
+            end = x + 14*len(label) + 46
             for y in bands(frame, x+9, chip):
+                # A short label can match the first two glyphs of a format or
+                # sort plate. Require the trailing dot and gap of the full button.
+                if pixels(frame, (end+1, y-3, end+5, y+3), panel, 3) != 24:
+                    continue
+                dot = (end-17, y-1, end-13, y+2)
+                # Back and Add share a column, width and four-character label.
+                # Only Add and Preview are disabled on the empty form.
+                if pixels(frame, dot, quiet if disabled else body, 12) < 9:
+                    continue
                 try:
-                    verify_caption(frame.crop((x+14, y-11, x+18+14*len(label), y+11)), chip, label, 14)
-                except AssertionError:
+                    caption(frame.crop((x+14, y-11, x+18+14*len(label), y+11)), chip, label, 14)
+                except AssertionError as error:
+                    candidates.append((y, str(error)))
                     continue
                 return y
+            if required:
+                raise AssertionError(f'missing converter button {label}: {candidates}')
             return None
 
         entry = left + 6*14 + 46 + 10  # after 返回本地配置
-        entry_y = button(subscriptions, entry, '节点转换')
-        assert entry_y and button(subscriptions, left, '返回本地配置') == entry_y, 'missing converter entry'
+        entry_y = button(subscriptions, entry, '节点转换', required=True)
+        assert button(subscriptions, left, '返回本地配置', required=True) == entry_y, 'missing converter entry'
         mouse(entry+44, entry_y)
         back = right - (4*14 + 46)
         preview = left + 2*14 + 46 + 8  # after 清空
-        form = capture('node-conversion-empty', lambda im: button(im, preview, '预览转换') and button(im, back, '返回订阅'))
-        top = button(form, back, '返回订阅')
-        add = button(form, back, '添加列表')
-        bottom = button(form, preview, '预览转换')
-        assert add and bottom and button(form, left, '清空') == bottom, 'missing converter controls'
+        form = capture('node-conversion-empty', lambda im: button(im, preview, '预览转换', disabled=True) and button(im, back, '返回订阅'))
+        top = button(form, back, '返回订阅', required=True)
+        add = button(form, back, '添加列表', required=True, disabled=True)
+        bottom = button(form, preview, '预览转换', required=True, disabled=True)
+        clear = button(form, left, '清空', required=True)
+        assert clear == bottom, f'misaligned converter controls: clear={clear}, preview={bottom}'
         assert top-22 >= 80 and bottom+38 < dock, 'converter clipped by header or command dock'
-        verify_caption(form.crop((left-2, top-2, left+82, top+21)), panel, '节点转换', 20)
+        caption(form.crop((left-2, top-2, left+82, top+21)), panel, '节点转换', 20)
 
-        # Two selected format plates, with three source alternatives and one
+        # Two selected format plates, with four source alternatives and one
         # target alternative. A source record would push the target row down.
         source, target = bands(form, left+9, body)
-        assert top < source < add < target < bottom and 65 < target-add < 95, 'expected empty source list'
-        for y, count in ((source, 3), (target, 1)):
+        assert top < source < add < target < bottom and 65 < target-add < 95, (
+            f'expected empty source list: {top=}, {source=}, {add=}, {target=}, {bottom=}')
+        for y, count in ((source, 4), (target, 1)):
             fill = tuple(bytes.fromhex(chip))
             runs = groupby(range(left, right), lambda x: form.getpixel((x, y-13)) == fill)
             assert sum(1 for solid, run in runs if solid and len(list(run)) > 45) == count, 'format choices clipped'
         fields = [y for y in bands(form, left+5, paper) if source < y < bottom]
         assert len(fields) == 2 and abs(fields[0]-add) <= 1, 'expected source and filter fields only'
-        verify_caption(form.crop((left+8, add-11, left+102, add+11)), paper, '本地列表文件', 15)
+        caption(form.crop((left+8, add-11, left+102, add+11)), paper, '本地列表文件', 15)
         for x in (left, (left+right)//2+4):
-            verify_caption(form.crop((x+8, fields[1]-11, x+57, fields[1]+11)), paper, '可留空', 15)
+            caption(form.crop((x+8, fields[1]-11, x+57, fields[1]+11)), paper, '可留空', 15)
         # The two 44 px option buttons sit one 10 px gap above the last row.
         for x, label in ((left, '按名称排序：关'), (left+7*14+28+8, '相同节点去重：关')):
-            verify_caption(form.crop((x+12, bottom-65, x+16+14*len(label), bottom-43)), chip, label, 14)
+            caption(form.crop((x+12, bottom-65, x+16+14*len(label), bottom-43)), chip, label, 14)
         # Disabled actions have quiet end dots, not the active ink. There is
         # no enabled primary action or additional export row below Preview.
         for x, y in ((back, add), (preview, bottom)):
@@ -332,8 +359,10 @@ def exercise(window, directory, theme, state):
         assert pixels(form, (left, bottom+38, right, dock), paper, 3) == (right-left)*(dock-bottom-38), 'unexpected export row'
 
         subprocess.run(['xdotool', 'key', 'Escape'], check=True, timeout=4)
-        cancelled = capture('node-conversion-cancelled', lambda im: (button(im, preview, '预览转换') or 0) > bottom)
-        verify_caption(cancelled.crop((left-2, top+30, left+105, top+54)), panel, '已取消，未导出', 15)
+        cancelled = capture('node-conversion-cancelled', lambda im: (button(im, preview, '预览转换', disabled=True) or 0) > bottom)
+        # Cancellation inserts a notice below the unchanged privacy caption.
+        shift = button(cancelled, preview, '预览转换', required=True, disabled=True) - bottom
+        caption(cancelled.crop((left-2, top+54, left+105, top+54+shift)), panel, '已取消，未导出', 15)
         assert button(cancelled, back, '返回订阅') == top, 'missing return after cancellation'
         mouse(back+44, top)
         capture('node-conversion-return', lambda im: selected(im, 398) and button(im, entry, '节点转换') == entry_y

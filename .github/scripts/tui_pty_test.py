@@ -555,6 +555,8 @@ rules:
             # must not publish anything; changing the source cannot swap approved bytes.
             for subcmd in ("cui", "tui"):
                 source = Path(tmp) / f"{subcmd}-source.txt"
+                extra = Path(tmp) / f"{subcmd}-extra.txt"
+                extra.write_text("South=http,south.example,8080", encoding="utf-8")
                 output = Path(tmp) / f"{subcmd}-result.yaml"
                 source.write_text("socks5://alice:private-fixture@edge.example:1080#East", encoding="utf-8")
                 form = spawn_pty([cn, subcmd, "--convert"], cols=80, rows=24)
@@ -565,8 +567,12 @@ rules:
                     form.send(b"\x1b")
                     wait_screen(form, "Ctrl+N", 80, 24)
                     assert not output.exists()
+                    # Ctrl+N appends a source. Backward cycling from URI selects per-file detection.
+                    form.send(b"\x0e" + str(extra).encode() + b"\t\t\t\t\x1b[D")
+                    wait_screen(form, "逐文件自动识别", 80, 24)
                     form.send(b"\r")
                     screen = wait_screen(form, "[y]", 80, 24)
+                    assert "south.example" not in form.output_text()
                     assert "private-fixture" not in form.output_text() and "edge.example" not in form.output_text()
                     capture(f"{subcmd}-convert-review", form, screen)
                     source.write_text("socks5://replacement.example:8080#West", encoding="utf-8")
@@ -574,6 +580,7 @@ rules:
                     wait_screen(form, "已新建节点文件", 80, 24)
                     saved = output.read_text(encoding="utf-8")
                     assert "edge.example" in saved and "replacement.example" not in saved and "rules:" not in saved
+                    assert saved.index("edge.example") < saved.index("south.example")
                     assert "private-fixture" not in form.output_text()
                     form.send(b"\x1b")
                     assert form.wait_exit() == 0
