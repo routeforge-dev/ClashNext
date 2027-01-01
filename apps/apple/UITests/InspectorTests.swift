@@ -1002,12 +1002,43 @@ final class InspectorTests: XCTestCase {
 
     @MainActor
     func testSubscriptionAddressPrivacySwitchRemovalAndProbeConsent() throws {
+        continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments = ["--temporary-subscriptions-test", "--load-sample", "--start-local-runtime", "-client.takeover", "localPort"]
         app.launch()
         try selectTab("配置", in: app)
         try tapEnabled("profile-subscriptions", in: app)
+
+        // Capture the isolated, empty library before entering even a test address.
+        let sources = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'subscription-source-'"))
+        let convert = app.buttons["subscriptions-convert"].firstMatch
+        XCTAssertTrue(readyForTouch(convert, in: app))
+        XCTAssertEqual(sources.count, 0)
+        convert.tap()
+        let addList = app.buttons["node-conversion-add"].firstMatch
+        XCTAssertTrue(readyForTouch(addList, in: app))
+        XCTAssertTrue(app.buttons["来源格式，URI / Base64"].firstMatch.isSelected)
+        XCTAssertTrue(app.buttons["目标格式，Clash YAML"].firstMatch.isSelected)
+        capture("Node-conversion-empty", app: app)
+        let preview = app.buttons["node-conversion-preview"].firstMatch
+        let options = app.scrollViews.containing(.button, identifier: "node-conversion-add").firstMatch
+        if !preview.exists || preview.frame.isEmpty || !options.frame.contains(preview.frame) { options.swipeUp() }
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue(!preview.frame.isEmpty && options.frame.contains(preview.frame))
+        XCTAssertFalse(preview.isEnabled)
+        XCTAssertFalse(app.buttons["选择本地导出文件夹…"].exists)
+        XCTAssertFalse(app.buttons["node-conversion-confirm"].exists)
+        capture("Node-conversion-preview-disabled", app: app)
+        let close = app.buttons["关闭节点转换"].firstMatch
+        XCTAssertTrue(readyForTouch(close, in: app))
+        close.tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(readyForTouch(convert, in: app))
+        XCTAssertEqual(sources.count, 0)
+        XCTAssertFalse(app.buttons["session-probes-stop"].exists)
+        print("CN_APPLE_NODE_CONVERSION_EMPTY_UI_OK")
+
         try tapEnabled("session-probes-start", in: app)
         let alert = app.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 10))
@@ -1040,7 +1071,6 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(selected.waitForExistence(timeout: 10))
         let second = selected.label
         XCTAssertNotEqual(first, second)
-        let sources = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'subscription-source-'"))
         XCTAssertEqual(sources.count, 2)
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '.invalid/path'")).count, 0)
         let original = sources.matching(NSPredicate(format: "label == %@", first)).firstMatch

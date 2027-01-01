@@ -52,7 +52,7 @@ final class ProfileSubscriptions {
     static let maximumSources = 16
 
     static func host(copy: ManagedClashCopy) -> ProfileSubscriptions {
-        #if targetEnvironment(simulator)
+        #if targetEnvironment(simulator) || (os(macOS) && DEBUG)
         if ProcessInfo.processInfo.arguments.contains("--temporary-subscriptions-test") {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             return ProfileSubscriptions(copy: ManagedClashCopy(root: root), keychain: SubscriptionAddresses(enabled: false))
