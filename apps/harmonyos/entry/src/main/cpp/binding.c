@@ -168,6 +168,21 @@ static napi_value module_request(napi_env env, napi_callback_info info, bool rem
         operation, op_len, revision, expected_len));
 }
 
+static napi_value node_list(napi_env env, napi_callback_info info) {
+    napi_value args[3];
+    size_t count = 3, length, expected_len;
+    char expected[65];
+    void *request;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 2 ||
+        napi_get_arraybuffer_info(env, args[0], &request, &length) != napi_ok ||
+        !request || !length || length > 16 * 1024 * 1024 ||
+        napi_get_value_string_utf8(env, args[1], NULL, 0, &expected_len) != napi_ok ||
+        (expected_len && expected_len != 64) ||
+        napi_get_value_string_utf8(env, args[1], expected, sizeof(expected), &expected_len) != napi_ok ||
+        strspn(expected, "0123456789abcdef") != expected_len) return error(env, "Invalid node list request");
+    return owned_json(env, cn_node_list_json(request, length,
+        expected_len ? (const uint8_t *)expected : NULL, expected_len));
+}
 static napi_value module_library(napi_env env, napi_callback_info info) {
     return module_request(env, info, false);
 }
@@ -312,6 +327,43 @@ static napi_value settings_folder(napi_env env, napi_callback_info info) {
     return file_identity(env, &st);
 }
 
+static bool write_all(int fd, const uint8_t *bytes, size_t length) {
+    while (length) {
+        ssize_t written = write(fd, bytes, length);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) return false;
+        bytes += written;
+        length -= (size_t)written;
+    }
+    return fsync(fd) == 0;
+}
+
+// Borrow a picker directory descriptor. A save picker may open an existing
+// empty file; only exclusive creation can distinguish that from a new one.
+static napi_value publish_nodes(napi_env env, napi_callback_info info) {
+    napi_value args[4], result;
+    size_t count = 4, length;
+    double directory;
+    char name[256];
+    void *bytes;
+    struct stat st;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 3 ||
+        napi_get_value_double(env, args[0], &directory) != napi_ok || !(directory >= 0 && directory <= INT32_MAX) ||
+        (int32_t)directory != directory || fstat((int)directory, &st) != 0 || !S_ISDIR(st.st_mode) ||
+        !read_string(env, args[1], name, sizeof(name)) || name[0] == '.' || strchr(name, '/') || strchr(name, '\\') ||
+        !profile_arg(env, args[2], &bytes, &length)) return error(env, "Invalid node list destination");
+    int fd = openat((int)directory, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return error(env, "Cannot create node list");
+    bool saved = write_all(fd, bytes, length);
+    if (!saved) {
+        // Never unlink a different entry if the selected folder changed while writing.
+        struct stat target;
+        if (fstat(fd, &st) == 0 && fstatat((int)directory, name, &target, AT_SYMLINK_NOFOLLOW) == 0 &&
+            st.st_dev == target.st_dev && st.st_ino == target.st_ino) unlinkat((int)directory, name, 0);
+    }
+    if (close(fd) != 0 || !saved) return error(env, "Cannot write node list");
+    return napi_get_undefined(env, &result) == napi_ok ? result : NULL;
+}
 // The caller holds the settings lock. Keep the temporary file, rename and
 // cleanup relative to the same verified private directory, even if moved.
 static bool write_settings(int dir, const uint8_t *bytes, size_t length) {
@@ -321,15 +373,8 @@ static bool write_settings(int dir, const uint8_t *bytes, size_t length) {
     int n = snprintf(temp, sizeof(temp), ".preferences-%jd-%ld.tmp", (intmax_t)now.tv_sec, now.tv_nsec);
     if (n <= 0 || (size_t)n >= sizeof(temp)) return false;
     int fd = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0) return false;
-    while (length) {
-        ssize_t written = write(fd, bytes, length);
-        if (written < 0 && errno == EINTR) continue;
-        if (written <= 0) break;
-        bytes += written;
-        length -= (size_t)written;
-    }
-    bool ok = !length && fsync(fd) == 0;
+     if (fd < 0) return false;
+     bool ok = write_all(fd, bytes, length);
     if (close(fd) == 0 && ok && renameat(dir, temp, dir, "dns-settings.json") == 0) return true;
     unlinkat(dir, temp, 0);
     return false;
@@ -568,6 +613,8 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "saveProfile", .method = save_profile },
         { .utf8name = "moduleLibrary", .method = module_library },
         { .utf8name = "moduleRemote", .method = module_remote },
+        { .utf8name = "nodeList", .method = node_list },
+        { .utf8name = "publishNodes", .method = publish_nodes },
         { .utf8name = "syncProfile", .method = sync_profile },
         { .utf8name = "syncPreferences", .method = sync_preferences },
         { .utf8name = "profileBackup", .method = profile_backup },

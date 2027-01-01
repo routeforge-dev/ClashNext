@@ -7,6 +7,52 @@ import core from 'libclashnext.so';
 import { decodeText, encodeText, hashText, moduleProfile, readBoundedFile, readProfile, replaceFile, revisionOf } from './Profile';
 import { SyncFiles, syncStatus } from './SyncSlot';
 import { reviewRewrites } from './SourceEdit';
+import { NodeInput, NodeReply } from './NodeLists';
+
+@Concurrent
+export function readNodesWorker(uri: string, limit: number): NodeInput {
+  if (!uri.startsWith('file://')) throw new Error('invalid document');
+  const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+  try {
+    const stat = fs.statSync(file.fd);
+    if (!stat.isFile()) throw new Error('invalid document');
+    const data = readBoundedFile(file.fd, stat.size, limit);
+    try {
+      return { text: decodeText(data), bytes: data.byteLength };
+    } finally {
+      new Uint8Array(data).fill(0);
+    }
+  } finally {
+    fs.closeSync(file);
+  }
+}
+
+@Concurrent
+export function nodeListWorker(request: string, expected: string): NodeReply {
+  const bytes = encodeText(request);
+  try {
+    return JSON.parse(core.nodeList(bytes, expected)) as NodeReply;
+  } finally {
+    new Uint8Array(bytes).fill(0);
+  }
+}
+
+@Concurrent
+export function writeNodesWorker(uri: string, name: string, document: string, size: number): void {
+  if (!uri.startsWith('file://')) throw new Error('invalid folder');
+  const directory = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+  try {
+    const bytes = encodeText(document);
+    try {
+      if (bytes.byteLength !== size || taskpool.Task.isCanceled()) throw new Error('invalid document');
+      core.publishNodes(directory.fd, name, bytes);
+    } finally {
+      new Uint8Array(bytes).fill(0);
+    }
+  } finally {
+    fs.closeSync(directory);
+  }
+}
 
 @Concurrent
 export function certificateWorker(filesDir: string, request: string, opened: number): string {
