@@ -60,6 +60,47 @@ final class MacMenuTests: XCTestCase {
     }
 
     @MainActor
+    func testEmptyNodeConversionReturnsToSubscriptions() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        for (theme, appearance) in [("light", "浅色"), ("dark", "深色")] {
+            app.launchArguments = ["-client.appearance", appearance, "--temporary-subscriptions-test"]
+            app.launch()
+            defer { app.terminate() }
+            let rail = app.scrollViews["主导航"].firstMatch
+            let subscriptions = rail.buttons["订阅"].firstMatch
+            XCTAssertTrue(subscriptions.waitForExistence(timeout: 10))
+            if !subscriptions.isHittable { rail.scroll(byDeltaX: 0, deltaY: -300) }
+            XCTAssertTrue(subscriptions.isHittable)
+            subscriptions.click()
+            let sources = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'subscription-source-'"))
+            let convert = app.buttons["subscriptions-convert"].firstMatch
+            XCTAssertTrue(convert.waitForExistence(timeout: 5))
+            XCTAssertTrue(convert.isEnabled && convert.isHittable)
+            XCTAssertEqual(sources.count, 0)
+            convert.click()
+            let addList = app.buttons["node-conversion-add"].firstMatch
+            XCTAssertTrue(addList.waitForExistence(timeout: 5))
+            XCTAssertTrue(addList.isEnabled && addList.isHittable)
+            let window = app.windows.containing(.button, identifier: "node-conversion-add").firstMatch
+            capture(window.screenshot(), "node-conversion-" + theme)
+            let preview = app.buttons["node-conversion-preview"].firstMatch
+            XCTAssertTrue(preview.exists)
+            XCTAssertFalse(preview.isEnabled)
+            XCTAssertFalse(app.buttons["选择本地导出文件夹…"].exists)
+            XCTAssertFalse(app.buttons["node-conversion-confirm"].exists)
+            let close = app.buttons["关闭节点转换"].firstMatch
+            XCTAssertTrue(close.isHittable)
+            close.click()
+            XCTAssertTrue(addList.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(convert.waitForExistence(timeout: 5))
+            XCTAssertTrue(convert.isEnabled && convert.isHittable)
+            XCTAssertEqual(sources.count, 0)
+            print("CN_MAC_NODE_CONVERSION_EMPTY_UI_OK \(theme)")
+        }
+    }
+
+    @MainActor
     func testWrappedNodeTilesKeepTheirFullNameAndSelectTheRightReadout() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

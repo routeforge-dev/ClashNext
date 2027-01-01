@@ -6,6 +6,165 @@ import XCTest
 @testable import ClashNext_iOS
 #endif
 
+// Shared by the iOS EditorTests and macOS MacPreferenceTests host bundles.
+final class NodeListConversionTests: XCTestCase {
+    private func directory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    @MainActor
+    func testRedactedPreviewThenConfirmedExportUsesReviewedBytes() async throws {
+        let folder = try directory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = folder.appendingPathComponent("one.txt")
+        let second = folder.appendingPathComponent("two.txt")
+        let west = "socks5://demo:fixture-private@west.example:1080#West"
+        try Data("\(west)\nhttp://unused.example:8080#Skip".utf8).write(to: first)
+        try Data("http://east.example:8080#East\n\(west)".utf8).write(to: second)
+        let session = NodeListConversion()
+        session.append([first])
+        await session.operation?.value
+        session.append([second])
+        await session.operation?.value
+        session.options.to = .singbox
+        session.options.sort = true
+        session.options.deduplicate = true
+        session.options.filter = "^(West|East|Skip)$"
+        session.options.exclude = "Skip"
+        session.preview()
+        await session.operation?.value
+        let summary = try XCTUnwrap(session.summary)
+        XCTAssertEqual(summary.sources, 2)
+        XCTAssertEqual(summary.nodes, 2)
+        XCTAssertEqual(summary.filtered, 1)
+        XCTAssertEqual(summary.duplicates, 1)
+        let visible = String(describing: summary) + session.message
+        for secret in ["fixture-private", "west.example", "West", "revision", "document"] {
+            XCTAssertFalse(visible.contains(secret))
+        }
+        let output = folder.appendingPathComponent("nodes.json")
+        session.selectFolder(folder)
+        XCTAssertTrue(session.awaitingConfirmation)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        try Data("http://changed.example:8080#Changed".utf8).write(to: first)
+        session.confirmExport()
+        await session.operation?.value
+        XCTAssertNil(session.summary)
+        let data = try Data(contentsOf: output)
+        XCTAssertEqual(data.count, summary.bytes)
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let nodes = try XCTUnwrap(json?["outbounds"] as? [[String: Any]])
+        XCTAssertEqual(nodes.compactMap { $0["tag"] as? String }, ["East", "West"])
+        XCTAssertTrue(nodes.last?["password"] as? String == "fixture-private")
+        XCTAssertTrue(nodes.last?["server"] as? String == "west.example")
+    }
+
+    @MainActor
+    func testEditReorderRemovalAndCancellationDiscardApproval() async throws {
+        let folder = try directory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = folder.appendingPathComponent("one.txt")
+        let second = folder.appendingPathComponent("two.txt")
+        try Data(Data("http://west.example:8080#West".utf8).base64EncodedString().utf8).write(to: first)
+        try Data("http://east.example:8080#East".utf8).write(to: second)
+        let session = NodeListConversion()
+        session.append([first, second])
+        await session.operation?.value
+        let edits: [@MainActor () -> Void] = [
+            { session.options.filter = ".*" }, { session.options.exclude = "Skip" },
+            { session.options.sort.toggle() }, { session.options.deduplicate.toggle() },
+            { session.options.to = .singbox }, { session.options.name = "selected" },
+            { session.move(1, by: -1) }, { session.remove(0) },
+            { session.selectFolder(nil) }, { session.cancel() }, { session.options.from = .clash }
+        ]
+        for edit in edits {
+            session.preview()
+            await session.operation?.value
+            session.selectFolder(folder)
+            XCTAssertTrue(session.awaitingConfirmation)
+            edit()
+            XCTAssertNil(session.summary)
+            XCTAssertFalse(session.awaitingConfirmation)
+            session.confirmExport()
+            await session.operation?.value
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 2)
+        }
+        session.options.from = .uri
+        session.preview()
+        let pending = session.operation
+        session.clear()
+        await pending?.value
+        XCTAssertNil(session.summary)
+        XCTAssertTrue(session.sources.isEmpty)
+    }
+
+    @MainActor
+    func testInvalidAppendDoesNotKeepApprovalOrPartOfTheBatch() async throws {
+        let folder = try directory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let input = folder.appendingPathComponent("input.json")
+        let invalid = folder.appendingPathComponent("invalid.txt")
+        let json = #"{"outbounds":[{"type":"http","tag":"A","server":"edge.example","server_port":8080}]}"#
+        try Data(json.utf8).write(to: input)
+        try Data([0xff]).write(to: invalid)
+        let session = NodeListConversion()
+        session.options.from = .singbox
+        session.append([input])
+        await session.operation?.value
+        session.preview()
+        await session.operation?.value
+        session.selectFolder(folder)
+        XCTAssertTrue(session.awaitingConfirmation)
+        session.append([input, invalid])
+        await session.operation?.value
+        XCTAssertNil(session.summary)
+        XCTAssertFalse(session.awaitingConfirmation)
+        XCTAssertEqual(session.sources.count, 1)
+        XCTAssertTrue(session.message.contains("UTF-8"))
+    }
+
+    @MainActor
+    func testRefusesOriginalAndExistingOutputAndRedactsBadLine() async throws {
+        let folder = try directory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let input = folder.appendingPathComponent("source.yaml")
+        let existing = folder.appendingPathComponent("existing.yaml")
+        let original = Data("A=http,edge.example,8080".utf8)
+        let sentinel = Data("untouched".utf8)
+        try original.write(to: input)
+        try sentinel.write(to: existing)
+        let session = NodeListConversion()
+        session.options.from = .surge
+        session.append([input])
+        await session.operation?.value
+        for name in ["source", "existing"] {
+            session.options.name = name
+            session.preview()
+            await session.operation?.value
+            session.selectFolder(folder)
+            session.confirmExport()
+            await session.operation?.value
+            XCTAssertTrue(session.message.contains("未覆盖"))
+            XCTAssertNil(session.summary)
+        }
+        XCTAssertTrue(try Data(contentsOf: input) == original)
+        XCTAssertTrue(try Data(contentsOf: existing) == sentinel)
+        session.clear()
+        session.options.from = .uri
+        try Data("\ntrojan://fixture-private@edge.example:443?unknown=1".utf8).write(to: input)
+        session.append([input])
+        await session.operation?.value
+        session.preview()
+        await session.operation?.value
+        XCTAssertNil(session.summary)
+        XCTAssertTrue(session.message.contains("列表 1 第 2 行"))
+        XCTAssertFalse(session.message.contains("fixture-private"))
+        XCTAssertFalse(session.message.contains("edge.example"))
+    }
+}
+
 struct DesktopPreferenceExports: Decodable {
     struct Sample: Decodable {
         let selected: RuntimeSettings
