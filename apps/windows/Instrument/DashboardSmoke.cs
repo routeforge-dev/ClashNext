@@ -1254,8 +1254,56 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task CaptureUnconfigured(string theme, string commit, string directory)
+    private async Task ExerciseEmptyNodeConversion(string theme, string commit, string output)
     {
+        if (profilePath != null || runtime.Running || subscriptions.Count != 0 || !string.IsNullOrEmpty(SourceUrl.Password))
+            throw new InvalidDataException("Node conversion capture requires an unconfigured console");
+        var entry = DialogButton(SubscriptionPanel, "节点转换…") ?? throw new InvalidDataException("Missing node conversion entry");
+        await WaitForLayout(entry);
+        await Capture(Surface, "node-conversion-entry", theme, commit, output, ready: (frame, pixels) =>
+            PageHeadingVisible(frame, pixels) && PaintedRows(Surface, entry, entry.Foreground, 6, frame, pixels));
+        await InvokeReading(entry);
+        var dialog = nodeDialog ?? throw new InvalidDataException("Node conversion did not open");
+        await WaitForLayout(dialog);
+        Button Command(string label) => DialogButton(dialog, label) ?? throw new InvalidDataException($"Missing node conversion command: {label}");
+        var add = Command("添加列表…");
+        var preview = Command("预览");
+        var export = Command("导出…");
+        var close = Command("关闭");
+        await WaitForLayout(add);
+        await WaitForLayout(preview);
+        await WaitForLayout(export);
+        await WaitForLayout(close);
+        if (!Equals(dialog.Title, "节点转换") || dialog.XamlRoot != Surface.XamlRoot || dialog.ActualTheme != Surface.ActualTheme ||
+            dialog.DefaultButton != ContentDialogButton.Close || !close.IsEnabled || !add.IsEnabled ||
+            nodeConversion is not { Count: 0, Preview: null } || dialog.IsPrimaryButtonEnabled || preview.IsEnabled ||
+            dialog.IsSecondaryButtonEnabled || export.IsEnabled || Command("清空").IsEnabled || Command("移除").IsEnabled ||
+            Command("上移").IsEnabled || Command("下移").IsEnabled)
+            throw new InvalidDataException("Unsafe or unavailable empty node conversion commands");
+        var form = (StackPanel)((ScrollViewer)dialog.Content).Content;
+        var options = (StackPanel)form.Children[0];
+        var formats = options.Children.OfType<ComboBox>();
+        if (!formats.Any(c => c is { Header: "来源格式（所有列表相同）", IsEnabled: true, SelectedItem: "URI 列表（含 Base64）" }) ||
+            !formats.Any(c => c is { Header: "目标格式", IsEnabled: true, SelectedItem: "Clash YAML" }) ||
+            !formats.Any(c => c is { Header: "来源顺序", Visibility: Visibility.Collapsed, SelectedIndex: -1 }) ||
+            !options.Children.OfType<TextBox>().Where(t => t.IsEnabled && t.Text == "").Select(t => t.Header)
+                .SequenceEqual(new object[] { "只包含名称（可选正则）", "排除名称（可选正则）" }) ||
+            !options.Children.OfType<CheckBox>().Where(c => c.IsEnabled && c.IsChecked == false).Select(c => c.Content)
+                .SequenceEqual(new object[] { "按节点名称排序", "去除完全相同的节点" }) ||
+            form.Children.Last().Visibility != Visibility.Collapsed)
+            throw new InvalidDataException("Missing conversion options or premature export approval");
+        await Capture(dialog, "node-conversion-empty", theme, commit, output);
+        await InvokeReading(close);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        while (nodeDialog != null) await Task.Delay(16, deadline.Token);
+        if (nodeConversion != null || currentPage != "subscriptions" || profilePath != null || runtime.Running || !entry.IsEnabled)
+            throw new InvalidDataException("Closing node conversion retained a session or changed the console");
+        Console.WriteLine($"node-conversion/{theme}: entry opened, empty preview and export disabled, closed without applying");
+    }
+
+    private async Task CaptureUnconfigured(string theme, string commit, string output)
+    {
+        string directory = Path.Combine(output, "ui-audit");
         if (ThemeChoice.SelectedIndex != 0 || Surface.RequestedTheme != ElementTheme.Default || tray.Root.RequestedTheme != ElementTheme.Default)
             throw new InvalidDataException("First launch must follow the system");
         int requested = theme switch { "light" => 1, "dark" => 2, _ => throw new ArgumentException(nameof(theme)) };
@@ -1290,6 +1338,7 @@ public sealed partial class MainWindow
             AssertInk(Heading.Foreground, DestinationInk(id), id);
             AssertInk(PageLabel.Foreground, Heading.Foreground, PageLabel.Text);
             if (id == "policies") await Capture(Surface, "navigation-empty", theme, commit, directory);
+            if (id == "subscriptions") await ExerciseEmptyNodeConversion(theme, commit, output);
             await ActivateReading(destinations["overview"]);
         }
         tray.ShowAtTray();
