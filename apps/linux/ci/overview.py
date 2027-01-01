@@ -298,7 +298,15 @@ def exercise(window, directory, theme, state):
         def button(frame, x, label, *, required=False):
             # Sample inside the rounded end, then match the actual glyphs.
             candidates = []
+            end = x + 14*len(label) + 46
             for y in bands(frame, x+9, chip):
+                # A short label can match the first two glyphs of a format or
+                # sort plate. Require the trailing dot and gap of the full button.
+                if pixels(frame, (end+1, y-3, end+5, y+3), panel, 3) != 24:
+                    continue
+                dot = (end-17, y-1, end-13, y+2)
+                if not any(pixels(frame, dot, color, 12) >= 9 for color in (body, quiet)):
+                    continue
                 try:
                     caption(frame.crop((x+14, y-11, x+18+14*len(label), y+11)), chip, label, 14)
                 except AssertionError as error:
@@ -319,7 +327,8 @@ def exercise(window, directory, theme, state):
         top = button(form, back, '返回订阅')
         add = button(form, back, '添加列表', required=True)
         bottom = button(form, preview, '预览转换', required=True)
-        assert button(form, left, '清空', required=True) == bottom, 'misaligned converter controls'
+        clear = button(form, left, '清空', required=True)
+        assert clear == bottom, f'misaligned converter controls: clear={clear}, preview={bottom}'
         assert top-22 >= 80 and bottom+38 < dock, 'converter clipped by header or command dock'
         caption(form.crop((left-2, top-2, left+82, top+21)), panel, '节点转换', 20)
 
