@@ -1,3 +1,5 @@
+#[cfg(not(target_os = "ios"))]
+mod conversion_ui;
 mod cui;
 mod doctor;
 mod live_cli;
@@ -67,7 +69,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Update or list subscription providers.
+    /// Convert local node lists, update or list subscription providers.
     #[command(subcommand)]
     Sub(sub::Action),
     /// Inspect Surge `.sgmodule` / Egern modules or apply them to a profile.
@@ -131,13 +133,13 @@ enum Command {
     /// Interactive fuzzy group & outbound selector (`Enter` switches and confirms, `Esc` cancels).
     #[command(
         before_help = "// CLASHNEXT   /   NODES",
-        after_help = "// PICK   Tab: groups/nodes   /: filter   Ctrl+U: clear   t: probe   F2: rules\n// APPLY  Enter: switch   Esc: cancel   F6: temporary mode   F7/F8: review mode/selection before saving"
+        after_help = "// PICK   Tab: groups/nodes   /: filter   Ctrl+U: clear   t: probe   F2: rules   F9: convert nodes\n// APPLY  Enter: switch   Esc: cancel   F6: temporary mode   F7/F8: review mode/selection before saving"
     )]
     Cui(cui::CuiArgs),
     /// Full-screen real-time signal console (`ratatui` + `crossterm`).
     #[command(
         before_help = "// CLASHNEXT   /   LIVE",
-        after_help = "// MOVE   1-6 or Tab/Shift+Tab: pages   h/l: focus   j/k: move   q: quit\n// ROUTE  /: filter   s: sort   t: trace or probe   F6: temporary mode   F7/F8: review mode/selection before saving"
+        after_help = "// MOVE   1-6 or Tab/Shift+Tab: pages   h/l: focus   j/k: move   F9: convert nodes   q: quit\n// ROUTE  /: filter   s: sort   t: trace or probe   F6: temporary mode   F7/F8: review mode/selection before saving"
     )]
     Tui(tui::TuiArgs),
     /// Serve profile DNS or query a resolver.

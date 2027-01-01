@@ -24,6 +24,55 @@ pub(crate) fn json_result(
         .unwrap_or(ptr::null_mut())
 }
 
+/// Offline node-list review. Only the reviewed revision may return credentials.
+/// # Safety
+/// Non-null buffers must be readable for the indicated lengths.
+#[no_mangle]
+pub unsafe extern "C" fn cn_node_list_json(
+    request: *const u8, len: usize, expected: *const u8, expected_len: usize,
+) -> *mut c_char {
+    json_result(|| {
+        if request.is_null() || !(1..=cn_client::node_list::REQUEST_LIMIT).contains(&len) { return None; }
+        let revision = match (expected.is_null(), expected_len) {
+            (true, 0) => None,
+            (false, 64) => Some(str::from_utf8(unsafe { slice::from_raw_parts(expected, 64) }).ok()?),
+            _ => return None,
+        };
+        Some(cn_client::node_list::request(unsafe { slice::from_raw_parts(request, len) }, revision))
+    })
+}
+
+#[test]
+fn node_list_review_hides_secrets_and_binds_selection_and_credentials() {
+    let call = |raw: &[u8], revision: Option<&str>| unsafe {
+        let (p, n) = revision.map_or((ptr::null(), 0), |s| (s.as_ptr(), s.len()));
+        let reply = cn_node_list_json(raw.as_ptr(), raw.len(), p, n);
+        assert!(!reply.is_null());
+        let value: Value = serde_json::from_slice(std::ffi::CStr::from_ptr(reply).to_bytes()).unwrap();
+        cn_json_free(reply);
+        value
+    };
+    let raw = br#"{"from":"uri-list","to":"clash","inputs":["http://user:private@node.test:8080"]}"#;
+    let preview = call(raw, None);
+    assert_eq!(preview["status"], "preview");
+    assert_eq!(preview["nodes"], 1);
+    for s in ["document", "private", "node.test", "user"] { assert!(!preview.to_string().contains(s)); }
+    let revision = Some(preview["revision"].as_str().unwrap());
+    let original = str::from_utf8(raw).unwrap();
+    for edited in [original.replace("clash", "singbox"), original.replace("private", "changed")] {
+        assert_eq!(call(edited.as_bytes(), revision), json!({"status":"conflict"}));
+    }
+    let rendered = call(raw, revision);
+    assert_eq!(rendered["status"], "rendered");
+    assert!(rendered["document"].as_str().unwrap().contains("node.test"));
+    // An undecodable Base64 envelope has no decoded line number. A literal
+    // URI, including an unsupported scheme, has a physical source line.
+    assert_eq!(call(br#"{"from":"uri-list","to":"clash","inputs":["\nwrong"]}"#, None),
+        json!({"status":"invalid","reason":"input","input":1}));
+    assert_eq!(call(br#"{"from":"uri-list","to":"clash","inputs":["\nunknown://private@node.test:80"]}"#, None),
+        json!({"status":"invalid","reason":"link","input":1,"line":2}));
+}
+
 /// # Safety
 /// Both buffers must remain readable for the supplied lengths. The host must choose
 /// a dedicated private directory outside backups and subscription storage.

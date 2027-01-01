@@ -35,7 +35,7 @@ fn decoded(s: &str) -> Option<String> {
     (!text.chars().any(char::is_control)).then(|| text.into_owned())
 }
 
-fn link(line: &str, index: usize) -> Option<Mapping> {
+fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
     if line.len() > 16384
         || line
             .chars()
@@ -45,6 +45,25 @@ fn link(line: &str, index: usize) -> Option<Mapping> {
     }
     if let Some(data) = line.strip_prefix("vmess://").filter(|s| !s.contains('@')) {
         let v: serde_json::Value = serde_json::from_str(&decode64(data)?).ok()?;
+        // Provider compatibility permits extra VMess metadata. Conversion may not
+        // promise a faithful re-export when the importer does not model a field.
+        if converting {
+            let fields = v.as_object()?;
+            for (k, value) in fields {
+                match k.as_str() {
+                    "ps" | "net" | "tls" if value.is_string() => (),
+                    "add" | "port" | "id" => (),
+                    "aid" if value.as_u64().is_some_and(|n| n <= u16::MAX as u64)
+                        || value.as_str().is_some_and(|s| s.parse::<u16>().is_ok()) => (),
+                    "v" if value == "2" || value == 2 => (),
+                    "type" if value == "none" || value == "" => (),
+                    "scy" if value == "auto" => (),
+                    "path" | "host" if value == "" || (v["net"] == "ws" && value.is_string()) => (),
+                    "sni" if value == "" || (v["tls"] == "tls" && value.is_string()) => (),
+                    _ => return None,
+                }
+            }
+        }
         let num = |key: &str| {
             v[key]
                 .as_str()
@@ -216,6 +235,10 @@ fn link(line: &str, index: usize) -> Option<Mapping> {
 
 /// Imports literal share links or a Base64-wrapped newline-delimited UTF-8 list.
 pub fn import_subscription(input: &str) -> Result<Vec<OutboundNode>, ImportError> {
+    parse_links(input, false)
+}
+
+pub(crate) fn parse_links(input: &str, converting: bool) -> Result<Vec<OutboundNode>, ImportError> {
     let invalid = |reason| ImportError {
         path: "subscription".into(),
         reason,
@@ -223,10 +246,11 @@ pub fn import_subscription(input: &str) -> Result<Vec<OutboundNode>, ImportError
     if input.len() > LIMIT {
         return Err(invalid("subscription too large"));
     }
-    let input = input.trim();
     let decoded_list;
     let list = if input.contains("://") {
-        input
+        // Conversion errors refer to physical source lines, including leading blanks.
+        // Preserve generated provider names for existing cached subscriptions.
+        if converting { input } else { input.trim() }
     } else {
         let compact: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
         decoded_list = decode64(&compact).ok_or_else(|| invalid("invalid Base64 or UTF-8"))?;
@@ -238,7 +262,7 @@ pub fn import_subscription(input: &str) -> Result<Vec<OutboundNode>, ImportError
         if line.is_empty() {
             continue;
         }
-        nodes.push(Value::Mapping(link(line, i).ok_or_else(|| {
+        nodes.push(Value::Mapping(link(line, i, converting).ok_or_else(|| {
             ImportError {
                 path: format!("subscription line {}", i + 1),
                 reason: "invalid or unsupported share link",

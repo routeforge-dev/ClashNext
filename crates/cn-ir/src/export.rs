@@ -491,7 +491,7 @@ fn export_shadowtls_plugin_opts(
     Ok(out)
 }
 
-fn export_clash_node(node: &OutboundNode, index: usize) -> Result<Mapping, ExportError> {
+pub(crate) fn export_clash_node(node: &OutboundNode, index: usize) -> Result<Mapping, ExportError> {
     let prefix = format!("proxies[{index}]");
     let mut m = Mapping::new();
     put(&mut m, "name", node.name.clone());

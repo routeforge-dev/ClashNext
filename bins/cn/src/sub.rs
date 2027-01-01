@@ -15,6 +15,21 @@ use std::{
 
 #[derive(Subcommand)]
 pub(crate) enum Action {
+    /// Convert local node lists offline. Preview prints counts only; output must be a new private file.
+    Convert {
+        #[command(flatten)]
+        list: ListJob,
+        #[arg(long, conflicts_with = "output", required_unless_present = "output")]
+        preview: bool,
+        /// Contains node credentials. Never replaces an existing file.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Private host protocol. Reads a node-list request from stdin. Confirmed output contains credentials.
+    Render {
+        #[arg(long)]
+        expect_revision: Option<String>,
+    },
     /// Fetch subscriptions directly and atomically replace validated caches.
     Update {
         #[arg(long)]
@@ -31,6 +46,56 @@ pub(crate) enum Action {
         #[arg(long)]
         state_dir: PathBuf,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum ListSource { UriList, Clash, SurgeList, Singbox }
+
+#[derive(clap::Args)]
+pub(crate) struct ListJob {
+    #[arg(long, value_enum)]
+    pub from: ListSource,
+    #[arg(long, value_enum)]
+    pub to: super::OutputFormat,
+    /// Repeat for more sources of the same format, in merge order.
+    #[arg(long, required = true)]
+    pub input: Vec<PathBuf>,
+    /// Keep names matching this regular expression.
+    #[arg(long)]
+    pub filter: Option<String>,
+    /// Exclude matching names after inclusion.
+    #[arg(long)]
+    pub exclude: Option<String>,
+    /// Remove identical nodes across sources. Conflicting names always fail.
+    #[arg(long)]
+    pub deduplicate: bool,
+    /// Sort retained nodes by name instead of source order.
+    #[arg(long)]
+    pub sort: bool,
+}
+
+impl ListJob {
+    pub fn render(&self) -> Result<cn_ir::node_list::Converted, String> {
+        use cn_ir::{model::ProxyProviderFormat as Format, node_list::{Conversion, Target}};
+        let from = match self.from {
+            ListSource::UriList => Format::UriList,
+            ListSource::Clash => Format::Clash,
+            ListSource::SurgeList => Format::SurgeList,
+            ListSource::Singbox => Format::SingBox,
+        };
+        let target = match self.to {
+            super::OutputFormat::Clash => Target::Clash,
+            super::OutputFormat::Singbox => Target::SingBox,
+        };
+        let mut conversion = Conversion::new(self.filter.as_deref(), self.exclude.as_deref(), self.deduplicate)
+            .map_err(|e| e.to_string())?;
+        for path in &self.input {
+            let bytes = crate::sync_cli::read_document(path, conversion.remaining_bytes() as u64)?;
+            let text = std::str::from_utf8(&bytes).map_err(|_| "node list is not UTF-8")?;
+            conversion = conversion.add(from, text).map_err(|e| e.to_string())?;
+        }
+        conversion.finish(target, self.sort).map_err(|e| e.to_string())
+    }
 }
 
 fn report(name: &str, meta: Option<&Metadata>, failure: Option<&RefreshFailure>) -> Value {
@@ -98,6 +163,27 @@ fn list(state: &Path) -> Result<Value, String> {
 
 pub(crate) fn run(action: Action) -> Result<Value, String> {
     match action {
+        Action::Convert { list, output, .. } => {
+            let result = list.render()?;
+            if let Some(path) = &output {
+                crate::sync_cli::publish_document(path, result.document.as_bytes(), crate::parent_id(path)
+                    .map_err(|_| "cannot identify output directory")?)?;
+            }
+            Ok(json!({"status":if output.is_some() {"saved"} else {"preview"},
+                "sources":list.input.len(), "nodes":result.nodes, "filtered":result.filtered,
+                "duplicates":result.duplicates, "bytes":result.document.len()}))
+        }
+        Action::Render { expect_revision } => {
+            use cn_client::node_list::{request, REQUEST_LIMIT};
+            let mut bytes = zeroize::Zeroizing::new(Vec::new());
+            std::io::stdin().lock().take(REQUEST_LIMIT as u64 + 1).read_to_end(&mut bytes)
+                .map_err(|_| "cannot read private node-list request")?;
+            let reply = request(&bytes, expect_revision.as_deref());
+            if reply["status"] == "rendered" && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                return Err("confirmed node-list output requires a private pipe".into());
+            }
+            Ok(reply)
+        }
         Action::List { state_dir } => list(&state_dir),
         Action::Update {
             profile,

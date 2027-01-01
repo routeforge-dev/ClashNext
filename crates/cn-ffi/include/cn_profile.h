@@ -41,6 +41,12 @@ char *cn_module_remote_json(const uint8_t *dir, size_t dir_len,
                             const uint8_t *operation, size_t op_len,
                             const uint8_t *expected, size_t expected_len);
 
+/* Offline node lists: 1..16 MiB UTF-8 request, NULL/0 for preview or the
+ * exact preview's 64-byte revision to render. The rendered document contains
+ * credentials. Never log either buffer. Free results with cn_json_free. */
+char *cn_node_list_json(const uint8_t *request, size_t len,
+                        const uint8_t *expected, size_t expected_len);
+
 /* Pure composition. Pass a UTF-8 flat settings object (<=64 KiB). The profile
  * returned in the owned JSON can contain secrets; never log or sync it. Free
  * with cn_json_free. Always use the returned format with the resulting bytes.
