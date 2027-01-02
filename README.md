@@ -114,7 +114,7 @@ Choose **节点转换** under subscriptions or profiles, or open `cn cui --conve
 cn sub convert --from auto --input nodes.txt --input proxies.yaml --to singbox --preview
 ```
 
-Preview reports counts only. In the CLI, replacing `--preview` with `--output new-nodes.json` reads the files again. Keep the inputs stable and choose a new file in a private directory: the result may contain plaintext credentials. Interactive clients export what you reviewed. See [formats, filters and limits](docs/FEATURE-PARITY.md).
+Preview returns counts and a private `revision`. Replace `--preview` with `--expect-revision REV --output new-nodes.json`, using that revision, to reject changed files or options. `--output` alone converts the current inputs without checking a previous review. Choose a new file in a private directory: the result may contain plaintext credentials. See [formats, filters and limits](docs/FEATURE-PARITY.md).
 
 ## Try the CLI
 

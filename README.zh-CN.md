@@ -126,7 +126,7 @@ Android 三张图来自不同操作时刻。桌面小组件显示切换前的「
 cn sub convert --from auto --input nodes.txt --input proxies.yaml --to singbox --preview
 ```
 
-预览只显示统计。命令行将 `--preview` 改成 `--output new-nodes.json` 时会重新读取文件，请确保输入没有变化。交互界面则按已审阅的内容导出。结果可能包含明文凭据，请在私有目录新建文件。详见[格式、筛选与大小限制](docs/FEATURE-PARITY.md)。
+预览返回统计和私有的 `revision`。确认时把 `--preview` 换成 `--expect-revision REV --output new-nodes.json`，用刚才的 `revision` 替换 `REV`。文件内容、顺序或转换选项变化时会拒绝导出。单独用 `--output` 仍按当前输入直接转换，不核对之前的预览。结果可能包含明文凭据，请在私有目录新建文件。详见[格式、筛选与大小限制](docs/FEATURE-PARITY.md)。
 
 ## 使用命令行
 

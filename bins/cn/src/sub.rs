@@ -1,5 +1,6 @@
 use super::{profile_dir, read_profile, Format};
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
+use ring::digest::{Context, SHA256};
 use cn_client::providers::{redacted_source, update, Metadata, RefreshFailure};
 use cn_dataplane::runtime::ProxyRuntime;
 use cn_ir::model::ProxyProviderSpec;
@@ -15,7 +16,7 @@ use std::{
 
 #[derive(Subcommand)]
 pub(crate) enum Action {
-    /// Convert local node lists offline. Preview prints counts only; output must be a new private file.
+    /// Convert local node lists offline. Preview returns counts and a review revision, never nodes.
     Convert {
         #[command(flatten)]
         list: ListJob,
@@ -24,6 +25,9 @@ pub(crate) enum Action {
         /// Contains node credentials. Never replaces an existing file.
         #[arg(long)]
         output: Option<PathBuf>,
+        /// Require the same ordered inputs, conversion options and result as --preview.
+        #[arg(long, requires = "output", conflicts_with = "preview")]
+        expect_revision: Option<String>,
     },
     /// Private host protocol. Reads a node-list request from stdin. Confirmed output contains credentials.
     Render {
@@ -76,6 +80,27 @@ pub(crate) struct ListJob {
 
 impl ListJob {
     pub fn render(&self) -> Result<cn_ir::node_list::Converted, String> {
+        self.render_reviewed(None)
+    }
+
+    fn render_reviewed(&self, mut review: Option<&mut Context>) -> Result<cn_ir::node_list::Converted, String> {
+        // Length-prefix variable fields, including filtered-out input and file
+        // boundaries. Hash the buffers used below, not a second read of the paths.
+        fn field(ctx: &mut Context, bytes: &[u8]) {
+            ctx.update(&(bytes.len() as u64).to_be_bytes());
+            ctx.update(bytes);
+        }
+        if let Some(ctx) = review.as_deref_mut() {
+            ctx.update(b"cn-node-list-review-v1");
+            field(ctx, self.from.to_possible_value().unwrap().get_name().as_bytes());
+            field(ctx, self.to.to_possible_value().unwrap().get_name().as_bytes());
+            for pattern in [&self.filter, &self.exclude] {
+                ctx.update(&[pattern.is_some() as u8]);
+                if let Some(pattern) = pattern { field(ctx, pattern.as_bytes()); }
+            }
+            ctx.update(&[self.deduplicate as u8, self.sort as u8]);
+            ctx.update(&(self.input.len() as u64).to_be_bytes());
+        }
         use cn_ir::{model::ProxyProviderFormat as Format, node_list::{Conversion, Source, Target}};
         let from = match self.from {
             ListSource::UriList => Source::Fixed(Format::UriList),
@@ -93,9 +118,12 @@ impl ListJob {
         for path in &self.input {
             let bytes = crate::sync_cli::read_document(path, conversion.remaining_bytes() as u64)?;
             let text = std::str::from_utf8(&bytes).map_err(|_| "node list is not UTF-8")?;
+            if let Some(ctx) = review.as_deref_mut() { field(ctx, &bytes); }
             conversion = conversion.add(from.resolve(text), text).map_err(|e| e.to_string())?;
         }
-        conversion.finish(target, self.sort).map_err(|e| e.to_string())
+        let result = conversion.finish(target, self.sort).map_err(|e| e.to_string())?;
+        if let Some(ctx) = review { field(ctx, result.document.as_bytes()); }
+        Ok(result)
     }
 }
 
@@ -164,15 +192,22 @@ fn list(state: &Path) -> Result<Value, String> {
 
 pub(crate) fn run(action: Action) -> Result<Value, String> {
     match action {
-        Action::Convert { list, output, .. } => {
-            let result = list.render()?;
+        Action::Convert { list, output, preview, expect_revision } => {
+            let mut review = (preview || expect_revision.is_some()).then(|| Context::new(&SHA256));
+            let result = list.render_reviewed(review.as_mut())?;
+            let revision = review.map(|ctx| hex::encode(ctx.finish()));
+            if expect_revision.is_some() && expect_revision != revision {
+                return Err("node list review changed; preview again".into());
+            }
             if let Some(path) = &output {
                 crate::sync_cli::publish_document(path, result.document.as_bytes(), crate::parent_id(path)
                     .map_err(|_| "cannot identify output directory")?)?;
             }
-            Ok(json!({"status":if output.is_some() {"saved"} else {"preview"},
+            let mut report = json!({"status":if preview {"preview"} else {"saved"},
                 "sources":list.input.len(), "nodes":result.nodes, "filtered":result.filtered,
-                "duplicates":result.duplicates, "bytes":result.document.len()}))
+                "duplicates":result.duplicates, "bytes":result.document.len()});
+            if preview { report["revision"] = json!(revision); }
+            Ok(report)
         }
         Action::Render { expect_revision } => {
             use cn_client::node_list::{request, REQUEST_LIMIT};
