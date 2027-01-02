@@ -385,6 +385,7 @@ public sealed partial class MainWindow
         {
             nodePage = 0;
             CloseNodeConversion();
+            CloseDocumentReview();
             CloseDnsLab();
             LeaveTunCapture();
             if (currentPage == "test") HideMeasurementSecrets();
