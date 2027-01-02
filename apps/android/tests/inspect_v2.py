@@ -1017,8 +1017,15 @@ def exercise_managed_replacement(profile):
         adb('shell', 'settings', 'put', 'system', 'font_scale', '1.5')
         fixture.app('节点 1 · 策略组 2 · 规则 2')
         undo_review()
-        fixture.click('确认撤销编辑', scroll=True)
-        page_feedback('已撤销上次编辑，未改动原文件。下次连接时生效。')
+        # At 480 dpi the full 48 dp action must be visible, not only its text.
+        def undo_action(node):
+            if not conversion_button(node, '确认撤销编辑'):
+                return False
+            l, t, r, b = map(int, re.findall(r'\d+', node.get('bounds')))
+            return min(r - l, b - t) >= 48 * 3
+        fixture.tap(fixture.wait(undo_action, 'full-size offline undo', scroll=True))
+        # The completion receipt must return to view without a compensating swipe.
+        fixture.app('已撤销上次编辑，未改动原文件。下次连接时生效。')
         fixture.app('节点 1 · 策略组 2 · 规则 3')
         if private_file(managed) != second:
             raise RuntimeError('Offline undo changed the managed file')
