@@ -209,6 +209,11 @@ actor LocalRuntimeDriver {
         _ = cn_runtime_set_request_capture(handle, 0)
     }
 
+    func measure(_ request: MeasurementRequest, network: UUID) -> Data? {
+        guard let handle = OpaquePointer(bitPattern: handleAddr) else { return nil }
+        return NetworkEndpoint.local(handle).measure(request, network: network)
+    }
+
     func changeNetwork(_ action: NetworkAction, revision: UUID) -> (NetworkReading?, RuntimeSnapshotV2?) {
         guard let handle = OpaquePointer(bitPattern: handleAddr) else { return (nil, nil) }
         let result = NetworkReading.decode(NetworkEndpoint.local(handle).change(action, revision: revision))
@@ -1540,6 +1545,29 @@ final class ClashNextStore {
 
     var canChangeNetwork: Bool {
         canQueryDNS && !changingCapture && !changingNetwork && networkReading != nil
+    }
+
+    var measurementSession: MeasurementSession? {
+        guard canChangeNetwork, let network = networkReading, !network.kill_switch_tripped else { return nil }
+        return MeasurementSession(observer: captureObserver, network: network.revision, profile: sessionRevision,
+                                  tunnel: isSystemTunnelConnected)
+    }
+
+    func measure(_ request: MeasurementRequest, session: MeasurementSession) async -> Data? {
+        guard !Task.isCancelled, measurementSession == session else { return nil }
+        if request.op == .begin {
+            guard profileReadyToStart, request.all == true || request.target == "DIRECT" ||
+                    request.target.flatMap({ snapshot?.nodes[$0] }) != nil else { return nil }
+        }
+        let data: Data?
+        if session.tunnel {
+            guard let message = request.message(observer: session.observer, network: session.network) else { return nil }
+            data = await sendTunnelIPC(message)
+        } else {
+            data = await localDriver.measure(request, network: session.network)
+        }
+        guard !Task.isCancelled, measurementSession == session else { return nil }
+        return data
     }
 
     var canChangeProbes: Bool {

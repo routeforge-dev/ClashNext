@@ -8,19 +8,27 @@ struct NetworkTestPage: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "LOCAL TEST", section: .test, title: "隔离 DNS 自测")
-            Text("无需连接。比较 Redir-Host 和 Fake-IP 的应答与耗时，不联网、不抓包。")
-            Button("DNS 自测…") { testingDNS = true }
-                .buttonStyle(InstrumentButtonStyle(treatment: .primary))
-                .accessibilityIdentifier("test-dns")
+            InstrumentHeading(eyebrow: "NETWORK TESTS", section: .test, title: "连接与解析")
+            Text("测速要先连接并确认地址。隔离 DNS 自测比较两种解析模式，不联网、不抓包。")
+            InstrumentActionRow {
+                MeasurementButton(store: store)
+                Button("DNS 自测…") { testingDNS = true }
+                    .buttonStyle(InstrumentButtonStyle()).accessibilityIdentifier("test-dns")
+            }
         }
         .sheet(isPresented: $testingDNS) { DNSLabSheet(sample: false) }
         InstrumentPlane {
             InstrumentHeading(eyebrow: "ROUTING TESTS", section: .test, title: "路径与策略")
-            Text("追踪指定目标的匹配规则和出站链路，或查看自动组的探测与节点延迟。打开页面不会启动探测。")
+            if store.snapshot?.capabilities?.path_probe == true {
+                Text("在节点详情查看实测路径。路由追踪解释目标命中的规则和出站链路。")
+            } else {
+                Text("当前无逐跳探测权限或能力。可用路由追踪查看规则命中和出站链路，不代表物理路径。")
+            }
             InstrumentActionRow {
                 Button("路由追踪") { store.selectedSection = .advanced }
                     .buttonStyle(InstrumentButtonStyle()).accessibilityIdentifier("test-trace")
+                Button("节点路径") { store.selectedSection = .nodes }
+                    .buttonStyle(InstrumentButtonStyle()).accessibilityIdentifier("test-path")
                 Button("节点测速") { store.selectedSection = .speed }
                     .buttonStyle(InstrumentButtonStyle()).accessibilityIdentifier("test-speed")
                 Button("查看策略组") { store.selectedSection = .policies }

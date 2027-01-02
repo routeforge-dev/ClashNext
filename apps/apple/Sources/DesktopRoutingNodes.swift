@@ -430,6 +430,7 @@ struct RoutingNodeDetail: View {
                         }
                         LabeledContent("可用性", value: node.routingHealthLabel)
                         heading("01  主动测试")
+                        MeasurementButton(store: store, node: node.name)
                         LabeledContent("上次成功探测", value: snapshot.routingProbeTime(for: name))
                         if let via = node.dialer_proxy { LabeledContent("经由", value: via) }
                         heading("02  连接统计")
@@ -454,7 +455,11 @@ struct RoutingNodeDetail: View {
                         heading("05  网络路径")
                         if snapshot.capabilities?.path_probe == true, let path = node.path {
                             RoutingPathView(path: path, exit: exit, expanded: true)
-                        } else { LabeledContent("路径", value: "未探测") }
+                        } else if snapshot.capabilities?.path_probe == true {
+                            LabeledContent("路径", value: "未探测")
+                        } else {
+                            Text("当前连接未提供逐跳探测权限或能力。可在测试页使用路由追踪查看规则与出站链路，不能据此推断物理路径。")
+                        }
                         Text("所在策略组").font(InstrumentType.text(.subheadline).bold())
                         RoutingMembership(snapshot: snapshot, node: node)
                         Text("成功率 EWMA 取自真实连接，近期样本权重更高。建连失败不等于掉线，测速也不计入成功率。")

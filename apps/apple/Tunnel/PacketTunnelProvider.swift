@@ -53,6 +53,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var generation = UUID()
     private var capture = TunnelRequestCapture()
     private var captureExpiry: DispatchSourceTimer?
+    private var measurementExpiry: DispatchSourceTimer?
     private var headerExpiry: DispatchSourceTimer?
     private var buffer = [UInt8]()
 
@@ -365,6 +366,30 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 completionHandler(Self.jsonBytes(["status": "error", "error": ["category": "tunnel_not_running"]]))
                 return
             }
+            if op == MeasurementRequest.operation {
+                guard messageData.count <= 8192, self.timer != nil,
+                      let data = self.capture.measurementReply(payload, handle: handle) else {
+                    completionHandler(nil)
+                    return
+                }
+                // Only the host's private observer snapshots renew the session.
+                // Widget readouts and policy shortcuts cannot keep a test alive.
+                if self.measurementExpiry == nil, let page = MeasurementPage.decode(data), page.phase != .idle {
+                    let source = DispatchSource.makeTimerSource(queue: self.queue)
+                    let token = self.generation
+                    source.setEventHandler { [weak self] in
+                        guard let self, self.generation == token else { return }
+                        _ = NetworkEndpoint.tunnel(handle).discardMeasurements()
+                        self.measurementExpiry?.cancel()
+                        self.measurementExpiry = nil
+                    }
+                    self.measurementExpiry = source
+                    source.schedule(deadline: .now() + .seconds(15))
+                    source.resume()
+                }
+                completionHandler(data)
+                return
+            }
             if op == NetworkEndpoint.operation {
                 guard messageData.count <= 256, self.timer != nil else {
                     completionHandler(nil)
@@ -467,6 +492,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     guard let self, self.capture.ticket == ticket else { return }
                     _ = cn_tun_set_request_capture(handle, 0)
                     self.capture.discardHeaders(handle: handle)
+                    _ = NetworkEndpoint.tunnel(handle).discardMeasurements()
                     self.capture = TunnelRequestCapture()
                     self.captureExpiry?.cancel()
                     self.captureExpiry = nil
@@ -564,6 +590,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             captureExpiry = nil
         }
         captureExpiry?.schedule(deadline: .now() + .seconds(15))
+        measurementExpiry?.schedule(deadline: .now() + .seconds(15))
         return capture.snapshot(handle) ?? Self.jsonBytes(["status": "error"])
     }
 
@@ -677,6 +704,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         generation = UUID()
         headerExpiry?.cancel()
         headerExpiry = nil
+        measurementExpiry?.cancel()
+        measurementExpiry = nil
         captureExpiry?.cancel()
         captureExpiry = nil
         capture = TunnelRequestCapture()

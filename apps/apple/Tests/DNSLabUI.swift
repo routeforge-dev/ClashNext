@@ -120,8 +120,15 @@ extension XCTestCase {
         let entry = buttons["test-dns"].firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 10))
         XCTAssertTrue(entry.isEnabled && entry.isHittable)
-        for id in ["test-speed", "test-trace", "test-policies"] { XCTAssertTrue(buttons[id].firstMatch.isEnabled) }
+        for id in ["test-speed", "test-trace", "test-policies", "test-path"] { XCTAssertTrue(buttons[id].firstMatch.isEnabled) }
         XCTAssertFalse(buttons["capture-sample"].exists || buttons["tun-capture-start"].exists)
+        press("measure-open")
+        XCTAssertTrue(readings["measure-unavailable"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(buttons["measure-review"].exists || buttons["measure-confirm"].exists || buttons["measure-copy"].exists)
+        capture("measure-offline")
+        press("measure-close")
+        XCTAssertTrue(buttons["measure-close"].firstMatch.waitForNonExistence(timeout: 5))
+        print("CN_APPLE_MEASURE_UI_OFFLINE_REFUSED_OK")
         press("test-trace")
         XCTAssertTrue(buttons["run-trace-button"].firstMatch.waitForExistence(timeout: 5))
         #if os(macOS)
@@ -241,6 +248,15 @@ extension XCTestCase {
         press("工具")
         #endif
         XCTAssertTrue(app.buttons["test-dns"].firstMatch.waitForExistence(timeout: 5))
+        press("measure-open")
+        reading("measure-phase", "未测")
+        let review = app.buttons["measure-review"].firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        XCTAssertFalse(review.isEnabled)
+        XCTAssertFalse(app.buttons["measure-stop"].exists || app.buttons["measure-confirm"].exists)
+        press("measure-close")
+        XCTAssertTrue(app.buttons["measure-close"].firstMatch.waitForNonExistence(timeout: 5))
+        print("CN_APPLE_MEASURE_UI_LOCAL_NO_AUTO_START_OK")
         reading("session-probes-state", "仅本地端口 / 本次未授权")
         press("session-probes-start")
         XCTAssertTrue(app.buttons["仅本次开启"].firstMatch.waitForExistence(timeout: 5))

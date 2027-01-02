@@ -62,12 +62,16 @@ enum NetworkEndpoint {
         ["op": operation, "action": action.rawValue, "revision": revision.uuidString, "observer": observer.uuidString]
     }
 
-    private func invoke(_ request: Data) -> Data? {
-        let raw = request.withUnsafeBytes { bytes in
+    private func invoke(_ request: Data, measurement: Bool = false) -> Data? {
+        let raw: UnsafeMutablePointer<CChar>? = request.withUnsafeBytes { bytes in
             let pointer = bytes.bindMemory(to: UInt8.self).baseAddress
             switch self {
-            case .local(let handle): return cn_runtime_network_json(handle, pointer, bytes.count)
-            case .tunnel(let handle): return cn_tun_network_json(handle, pointer, bytes.count)
+            case .local(let handle):
+                if measurement { return cn_runtime_measurements_json(handle, pointer, bytes.count) }
+                return cn_runtime_network_json(handle, pointer, bytes.count)
+            case .tunnel(let handle):
+                if measurement { return cn_tun_measurements_json(handle, pointer, bytes.count) }
+                return cn_tun_network_json(handle, pointer, bytes.count)
             }
         }
         guard let raw else { return nil }
@@ -77,6 +81,43 @@ enum NetworkEndpoint {
     }
 
     func statusData() -> Data? { invoke(Self.status) }
+
+    /// A provider can outlive its observer. Clear also aborts the worker and
+    /// rotates the idle revision, invalidating any queued confirmation.
+    func discardMeasurements() -> Bool {
+        guard let before = MeasurementPage.decode(invoke(Self.status, measurement: true)),
+              let clear = MeasurementRequest(op: .clear, revision: before.revision).encoded(),
+              let after = MeasurementPage.decode(invoke(clear, measurement: true)) else { return false }
+        return after.phase == .idle && after.revision != before.revision
+    }
+
+    func measure(_ request: MeasurementRequest, network: UUID) -> Data? {
+        guard let bytes = request.encoded(), let before = NetworkReading.decode(statusData()), before.revision == network,
+              !before.kill_switch_tripped || request.op == .cancel || request.op == .clear else { return nil }
+        let response = invoke(bytes, measurement: true)
+        guard NetworkReading.decode(statusData()) == before else {
+            if request.op == .begin { _ = discardMeasurements() }
+            return nil
+        }
+        switch request.op {
+        case .status, .report: return response
+        case .begin, .cancel, .clear:
+            // A response to a mutation is not a readback. An immediate completion
+            // is valid, but a different generation or an unconfirmed stop is not.
+            guard let result = MeasurementPage.decode(response) else { return response }
+            let currentData = invoke(Self.status, measurement: true)
+            guard let current = MeasurementPage.decode(currentData), result.revision != request.revision,
+                  current.revision == result.revision, current.total == result.total,
+                  current.exit_requested == result.exit_requested, current.completed >= result.completed,
+                  (request.op == .begin && (current.phase == .running || current.phase == .complete))
+                    || (request.op == .cancel && current.phase == .cancelled)
+                    || (request.op == .clear && current.phase == .idle) else {
+                if request.op == .begin { _ = discardMeasurements() }
+                return nil
+            }
+            return currentData
+        }
+    }
 
     func change(_ action: NetworkAction, revision: UUID) -> Data? {
         guard let before = NetworkReading.decode(statusData()), before.revision == revision, action.allowed(in: before),

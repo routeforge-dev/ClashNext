@@ -551,6 +551,8 @@ struct DesktopSpeed: View {
     var body: some View {
         RoutingPage { viewport in
             InstrumentPlane {
+                MeasurementButton(store: store)
+                InstrumentRule()
                 SessionHealthProbes(store: store)
                 if let snapshot = store.snapshot {
                     Text("上次成功探测 │ \(snapshot.routingProbeTime())").font(InstrumentType.text(.caption).monospacedDigit())

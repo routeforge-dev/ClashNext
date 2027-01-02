@@ -409,13 +409,15 @@ extension InstrumentFormat {
         return "\(ms) ms"
     }
 
-    @MainActor
-    static func copyToClipboard(_ text: String) {
+    @MainActor @discardableResult
+    static func copyToClipboard(_ text: String) -> Bool {
         #if os(macOS)
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        return NSPasteboard.general.setString(text, forType: .string)
         #elseif os(iOS)
+        let before = UIPasteboard.general.changeCount
         UIPasteboard.general.string = text
+        return UIPasteboard.general.changeCount != before
         #endif
     }
 }
