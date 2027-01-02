@@ -23,6 +23,8 @@ TIMEOUT = 15.0
 F1 = b"\x1bOP"  # SS3, supported by xterm and ConPTY
 F9 = b"\x1b[20~"
 RECIPE = b"\x12"  # Ctrl+R
+TEMPLATE = b"\x14"  # Ctrl+T
+FULL_PROFILE = b"\x10"  # Ctrl+P
 F11 = b"\x1b[23~"
 NETWORK = b"\x05"  # Ctrl+E
 
@@ -932,6 +934,10 @@ def check_recipe(cn, root, ctrl_addr):
         try:
             press(None, home)
             press(F9, "Ctrl+R 处理链")
+            press(TEMPLATE, "// ARTIFACT")
+            press(b"\x1b", "Ctrl+P 完整配置转换")
+            press(FULL_PROFILE, "// PROFILE")
+            press(b"\x1b", "Ctrl+R 处理链")
             # Activate the old name sort first: it must not override explicit priority.
             press(str(source).encode() + b"\t" + str(output).encode() + b"\t" * 6 + b" ", "按名称")
             press(RECIPE + b"l" + path_key(recipe), "已加载处理链")
@@ -965,6 +971,141 @@ def check_recipe(cn, root, ctrl_addr):
         finally:
             panel.close()
         print(f"NODE_RECIPE {subcmd}: live F9, revoke, disable, clear, reload, step counts, approved bytes and F11 passed", flush=True)
+
+
+def check_document_tools(cn, root, subcmd):
+    """Exercise native forms with no controller. Only fixed labels and counts may leave the PTY."""
+    source = root / "hidden-input.test"
+    private = (str(root), source.name, "hidden-output", "doc-private.test", "HiddenGroup",
+               "HiddenNode", "HiddenModule", "doc-account", "doc-pass", "revision", "document")
+    cases = [
+        ("rule-set", "规则集", {"behavior": "classical", "format": "text", "rules": ["DOMAIN,doc-private.test"]}),
+        ("module", "模块", {"name": "HiddenModule", "hosts": {"doc-private.test": "192.0.2.55"},
+                            "rules": ["DOMAIN,doc-private.test,REJECT"]}),
+        ("subscription", "订阅配置 / Clash", {"selector": "HiddenGroup", "rules": ["MATCH,HiddenGroup"],
+            "nodes": {"from": "uri-list", "to": "clash",
+                      "inputs": ["socks5://doc-account:doc-pass@doc-private.test:1080#HiddenNode"]}}),
+        ("profile", "sing-box", None),
+    ]
+    for kind, label, fields in cases:
+        profile = kind == "profile"
+        cols, rows = (40, 15) if kind in ("module", "profile") else (80, 24)
+        colors = {"COLORFGBG": "0;15" if cols == 40 else "15;0", "COLORTERM": "truecolor"}
+        dest = root / f"hidden-output-{subcmd}-{kind}"
+        paths = str(source).encode() + b"\t" + str(dest).encode()
+        panel = spawn_pty([cn, subcmd, "--convert"], cols=cols, rows=rows, colors=colors)
+
+        def visible(frame):
+            return ["".join(frame.buffer[y][x].data for x in range(cols)).strip() for y in range(rows)]
+
+        def press(keys, marker):
+            if keys:
+                panel.send(keys)
+            frame = wait_screen(panel, marker, cols, rows, private=True)
+            # Ratatui may split a private value across incremental cursor updates.
+            for text in (panel.output_text(), "\n".join(visible(frame))):
+                if any(item in text for item in private) or re.search(r"[0-9a-f]{64}", re.sub(r"\s", "", text)):
+                    raise AssertionError("private document data appeared in terminal output")
+            return frame
+
+        try:
+            frame = press(None, "Ctrl+P 完整配置转换")
+            label_cell(frame, "Ctrl+T 模板产物")
+            if profile:
+                press(FULL_PROFILE, "Esc 返回节点转换")
+                source.write_bytes(b"[General]\nhttp-listen = 127.0.0.1:8100\n[Rule]\nFINAL,DIRECT\n")
+                press(paths + b"\t \r", "无法无损转换：来源选项")
+                assert not dest.exists()
+                press(b" ", "输入格式 │ sing-box")
+                press(b" \t ", "输出格式 │ sing-box")
+                data = (b"proxy-groups: [{name: HiddenGroup, type: select, proxies: [DIRECT, REJECT]}]\n"
+                        b"rules: ['DOMAIN,doc-private.test,REJECT', 'MATCH,HiddenGroup']\n")
+                source.write_bytes(b"mode: global\n" + data)
+                press(b"\r", "无法无损转换：目标格式")
+                assert not dest.exists()
+            else:
+                frame = press(TEMPLATE, "Esc 返回节点转换")
+                for name in ("rule-set", "module", "subscription"):
+                    label_cell(frame, name)
+                artifact = {"kind": kind, **fields}
+                data = json.dumps({"version": 1, "artifact": artifact}, indent=2).encode()
+                source.write_bytes(json.dumps({"version": 2, "artifact": artifact}).encode())
+                press(paths + b"\r", "文件无效")
+                assert not dest.exists()
+
+            source.write_bytes(data)
+            press(b"\r", "[y] 确认新建")
+            press(b"\x1b", "已取消审阅")
+            assert not dest.exists()
+            press(b"\r", "[y] 确认新建")
+            # Both drafts currently focus the last field. Tab into the masked source,
+            # then a late approval keystroke must only edit it, never publish.
+            press(b"\ty\x15", "> 来源路径 │ 待输入")
+            assert not dest.exists()
+            press(str(source).encode() + b"\r", "[y] 确认新建")
+            source.write_bytes(data + b"\n")  # Same semantics, different review identity.
+            press(b"y", "审阅已失效")
+            assert not dest.exists()
+            source.write_bytes(data)
+            press(b"\r", "[y] 确认新建")
+            dest.write_bytes(b"existing")
+            press(b"y", "不覆盖已有文件")
+            press(b"\r", "文件已存在")
+            assert dest.read_bytes() == b"existing"
+            dest.unlink()
+            frame = press(b"\r", "[y] 确认新建")
+            cells = visible(frame)
+            fixed = ["// PROFILE │ 完整配置转换" if profile else "// ARTIFACT │ 模板产物",
+                     f"产物 │ {label}", "规则 │ 2" if profile else "规则 │ 1", "[y] 确认新建   [Esc] 返回修改"]
+            if profile:
+                fixed.append("策略组 │ 1")
+            else:
+                fixed.append("节点 │ 1" if kind == "subscription" else "节点 │ 0")
+            assert all(row in cells for row in fixed)
+            safe = [row for row in cells if row in fixed or re.fullmatch(r"节点 │ \d+|大小 │ [1-9]\d* B", row)]
+            assert len(safe) == (7 if profile else 6)
+            assert not dest.exists()
+            press(b"y", "已新建私有文件，未应用")
+            saved = dest.read_bytes()
+            assert f"大小 │ {len(saved)} B" in safe
+            if os.name == "posix":
+                assert dest.stat().st_mode & 0o077 == 0
+            if kind == "rule-set":
+                assert saved == b"DOMAIN,doc-private.test\n"
+            elif kind == "module":
+                assert all(text in saved for text in (b"#!name=HiddenModule", b"[Host]", b"[Rule]", b"doc-private.test"))
+            elif kind == "subscription":
+                assert all(text in saved for text in (b"proxy-groups:", b"HiddenGroup", b"doc-pass", b"MATCH,HiddenGroup"))
+            else:
+                parsed = json.loads(saved)
+                assert parsed["route"]["final"] == "HiddenGroup" and b"doc-private.test" in saved
+                assert any(node["type"] == "selector" and node["tag"] == "HiddenGroup" for node in parsed["outbounds"])
+            assert source.read_bytes() == data
+            if frames := os.getenv("CN_TERMINAL_FRAMES"):
+                Path(frames).mkdir(parents=True, exist_ok=True)
+                (Path(frames) / f"{subcmd}-{kind}-review-{cols}x{rows}.txt").write_text("\n".join(safe) + "\n", encoding="utf-8")
+            # Leave directly from a fresh review and reopen: no transferable approval.
+            other = root / f"hidden-output-{subcmd}-{kind}-cancel"
+            press(str(other).encode() + b"\r", "[y] 确认新建")
+            press(F9, "Ctrl+T 模板产物")
+            press(FULL_PROFILE if profile else TEMPLATE, "Esc 返回节点转换")
+            press(b"y\r", "请填写本机来源和新文件路径")
+            assert not other.exists()
+            if profile:
+                # Use the actual saved sing-box profile as a fresh input, this time targeting Clash.
+                reverse = root / f"hidden-output-{subcmd}-reverse"
+                frame = press(b"\x15" + str(dest).encode() + b"\t" + str(reverse).encode() + b"\t  \r", "[y] 确认新建")
+                for name in ("产物 │ Clash", "策略组 │ 1", "规则 │ 2"):
+                    label_cell(frame, name)
+                press(b"y", "已新建私有文件，未应用")
+                exported = reverse.read_bytes()
+                assert b"proxy-groups:" in exported and b"MATCH,HiddenGroup" in exported and b"doc-private.test" in exported
+            press(b"\x1b", "Ctrl+P 完整配置转换")
+            panel.send(b"\x1b")
+            assert panel.wait_exit() == 0
+        finally:
+            panel.close()
+        print(f"REVIEWED_DOCUMENT {subcmd} {kind}: masked review, stale, cancel, exclusive save passed", flush=True)
 
 
 def main() -> None:
@@ -1058,6 +1199,8 @@ rules:
                 frame.with_suffix(".txt").write_bytes((text + "\n").encode("utf-8"))
 
             check_recipe(cn, Path(tmp), ctrl_addr)
+            for subcmd in ("cui", "tui"):
+                check_document_tools(cn, Path(tmp), subcmd)
 
             # No controller: review only counts and file paths. A cancelled review
             # must not publish anything; changing the source cannot swap approved bytes.

@@ -1,4 +1,5 @@
-//! Shared offline node-list form for the inline picker and full-screen dashboard.
+//! Offline conversion tools shared by the inline picker and full-screen dashboard.
+mod documents;
 use crate::{sub::{ListJob, ListSource, ListTarget}, tui::terminal_ui::{query_tail, review_rows}};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::path::PathBuf;
@@ -166,7 +167,8 @@ pub(crate) fn run(client: Option<&crate::live_cli::LiveClient>, mut draw: impl F
                 let keys = if review.page == last_page { " [y] 确认新建   [Esc] 返回修改" } else { " [→] 继续审阅  [Esc] 返回修改" };
                 lines.push((Ink::Focus, keys.into()));
             } else {
-                let window = h - 5;
+                lines.push((Ink::Help, " Ctrl+T 模板产物  Ctrl+P 完整配置转换".into()));
+                let window = h - 6;
                 let start = (form.focus + 1).saturating_sub(window);
                 for (index, (name, value)) in fields.into_iter().enumerate().skip(start).take(window) {
                     let active = form.focus == index;
@@ -200,6 +202,14 @@ pub(crate) fn run(client: Option<&crate::live_cli::LiveClient>, mut draw: impl F
             continue;
         }
         if !fits { continue; }
+        if ctrl {
+            if let Some(tool) = documents::Tool::shortcut(key.code) {
+                pending = None;
+                form.message.clear();
+                tool.run(&mut draw)?;
+                continue;
+            }
+        }
         if ctrl && matches!(key.code, KeyCode::Char('r' | 'R')) {
             // Entering the editor revokes approval, even if the user later cancels an edit.
             pending = None;
