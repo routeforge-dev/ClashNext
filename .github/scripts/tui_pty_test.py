@@ -401,7 +401,10 @@ def wait_screen(session, marker: str, cols: int = 120, rows: int = 36, *, occurr
     deadline = time.monotonic() + TIMEOUT
     while True:
         screen = pyte.Screen(cols, rows)
-        pyte.Stream(screen).feed(session.output_text())
+        transcript = session.output_text()
+        if re.search(r"pcap_hex|d4c3b2a102000400", transcript, re.I):
+            raise AssertionError("Unexpected raw payload in terminal output")
+        pyte.Stream(screen).feed(transcript)
         # A partial ConPTY repaint may leave an orphaned wide-character continuation.
         # Use terminal cells directly: empty continuation cells occupy no extra text.
         visible = "\n".join(
@@ -416,6 +419,38 @@ def wait_screen(session, marker: str, cols: int = 120, rows: int = 36, *, occurr
         if time.monotonic() >= deadline:
             raise AssertionError(f"Missing {marker!r} in terminal frame:\n{visible}")
         time.sleep(0.05)
+
+
+def check_lab_pcap(data: bytes, address: str) -> None:
+    # Read the published file independently, not the form's packet count.
+    magic, major, minor, _, _, snaplen, link = struct.unpack_from("<IHH4I", data)
+    assert (magic, major, minor, link) == (0xA1B2C3D4, 2, 4, 101)
+    offset = 24
+    question = b"\x07dns-lab\x04test\0\0\1\0\1"
+    for response in (False, True):
+        _, usec, size, original = struct.unpack_from("<4I", data, offset)
+        offset += 16
+        packet = data[offset:offset + size]
+        offset += size
+        assert usec < 1_000_000 and len(packet) == size == original <= snaplen
+        assert packet[0] >> 4 == 4 and packet[9] == socket.IPPROTO_UDP
+        assert struct.unpack_from("!H", packet, 2)[0] == size
+        udp = (packet[0] & 15) * 4
+        sport, dport, length = struct.unpack_from("!3H", packet, udp)
+        assert length == size - udp and ((sport == 53) if response else (dport == 53))
+        dns = packet[udp + 8:]
+        ident, flags, questions, answers, _, _ = struct.unpack_from("!6H", dns)
+        assert ident == 0x434E and bool(flags & 0x8000) == response
+        assert questions == 1 and answers == int(response)
+        assert dns[12:12 + len(question)] == question
+        if response:
+            # Skip a compressed answer name or an uncompressed copy of the query name.
+            at = 12 + len(question)
+            at += 2 if dns[at] & 0xC0 == 0xC0 else len(question) - 4
+            kind, dns_class, _, n = struct.unpack_from("!HHIH", dns, at)
+            assert (kind, dns_class, n) == (1, 1, 4)
+            assert socket.inet_ntoa(dns[at + 10:at + 14]) == address
+    assert offset == len(data)
 
 
 def check_hourly_window(screen):
@@ -562,6 +597,10 @@ rules:
                 form = spawn_pty([cn, subcmd, "--convert"], cols=80, rows=24)
                 try:
                     wait_screen(form, "CONVERT", 80, 24)
+                    form.send(b"\x1b[23~")
+                    wait_screen(form, "默认不抓包", 80, 24)
+                    form.send(b"\x1b")
+                    wait_screen(form, "CONVERT", 80, 24)
                     form.send(str(source).encode() + b"\t" + str(output).encode() + b"\r")
                     wait_screen(form, "[y]", 80, 24)
                     form.send(b"\x1b")
@@ -598,6 +637,106 @@ rules:
                 finally:
                     live.close()
                 print(f"{subcmd} conversion: offline review, cancel, approved bytes, privacy and live F9 return passed", flush=True)
+
+            for subcmd in ("cui", "tui"):
+                live = spawn_pty([cn, subcmd, "--control", ctrl_addr])
+                try:
+                    wait_screen(live, "F11 测试与抓包")
+                    if subcmd == "tui":
+                        live.send(b"5")
+                    screen = wait_screen(live, "普通功能 F6 路由")
+                    label_cell(screen, "增强功能")
+                    label_cell(screen, "F11 测试与抓包")
+                    capture(f"{subcmd}-dns-features", live, screen)
+                    live.send(b"\x1b[23~")
+                    wait_screen(live, "仅本地隔离自测")
+                    live.send(b"\r")
+                    screen = wait_screen(live, "自测成功")
+                    label_cell(screen, "[Redir-Host]")
+                    label_cell(screen, "203.0.113.7")
+                    label_cell(screen, "包数 0")
+                    live.send(b"\x1b")
+                    wait_screen(live, "普通功能 F6 路由")
+                    live.send(b"\x1b" if subcmd == "cui" else b"q")
+                    assert live.wait_exit() == 0
+                finally:
+                    live.close()
+
+                target = Path(tmp) / f"{subcmd}-dns.pcap"
+                form = spawn_pty([cn, subcmd, "--dns-test"], cols=80, rows=24)
+                try:
+                    def lab(marker):
+                        return wait_screen(form, marker, 80, 24)
+
+                    lab("默认不抓包")
+                    form.send(b"\r")
+                    screen = lab("自测成功")
+                    label_cell(screen, "[Redir-Host]")
+                    label_cell(screen, "203.0.113.7")
+                    label_cell(screen, "包数 0")
+                    assert "另存 PCAP" not in form.output_text()
+                    capture(f"{subcmd}-dns-no-capture", form, screen)
+                    form.send(b"\t")
+                    lab("[Fake-IP]")
+                    form.send(b"c")
+                    screen = lab("同意抓包并测试")
+                    label_cell(screen, "仅抓取本次自测")
+                    capture(f"{subcmd}-dns-consent", form, screen)
+                    form.send(b"\x1b")
+                    lab("已取消抓包")
+                    assert not target.exists()
+                    form.send(b"c")
+                    lab("同意抓包并测试")
+                    form.send(b"y")
+                    screen = lab("s 另存 PCAP")
+                    label_cell(screen, "自测成功")
+                    label_cell(screen, "[Fake-IP]")
+                    label_cell(screen, "198.18.0.1")
+                    label_cell(screen, "包数 2")
+                    label_cell(screen, "耗时 ")
+                    capture(f"{subcmd}-dns-captured", form, screen)
+                    assert not target.exists()
+                    form.send(b"s")
+                    lab("输入新文件路径")
+                    form.send(str(target).encode() + b"\r")
+                    lab("确认新建")
+                    form.send(b"\x1b")
+                    lab("已取消导出")
+                    assert not target.exists()
+                    form.send(b"s")
+                    lab("输入新文件路径")
+                    form.send(str(target).encode() + b"\r")
+                    lab("确认新建")
+                    # A competing file that appears after review must survive approval.
+                    target.write_bytes(b"reserved")
+                    form.send(b"y")
+                    lab("无法确认写入")
+                    assert target.read_bytes() == b"reserved"
+                    target.unlink()
+                    form.send(b"\r")
+                    lab("确认新建")
+                    form.send(b"y")
+                    lab("已新建 PCAP 文件")
+                    data = target.read_bytes()
+                    check_lab_pcap(data, "198.18.0.1")
+                    form.send(b"x")
+                    lab("已清空自测结果与抓包")
+                    # No old file prompt may reopen, even after a rapid run/clear.
+                    form.send(b"s\rxc")
+                    screen = lab("同意抓包并测试")
+                    visible = "\n".join(screen.display)
+                    assert "解析地址" not in visible and "包数" not in visible
+                    form.send(b"\x1b")
+                    screen = lab("已取消抓包")
+                    assert "另存 PCAP" not in "\n".join(screen.display)
+                    assert target.read_bytes() == data
+                    form.send(b"\x1b")
+                    assert form.wait_exit() == 0
+                    assert not re.search(r"pcap_hex|[0-9a-f]{32,}", form.output_text(), re.I)
+                finally:
+                    form.close()
+                print(f"{subcmd} DNS lab: live F11, offline Redir-Host no capture, Fake-IP consent, "
+                      "cancel, no-clobber, RAW 101 DNS pair readback, clear and privacy passed", flush=True)
 
             # The ordinary fixture has no DNS policy. Neither the control socket
             # nor an authenticated but inactive resolver may open a clear review.

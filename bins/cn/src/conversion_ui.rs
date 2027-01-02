@@ -4,7 +4,23 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy)]
-pub(crate) enum Ink { Title, Focus, Detail, Help, Text }
+pub(crate) enum Ink { Title(crate::tui::TitleInk), Focus, Detail, Help, Text }
+
+pub(crate) fn edit_text(text: &mut String, key: KeyCode, ctrl: bool) -> bool {
+    match key {
+        KeyCode::Char('u' | 'U') if ctrl => text.clear(),
+        KeyCode::Backspace => { text.pop(); }
+        KeyCode::Char(c) if !ctrl && !c.is_control() && text.len() < 4096 => text.push(c),
+        _ => return false,
+    }
+    true
+}
+
+pub(crate) fn new_file_directory(output: &str) -> Result<[u64; 2], &'static str> {
+    let path = std::path::Path::new(output);
+    if path.try_exists().map_err(|_| "无法检查输出位置")? { return Err("文件已存在，请选择新文件。"); }
+    crate::parent_id(path).map_err(|_| "无法打开输出目录")
+}
 
 const FROM: [(ListSource, &str); 5] = [
     (ListSource::UriList, "URI / Base64"), (ListSource::Clash, "Clash"),
@@ -38,9 +54,7 @@ impl Form {
         if self.sources.iter().any(String::is_empty) || self.output.is_empty() {
             return Err("请填写输入和新建文件的路径。".into());
         }
-        let output = std::path::Path::new(&self.output);
-        if output.try_exists().map_err(|_| "无法检查输出位置")? { return Err("文件已存在，请选择新文件。".into()); }
-        let directory = crate::parent_id(output).map_err(|_| "无法打开输出目录")?;
+        let directory = new_file_directory(&self.output)?;
         let job = ListJob {
             from: FROM[self.from].0, to: TO[self.to].0,
             input: self.sources.iter().map(PathBuf::from).collect(),
@@ -68,12 +82,7 @@ impl Form {
                     Some(1) => &mut self.include,
                     _ => &mut self.exclude,
                 };
-                match key {
-                    KeyCode::Char('u' | 'U') if ctrl => text.clear(),
-                    KeyCode::Backspace => { text.pop(); }
-                    KeyCode::Char(c) if !ctrl && !c.is_control() && text.len() < 4096 => text.push(c),
-                    _ => return,
-                }
+                if !edit_text(text, key, ctrl) { return; }
             }
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => match self.focus - n {
                 3 => self.from = (self.from + if key == KeyCode::Left { FROM.len() - 1 } else { 1 }) % FROM.len(),
@@ -105,7 +114,7 @@ pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), St
     loop {
         let (cols, rows) = crossterm::terminal::size().map_err(|e| e.to_string())?;
         let (w, h) = (usize::from(cols.saturating_sub(1)), usize::from(rows.saturating_sub(1)));
-        let mut lines = vec![(Ink::Title, " // CONVERT │ 节点转换".into())];
+        let mut lines = vec![(Ink::Title(crate::tui::TitleInk::Subscriptions), " // CONVERT │ 节点转换".into())];
         let mut fits = w >= 38 && h >= 13;
         if fits {
             let fields = form.fields();
@@ -134,7 +143,7 @@ pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), St
                 lines.push((Ink::Detail, if form.message.is_empty() { " 仅读本机文件，包含与排除使用正则。".into() } else { form.message.clone() }));
                 lines.push((Ink::Help, " Tab 切换  ←/→ 选择  Ctrl+U 清空".into()));
                 lines.push((Ink::Help, " Ctrl+N 添加来源  Del 移除来源".into()));
-                lines.push((Ink::Help, " Enter 预览   Esc 返回".into()));
+                lines.push((Ink::Help, " Enter 预览  Esc 返回  F11 测试与抓包".into()));
             }
         }
         if !fits {
@@ -163,6 +172,8 @@ pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), St
                 Ok(()) => " 已新建节点文件".into(),
                 Err(error) => error,
             };
+        } else if key.code == KeyCode::F(11) {
+            crate::dns_lab_ui::run(&mut draw)?;
         } else if key.code == KeyCode::Enter {
             match form.preview() {
                 Ok(doc) => pending = Some(doc),

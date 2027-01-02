@@ -10,6 +10,9 @@ pub(crate) struct CuiArgs {
     /// Open offline node-list conversion without a controller (F9 when connected).
     #[arg(long, conflicts_with_all = ["control", "http_controller", "secret", "group", "json"])]
     pub convert: bool,
+    /// Open isolated DNS tests and optional single-test capture without a controller (F11).
+    #[arg(long, conflicts_with_all = ["convert", "control", "http_controller", "secret", "group", "json"])]
+    pub dns_test: bool,
     #[command(flatten)]
     pub controller: ControllerArgs,
     /// Optional policy group name to pre-focus.
@@ -1007,7 +1010,7 @@ mod imp {
             if lines.len() < h {
                 lines.push(row(
                     Tone::Bar,
-                    "F2 返回  ↑↓/jk 移动  Home/End 首尾  Esc 取消",
+                    "F2 返回  ↑↓/jk 移动  Home/End 首尾  Esc 取消  F11 测试与抓包",
                     w,
                 ));
             }
@@ -1064,7 +1067,8 @@ mod imp {
                 }
                 lines.push(row(Tone::Panel, &query, w));
             }
-            let budget = h - lines.len() - usize::from(h >= 2) - usize::from(h >= 7);
+            let features = h >= 14;
+            let budget = h - lines.len() - usize::from(h >= 2) - usize::from(h >= 7) - usize::from(features);
             if cols >= 100 {
                 let l = (w / 4).min(32);
                 let r = w - l - 3;
@@ -1083,13 +1087,17 @@ mod imp {
                 let label = if w >= 56 { format!(" // STATUS │ {}", self.status_note) } else { self.status_note.clone() };
                 lines.push(row(Tone::Heading(TitleInk::Requests), &label, w));
             }
+            if features {
+                lines.push(row(Tone::Heading(TitleInk::Dns), crate::tui::terminal_ui::feature_keys(w), w));
+            }
             if h >= 2 {
                 let action = if self.focus == CuiFocus::Groups { "Enter 展开" } else { "Enter 切换" };
                 let help = match w {
+                    47.. if !features => "Enter Esc Tab F2 F6-10 F11测试与抓包 F12筛".to_owned(),
                     78.. if cfg!(target_os = "linux") => format!("{action} Esc Tab F12筛 F2规则 F9转换 F10缓存 {} F6切 F7存 F8组", takeover_keys(w)),
                     80.. => format!("{action} Esc取消 Tab换栏 /筛 t测 F12状态 F2规则 F6切 F7存 F8组 F9转换 F10缓存"),
                     47.. => "Enter Esc Tab F12筛 F2规则 F6-8 F9转换 F10缓存".to_owned(),
-                    30.. => "Enter Esc Tab / t F2 F6-10 F12".to_owned(),
+                    30.. => "Enter Esc Tab / t F2 F6-12".to_owned(),
                     _ => "Enter Esc Tab / t".to_owned(),
                 };
                 lines.push(row(Tone::Bar, &help, w));
@@ -1145,18 +1153,19 @@ mod imp {
             })
         }
 
-        fn convert(&mut self) -> Result<(), String> {
+        fn tool(&mut self, dns_test: bool) -> Result<(), String> {
             use crate::conversion_ui::Ink;
-            crate::conversion_ui::run(|lines, w| {
+            let draw = |lines: &[(Ink, String)], w| {
                 let rows: Vec<_> = lines.iter().map(|(ink, text)| row(match ink {
-                    Ink::Title => Tone::Heading(TitleInk::Subscriptions),
+                    Ink::Title(title) => Tone::Heading(*title),
                     Ink::Focus => Tone::Current,
                     Ink::Detail => Tone::Data(1),
                     Ink::Help => Tone::Bar,
                     Ink::Text => Tone::Panel,
                 }, text, w)).collect();
                 self.draw(&rows)
-            })
+            };
+            if dns_test { crate::dns_lab_ui::run(draw) } else { crate::conversion_ui::run(draw) }
         }
 
         fn draw(&mut self, lines: &[Row]) -> Result<(), String> {
@@ -1219,8 +1228,8 @@ mod imp {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(NON_TTY_CUI_HINT.into());
         }
-        if args.convert {
-            RawModeGuard::enter()?.convert()?;
+        if args.convert || args.dns_test {
+            RawModeGuard::enter()?.tool(args.dns_test)?;
             return Ok(None);
         }
         let client = LiveClient::from_args(&args.controller)?;
@@ -1291,10 +1300,14 @@ mod imp {
                 continue;
             }
 
+            if !reviewing && key.kind == KeyEventKind::Press && key.code == KeyCode::F(11) {
+                guard.tool(true)?;
+                continue;
+            }
             if model.rule_page.is_none() {
                 if key.kind == KeyEventKind::Press {
                     if !reviewing && key.code == KeyCode::F(9) {
-                        guard.convert()?;
+                        guard.tool(false)?;
                         continue;
                     }
                     if !reviewing && key.code == KeyCode::F(10) && !model.filter_locked {

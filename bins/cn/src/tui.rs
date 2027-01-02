@@ -10,6 +10,9 @@ pub(crate) struct TuiArgs {
     /// Open offline node-list conversion without a controller (F9 when connected).
     #[arg(long, conflicts_with_all = ["control", "http_controller", "secret"])]
     pub convert: bool,
+    /// Open isolated DNS tests and optional single-test capture without a controller (F11).
+    #[arg(long, conflicts_with_all = ["convert", "control", "http_controller", "secret"])]
+    pub dns_test: bool,
     #[command(flatten)]
     pub controller: ControllerArgs,
     /// Poll interval for live runtime snapshots in milliseconds.
@@ -85,6 +88,15 @@ pub(crate) mod terminal_ui {
         fn try_from(raw: Value) -> Result<Self, Self::Error> {
             let typed = serde_json::from_value(raw.clone())?;
             Ok(Self { typed, raw })
+        }
+    }
+
+    pub fn feature_keys(cols: usize) -> &'static str {
+        match cols {
+            72.. if cfg!(target_os = "linux") => " 普通功能 F6 路由 │ 增强功能 F5 TUN / F10 DNS 缓存 │ F11 测试与抓包",
+            62.. => " 普通功能 F6 路由 │ 增强功能 F10 DNS 缓存 │ F11 测试与抓包",
+            45.. => " 普通 F6 路由 │ 增强 F10 DNS │ F11 测试与抓包",
+            _ => " F11 测试与抓包",
         }
     }
 
@@ -1816,10 +1828,13 @@ mod imp {
             }
             TuiPane::Advanced => {
                 let dns = state.theme.title(TitleInk::Dns);
-                let mut rows = vec![Line::from(vec![
-                    Span::styled(format!("DNS enabled: {}", snap.takeover.dns_enabled), dns),
-                    Span::raw(format!("   Sniffing: {}", snap.takeover.sniff_enabled)),
-                ])];
+                let mut rows = vec![
+                    Line::styled(super::terminal_ui::feature_keys(usize::from(rect.width)), state.theme.bar(TitleInk::Dns)),
+                    Line::from(vec![
+                        Span::styled(format!("DNS enabled: {}", snap.takeover.dns_enabled), dns),
+                        Span::raw(format!("   Sniffing: {}", snap.takeover.sniff_enabled)),
+                    ]),
+                ];
                 if let Some(pool) = &snap.takeover.fake_ip_pool {
                     rows.push(Line::from(format!("Fake-IP usage: IPv4 {}/{}   IPv6 {}/{}",
                         pool.ipv4_used, pool.ipv4_capacity, pool.ipv6_used, pool.ipv6_capacity)));
@@ -2212,16 +2227,21 @@ mod imp {
                 TuiPane::TraceEvents => " h/Esc 返回  j/k 滚动  Home 首行  t 追踪  x 关闭",
                 _ => "",
             };
-            let global = if rect.width >= 61 {
-                " 1-6/Tab 换页  Shift+Tab 上页  m/F6 临时  F7 保存模式  q 退出"
+            let takeover = (cfg!(target_os = "linux") && rect.width >= 90)
+                .then(|| takeover_keys(usize::from(rect.width)));
+            let available = usize::from(rect.width).saturating_sub(takeover.map_or(0, |s| Span::raw(s).width() + 3));
+            let global = if available >= 78 {
+                " 1-6/Tab 换页  Shift+Tab 上页  m/F6 临时  F7 保存模式  F11 测试与抓包  q 退出"
+            } else if available >= 52 {
+                " Tab 换页  m/F6 临时  F7 保存  F11 测试与抓包  q 退出"
             } else {
-                " Tab 换页  m/F6 临时  F7 保存  q 退出"
+                " Tab 换页  F6-7  F11 测试与抓包  q 退出"
             };
             if rect.height >= 3 {
                 let mut nav = Line::from(global);
-                if cfg!(target_os = "linux") && rect.width >= 90 {
+                if let Some(keys) = takeover {
                     nav.push_span(" │ ");
-                    nav.push_span(takeover_keys(usize::from(rect.width)));
+                    nav.push_span(keys);
                 }
                 lines.push(nav);
             }
@@ -2304,12 +2324,12 @@ mod imp {
         }
     }
 
-    fn convert(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, theme: &Theme) -> Result<(), String> {
+    fn tool(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, theme: &Theme, dns_test: bool) -> Result<(), String> {
         use crate::conversion_ui::Ink;
-        crate::conversion_ui::run(|lines, _| {
+        let draw = |lines: &[(Ink, String)], _: usize| {
             terminal.draw(|frame| {
                 let rows: Vec<_> = lines.iter().map(|(ink, text)| Line::styled(text.as_str(), match ink {
-                    Ink::Title => theme.bar(TitleInk::Subscriptions),
+                    Ink::Title(title) => theme.bar(*title),
                     Ink::Focus => theme.selected,
                     Ink::Detail => theme.title(TitleInk::Nodes),
                     Ink::Help => theme.command,
@@ -2317,17 +2337,18 @@ mod imp {
                 })).collect();
                 frame.render_widget(Paragraph::new(rows).style(theme.panel), frame.area());
             }).map(|_| ()).map_err(|e| e.to_string())
-        })
+        };
+        if dns_test { crate::dns_lab_ui::run(draw) } else { crate::conversion_ui::run(draw) }
     }
 
     pub(crate) fn run(args: TuiArgs) -> Result<Option<Value>, String> {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(NON_TTY_TUI_HINT.to_owned());
         }
-        if args.convert {
+        if args.convert || args.dns_test {
             let _guard = TerminalGuard::enter()?;
             let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout())).map_err(|e| e.to_string())?;
-            convert(&mut terminal, &Theme::detect())?;
+            tool(&mut terminal, &Theme::detect(), args.dns_test)?;
             return Ok(None);
         }
         let client = LiveClient::from_args(&args.controller)?;
@@ -2383,8 +2404,8 @@ mod imp {
                             state.status_note = "已取消操作".into();
                             continue;
                         }
-                        if key.code == KeyCode::F(9) && !state.filter_editing && pending.is_none() && review.is_none() {
-                            convert(&mut terminal, &state.theme)?;
+                        if matches!(key.code, KeyCode::F(9 | 11)) && !state.filter_editing && pending.is_none() && review.is_none() {
+                            tool(&mut terminal, &state.theme, key.code == KeyCode::F(11))?;
                             continue;
                         }
                         if !state.filter_editing && state.connected {
