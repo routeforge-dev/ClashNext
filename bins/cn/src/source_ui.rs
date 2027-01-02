@@ -5,6 +5,8 @@ use cn_client::profile_store::{Error, ProfileStore, SourceReview};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::{path::Path, time::{Duration, Instant}};
 
+mod edit;
+
 fn lines(review: &SourceReview) -> Vec<String> {
     let mut rows = vec![
         format!("当前保存 {} 行 → 上次生效 {} 行", review.saved_lines, review.applied_lines),
@@ -49,7 +51,8 @@ pub(crate) fn run(path: &Path, mut draw: impl FnMut(&[(Ink, String)], usize) -> 
             Err(Error::Busy) => emit(Ink::Detail, "配置正在更新，请稍后重新读取"),
             Err(_) => emit(Ink::Detail, "无法校验两个版本，未执行撤销"),
         }
-        emit(Ink::Detail, "仅比较本机文件，不显示凭据，不切换当前会话");
+        emit(Ink::Detail, "仅处理本机文件，不显示凭据，不切换当前会话");
+        if !confirming { emit(Ink::Help, "i 导入本地配置 / e 编辑托管副本"); }
         if !message.is_empty() { emit(Ink::Detail, message); }
         if stale { emit(Ink::Detail, "对照已过期，请重新读取"); }
         if confirming {
@@ -72,6 +75,9 @@ pub(crate) fn run(path: &Path, mut draw: impl FnMut(&[(Ink, String)], usize) -> 
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') { return Ok(()); }
         if !fits || key.modifiers != KeyModifiers::NONE { continue; }
         match key.code {
+            KeyCode::Char(c @ ('i' | 'e')) if !confirming => {
+                message = edit::run(path, &store, c == 'i', &mut draw)?;
+            }
             KeyCode::Char('r') => message = "已重新读取",
             KeyCode::Char('u') if can_undo && !confirming => { confirming = true; continue; }
             KeyCode::Char('y') if confirming && opened.elapsed() < Duration::from_secs(120) => {
