@@ -1569,6 +1569,7 @@ struct Index {
   @State selections: Selections | null = null;
   @State selectionMessage: string = '';
   @State editing: boolean = false;
+  @State draftHidden: boolean = false;
   @State draft: string = '';
   @State fieldView: boolean = false;
   @State ruleView: boolean = false;
@@ -1758,6 +1759,11 @@ struct Index {
   }
 
   onPageHide(): void {
+    if (this.editing) {
+      this.draftHidden = true;
+      this.edit?.invalidate();
+      this.comparison = '';
+    }
     if (this.converting || this.showTools) this.hiddenEpoch++;
     if (this.exporter && !this.exporter.inPicker()) this.closeConverter(false);
     this.hideSubscriptions();
@@ -2600,6 +2606,7 @@ struct Index {
       const text = decodeText(source);
       this.edit = edit;
       this.draft = text;
+      this.draftHidden = false;
       this.editing = true;
       this.feedback = reread + (this.sampleOnly ? '示例仅在内存中修改。' : this.temporaryDocument ?
         '只修改本次恢复的会话，确认编辑后不能再撤销文件恢复。' : this.managed ? PLAINTEXT : '确认后更新应用缓存，不修改原文件。');
@@ -6447,7 +6454,7 @@ struct Index {
       Text(field.rule).fontFamily(CODE).width('100%').fontSize(14).fontColor($r('app.color.ink')).privacySensitive(true)
     }
     TextInput({ text: this.fieldInput, placeholder: '完整的单行规则' }).fieldStyle().fontFamily(CODE)
-      .accessibilityText('新规则').privacySensitive(true).enableAutoFill(false).copyOption(CopyOptions.InApp).enabled(!this.destination)
+      .accessibilityText('新规则').enableAutoFill(false).copyOption(CopyOptions.None).enabled(!this.destination)
       .onChange((value: string) => {
         if (version === this.pageVersion && this.selectedPath === field.path) this.fieldInput = value;
       })
@@ -6511,7 +6518,7 @@ struct Index {
           field.kind === 'server' ? '域名或 IP 地址' : field.kind === 'member' ? '节点或策略组名称' : '完整的单行规则' })
           .fieldStyle().fontFamily(field.kind === 'port' ? DISPLAY : field.kind === 'member' ? BODY : CODE)
           .type(field.kind === 'port' ? InputType.Number : InputType.Normal)
-          .accessibilityText(field.label + '新值').privacySensitive(true).enableAutoFill(false).copyOption(CopyOptions.InApp)
+          .accessibilityText(field.label + '新值').enableAutoFill(false).copyOption(CopyOptions.None)
           .onChange((s: string) => {
             if (version === this.pageVersion && field.path === this.selectedPath) this.fieldInput = s;
           })
@@ -6627,7 +6634,7 @@ struct Index {
           ForEach([this.pageVersion], (version: number) => {
             TextArea({ text: this.draft }).layoutWeight(1).width('100%').fontFamily(CODE)
               .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).borderRadius(0)
-              .accessibilityText('配置源文本').privacySensitive(true).enableAutoFill(false).copyOption(CopyOptions.InApp)
+              .accessibilityText('配置源文本').enableAutoFill(false).copyOption(CopyOptions.None)
               .onChange((text: string) => {
                 if (version === this.pageVersion && !this.fieldView && !this.comparison) this.changeDraft(text);
               })
@@ -7170,7 +7177,16 @@ struct Index {
           } else if (this.converting) {
             Scroll() { this.reviewedExport() }.align(Alignment.Top)
           } else if (this.editing) {
-            this.sourceEditor()
+            if (this.draftHidden) {
+              Column({ space: 12 }) {
+                SectionTitle({ title: '草稿已隐藏', label: 'CLASH YAML', category: 'PROFILE' })
+                Detail({ value: '切到后台后已取消确认。草稿仍在本机，继续编辑后需重新校验。' })
+                EfAction({ label: '继续编辑', onPress: () => { this.draftHidden = false; } })
+                EfAction({ label: '放弃编辑', onPress: () => { this.resolveEdit(false); } })
+              }.padding(16).width('100%').constraintSize({ maxWidth: 720 })
+            } else {
+              this.sourceEditor()
+            }
           } else if (this.showModules && this.active === this.profileTab) {
             Scroll() { this.modulePage() }.align(Alignment.Top)
           } else if (this.showDocuments) {
