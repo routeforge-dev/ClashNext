@@ -122,9 +122,12 @@ The two tests use a disposable engine with no external network I/O or saved pack
 
 ## Convert local node lists
 
-Choose **节点转换** under subscriptions or profiles, or open `cn cui --convert` or `cn tui --convert` (F9 while connected). Choose **逐文件自动识别** to combine URI lists (plain or Base64), Surge proxy lines, Clash `proxies` and sing-box `outbounds` in file order. These are node lists, not full profiles. Conversion does not fetch subscriptions, connect or apply the result.
+Choose **节点转换** under subscriptions or profiles, or open `cn cui --convert` or `cn tui --convert` (F9 while connected). Choose **逐文件自动识别** to combine URI lists (plain or Base64), Surge proxy lines, Clash `proxies` and sing-box `outbounds` in file order. These are node lists, not full profiles. This offline example does not fetch subscriptions, connect or apply the result.
+
+The CLI also accepts QX and Loon lines. The first command checks all 14 targets for loss without writing files; the second previews one export.
 
 ```bash
+cn sub convert --from auto --input nodes.txt --input proxies.yaml --target-report
 cn sub convert --from auto --input nodes.txt --input proxies.yaml --to singbox --preview
 ```
 
@@ -139,7 +142,7 @@ cn profile inspect --profile profile.yaml
 cn rules explain example.org --profile profile.yaml
 cn rules compile --profile profile.yaml --output rules.cnrb
 cn rules explain example.org --cnrb rules.cnrb
-cn profile convert --profile profile.yaml --from clash --to singbox --output config.json
+cn profile convert --profile profile.yaml --from clash --to singbox --preview
 ```
 
 `profile inspect` prints the profile ID, origin, and rule, group, and node counts. `rules explain --profile` adds a `decision` to the same JSON object. Both commands accept `--format clash`, `surge`, or `singbox` and emit contract errors as JSON on stdout with a nonzero exit status. Explanation is offline. Use `--ip` when an IP rule needs a resolved address. With `--cnrb`, the result contains just the decision from the SHA-256-verified rule table. `profile convert` writes Clash YAML or Sing-box JSON.

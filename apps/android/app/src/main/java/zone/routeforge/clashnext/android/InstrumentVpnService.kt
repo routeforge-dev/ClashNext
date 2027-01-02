@@ -177,11 +177,15 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
     }
 
     fun applyNetwork(command: Command.Network): String {
-        if (stopping || nativeHandle == 0L || Tunnel.session !== this) return "本次连接已结束。"
-        val current = Tunnel.state.value
-        val pending = current.guardPending ?: current.probes?.pending
-        val result = if (pending === command && current.network === command.before)
-            NetworkControls.read(nativeHandle, local, command) else null
+        // offer() can wake the worker before changeGuard/changeProbes has
+        // published the pending ticket. Join that transaction, not the JNI call.
+        val approved = synchronized(Tunnel) {
+            if (stopping || nativeHandle == 0L || Tunnel.session !== this) return "本次连接已结束。"
+            val current = Tunnel.state.value
+            val pending = current.guardPending ?: current.probes?.pending
+            pending === command && current.network === command.before
+        }
+        val result = if (approved) NetworkControls.read(nativeHandle, local, command) else null
         // Even a refusal/conflict consumes the review. Never replay the operation with a new UUID.
         network = NetworkControls.read(nativeHandle, local)
         return if (result != null && result.confirms(command) && result.sameReading(network)) ""

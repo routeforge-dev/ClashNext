@@ -28,6 +28,7 @@ struct PortableProfiles: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            PendingDiffBannerView(store: store)
             if let profile = store.currentProfile {
                 PortableSectionTitle(en: "PROFILES", title: "配置文件", section: .profiles, detail: "1 个")
                 HStack(alignment: .top, spacing: 12) {
@@ -49,6 +50,7 @@ struct PortableProfiles: View {
                     InstrumentActionRow {
                         Button("编辑源文本") { Task { await store.beginSourceEdit() } }
                             .disabled(!store.canOpenManaged).accessibilityIdentifier("edit-profile-source")
+                        SourceUndoButton(store: store)
                         if profile.format == .clash {
                             Button("本机模块") { modulesOpen = true }
                                 .disabled(store.localModules == nil).accessibilityIdentifier("profile-modules")
@@ -102,7 +104,6 @@ struct PortableProfiles: View {
                     .disabled(!store.canSaveManaged).accessibilityIdentifier("save-managed-copy")
             }.buttonStyle(PortablePillStyle(small: true))
             StatusBannersView(store: store)
-            PendingDiffBannerView(store: store)
             ProfileDiffPlaneView(store: store, onOpenDiffFile: onOpenDiffFile)
         }
         .sheet(isPresented: $modulesOpen) { LocalModuleEditor(store: store).id(store.sessionRevision) }

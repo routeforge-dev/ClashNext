@@ -168,7 +168,9 @@ static napi_value module_request(napi_env env, napi_callback_info info, bool rem
         operation, op_len, revision, expected_len));
 }
 
-static napi_value node_list(napi_env env, napi_callback_info info) {
+enum offline_kind { NODE_LIST, SUB_ARTIFACT, PROFILE_CONVERSION };
+
+static napi_value offline_document(napi_env env, napi_callback_info info, enum offline_kind kind) {
     napi_value args[3];
     size_t count = 3, length, expected_len;
     char expected[65];
@@ -179,10 +181,28 @@ static napi_value node_list(napi_env env, napi_callback_info info) {
         napi_get_value_string_utf8(env, args[1], NULL, 0, &expected_len) != napi_ok ||
         (expected_len && expected_len != 64) ||
         napi_get_value_string_utf8(env, args[1], expected, sizeof(expected), &expected_len) != napi_ok ||
-        strspn(expected, "0123456789abcdef") != expected_len) return error(env, "Invalid node list request");
-    return owned_json(env, cn_node_list_json(request, length,
-        expected_len ? (const uint8_t *)expected : NULL, expected_len));
+        strspn(expected, "0123456789abcdef") != expected_len)
+        return error(env, kind == NODE_LIST ? "Invalid node list request" : "Invalid offline document request");
+    const uint8_t *revision = expected_len ? (const uint8_t *)expected : NULL;
+    if (kind == SUB_ARTIFACT)
+        return owned_json(env, cn_sub_artifact_json(request, length, revision, expected_len));
+    if (kind == PROFILE_CONVERSION)
+        return owned_json(env, cn_profile_conversion_json(request, length, revision, expected_len));
+    return owned_json(env, cn_node_list_json(request, length, revision, expected_len));
 }
+
+static napi_value node_list(napi_env env, napi_callback_info info) {
+    return offline_document(env, info, NODE_LIST);
+}
+
+static napi_value sub_artifact(napi_env env, napi_callback_info info) {
+    return offline_document(env, info, SUB_ARTIFACT);
+}
+
+static napi_value profile_conversion(napi_env env, napi_callback_info info) {
+    return offline_document(env, info, PROFILE_CONVERSION);
+}
+
 static napi_value module_library(napi_env env, napi_callback_info info) {
     return module_request(env, info, false);
 }
@@ -654,6 +674,8 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "moduleLibrary", .method = module_library },
         { .utf8name = "moduleRemote", .method = module_remote },
         { .utf8name = "nodeList", .method = node_list },
+        { .utf8name = "subArtifact", .method = sub_artifact },
+        { .utf8name = "profileConversion", .method = profile_conversion },
         { .utf8name = "publishNodes", .method = publish_nodes },
         { .utf8name = "syncProfile", .method = sync_profile },
         { .utf8name = "syncPreferences", .method = sync_preferences },

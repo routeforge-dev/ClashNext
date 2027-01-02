@@ -17,7 +17,7 @@ internal sealed class SyncSlot : IDisposable
     }
 
     private readonly string root, pointer, stage;
-    private bool published;
+    internal Version? Published { get; private set; }
     internal Version Baseline { get; }
     internal string Profile => Path.Combine(stage, "profile.yaml");
     private string State => Profile + ".sync.json";
@@ -121,7 +121,7 @@ internal sealed class SyncSlot : IDisposable
 
     internal void Publish(Version candidate, string operation, string? selected, string? reviewed)
     {
-        if (published || operation is not ("pull" or "push" or "undo") || Read(stage) != candidate) throw new InvalidDataException();
+        if (Published != null || operation is not ("pull" or "push" or "undo") || Read(stage) != candidate) throw new InvalidDataException();
         string? previous = null, expected = null;
         if (operation == "pull" && (reviewed ?? Baseline.Hash) is string old && candidate.Hash != old)
             (previous, expected) = (selected ?? Baseline.Profile, old);
@@ -139,13 +139,13 @@ internal sealed class SyncSlot : IDisposable
         // The WinUI process holds an exclusive per-user instance lock. Publish all
         // three files by moving just one pointer, never by replacing them in turn.
         File.Move(next, pointer, Baseline.Directory != root);
-        published = true;
+        Published = candidate with { PreviousHash = expected };
     }
 
     public void Dispose()
     {
         // Leave legacy files alone; only remove generations created by this client.
-        var unused = published ? Baseline.Directory : stage;
+        var unused = Published != null ? Baseline.Directory : stage;
         if (unused == root) return;
         try { Directory.Delete(unused, recursive: true); }
         catch (IOException) { }

@@ -76,8 +76,8 @@ public static class CnTool
             using var output = new MemoryStream(); var buffer = new byte[8192]; int count;
             while ((count = await child.StandardOutput.BaseStream.ReadAsync(buffer, timeout.Token)) > 0)
             {
-                // Both responses can contain a JSON-escaped 8 MiB document plus metadata.
-                int limit = arguments is ["profile", "runtime", ..] or ["sub", "render", "--expect-revision", _] ? 52 : 8;
+                // Confirmed renders can contain a JSON-escaped 8 MiB document plus metadata.
+                int limit = arguments is ["profile", "runtime", ..] or ["sub", "render", .., "--expect-revision", _] ? 52 : 8;
                 if (output.Length + count > limit * 1024 * 1024) throw new InvalidDataException();
                 output.Write(buffer, 0, count);
             }

@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'apps/windows/**'
+      - '.github/scripts/store_surface.py'
       - 'apps/shared/fonts/**'
       - '.github/scripts/preference_return.py'
       - 'bins/cn/**'
@@ -76,6 +77,8 @@ jobs:
           }
           Copy-Item ci/local.yaml $verify
           Copy-Item "$env:GITHUB_WORKSPACE/Cargo.lock" "$stage/Cargo.lock"
+          python -I "$env:GITHUB_WORKSPACE/.github/scripts/store_surface.py" windows "$stage/cn.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Check Winsock outbound interface protection
         run: cargo +stable test --locked --release -p cn --bin cn windows_tun::tests
       - name: Exercise runtime supervision, forwarding, mode, group and trace

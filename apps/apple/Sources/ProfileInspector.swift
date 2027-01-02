@@ -769,6 +769,9 @@ enum ProfileInspector {
         guard let rawPtr else { throw ProfileInspectionError.invalidResponse }
         defer { cn_json_free(rawPtr) }
         let jsonData = Data(bytes: rawPtr, count: strlen(rawPtr))
-        return try JSONDecoder().decode(ProfileDiffV2.self, from: jsonData)
+        let diff = try JSONDecoder().decode(ProfileDiffV2.self, from: jsonData)
+        guard diff.origin == "offline_profile", diff.status == "ok", diff.error == nil,
+              diff.old_profile_id != nil, diff.new_profile_id != nil else { throw ProfileInspectionError.invalidResponse }
+        return diff
     }
 }

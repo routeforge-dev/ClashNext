@@ -419,9 +419,10 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                     Policies(viewport, inspector, vpn, command, section, { section = it }, grid, { preferredGrid = it }, modeExpanded,
                         openProfile = { navigate(Page.Profile) }, showRequests = { requestRule = it; page = Page.Connections })
                 } else Column(viewport.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(
-                    // Closing the credential sheet returns to the sync outcome and active profile,
-                    // not the scroll position left by the compact IME viewport behind the dialog.
-                    key(page == Page.Profile && inspector.syncSession != null) { rememberScrollState() }
+                    // A completed comparison removes the bottom action row. Start the resulting
+                    // page at its receipt, even when enlarged text filled several viewports.
+                    key(page == Page.Profile && inspector.syncSession != null,
+                        page == Page.Profile && inspector.comparison != null) { rememberScrollState() }
                 ).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (vpn.note.isNotEmpty()) {
@@ -482,6 +483,7 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface)
                             SubscriptionEntry(inspector, vpn, Modifier.fillMaxWidth(), showSubscriptions)
                             NodeListEntry()
+                            ReviewedDocumentEntries()
                             if (current != null && inspector.comparison == null) {
                                 TextButton(onClick = { section = PolicySection.Nodes; page = Page.Policy }) {
                                     Text("节点 / ${current.counts.field("nodes")}　›")
@@ -500,6 +502,9 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                                 if (vpn.phase == Phase.Offline && inspector.draft == null) {
                                     val current = inspector.profile
                                     var confirming by remember(current) { mutableStateOf(false) }
+                                    if (current != null && inspector.canUndoEdit) {
+                                        Action("撤销上次编辑") { inspector.previewUndoEdit(current) }
+                                    }
                                     Action("打开托管副本", enabled = !inspector.busy, onClick = inspector::openManaged)
                                     SyncEntry(inspector)
                                     if (current != null && current.format == 0 && !current.sampleOnly) {
@@ -523,11 +528,22 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                                 }
                             }
                             inspector.comparison?.let { diff ->
-                                Diff(diff)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Action("应用变更", Modifier.weight(1f), primary = true,
-                                        enabled = !inspector.busy && vpn.phase == Phase.Offline) { inspector.resolve(true) }
-                                    Action("保留当前配置", Modifier.weight(1f)) { inspector.resolve(false) }
+                                val undo = inspector.reviewingEditUndo
+                                Diff(diff, inspector.comparisonSource)
+                                Reading(if (undo) "只恢复本次编辑前的离线配置，不改动原文件或托管副本。下次连接时生效。"
+                                    else "只替换离线配置，不修改原文件。下次连接时生效。")
+                                val applyLabel = if (undo) "确认撤销编辑" else "应用变更"
+                                val canApply = !inspector.busy && vpn.phase == Phase.Offline
+                                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                    if (maxWidth < 300.dp * LocalDensity.current.fontScale) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Action(applyLabel, Modifier.fillMaxWidth(), primary = true, enabled = canApply) { inspector.resolve(diff, true) }
+                                            Action("保留当前配置", Modifier.fillMaxWidth(), enabled = !inspector.busy) { inspector.resolve(diff, false) }
+                                        }
+                                    } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Action(applyLabel, Modifier.weight(1f), primary = true, enabled = canApply) { inspector.resolve(diff, true) }
+                                        Action("保留当前配置", Modifier.weight(1f), enabled = !inspector.busy) { inspector.resolve(diff, false) }
+                                    }
                                 }
                             }
                         }
@@ -1634,44 +1650,47 @@ private class ModuleEditor(val index: Int?, val remote: Boolean)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun SourceEditor(inspector: ProfileInspector, source: String) {
     Dialog(onDismissRequest = {}, properties = DialogProperties(
         dismissOnBackPress = false, dismissOnClickOutside = false,
         securePolicy = SecureFlagPolicy.SecureOn, usePlatformDefaultWidth = false,
         decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.safeDrawingPadding().imePadding().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionTitle("编辑源文本", "SOURCE", TitleInk.Subscriptions)
-                Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (inspector.canUndoField) {
-                        Action("撤销", onClick = inspector::undoLastField)
-                    }
-                    Action("放弃编辑", Modifier.weight(1f), enabled = !inspector.busy) { inspector.updateDraft(null) }
-                    Action("校验并比较", Modifier.weight(1f), enabled = !inspector.busy, primary = true,
-                        onClick = inspector::previewEdit)
-                }
-                var fields by remember(source) { mutableStateOf(false) }
-                var rules by remember { mutableStateOf(false) }
-                val page = inspector.rulePage
-                if (inspector.profile?.format == 0) {
-                    Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Action("源文本", Modifier.weight(1f), !inspector.busy, selected = !fields && !rules) { fields = false; rules = false }
-                        Action("修改字段", Modifier.weight(1f), !inspector.busy, selected = fields) { fields = true; rules = false }
-                        Action("规则列表", Modifier.weight(1f), !inspector.busy, selected = rules) {
-                            rules = true
-                            fields = false
-                            inspector.loadRules()
+            BoxWithConstraints(Modifier.safeDrawingPadding().imePadding().padding(16.dp)) {
+                // Leave room for the focused editor even when large text wraps the controls above the IME.
+                val controls = Modifier.heightIn(max = maxHeight * .65f).verticalScroll(rememberScrollState())
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    var fields by remember(source) { mutableStateOf(false) }
+                    var rules by remember { mutableStateOf(false) }
+                    val page = inspector.rulePage
+                    Column(controls, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SectionTitle("编辑源文本", "SOURCE", TitleInk.Subscriptions)
+                        Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (inspector.canUndoDraft) Action("撤销") { inspector.undoDraft(source) }
+                            Action("放弃编辑", enabled = !inspector.busy) { inspector.updateDraft(null) }
+                            Action("校验并比较", enabled = !inspector.busy, primary = true, onClick = inspector::previewEdit)
+                        }
+                        if (inspector.profile?.format == 0) {
+                            Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Action("源文本", Modifier.weight(1f), !inspector.busy, selected = !fields && !rules) { fields = false; rules = false }
+                                Action("修改字段", Modifier.weight(1f), !inspector.busy, selected = fields) { fields = true; rules = false }
+                                Action("规则列表", Modifier.weight(1f), !inspector.busy, selected = rules) {
+                                    rules = true
+                                    fields = false
+                                    inspector.loadRules()
+                                }
+                            }
                         }
                     }
+                    if (rules && page != null) RuleList(inspector, page, Modifier.weight(1f).fillMaxWidth())
+                    else if (rules) Action("重新读取规则", enabled = !inspector.busy) { inspector.loadRules() }
+                    else if (fields) ClashFields(inspector, Modifier.weight(1f).fillMaxWidth())
+                    else OutlinedTextField(source, { inspector.updateDraft(it) }, Modifier.weight(1f).fillMaxWidth(),
+                        readOnly = inspector.busy, textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
+                        label = { Text("配置源文本") })
                 }
-                if (rules && page != null) RuleList(inspector, page, Modifier.weight(1f).fillMaxWidth())
-                else if (rules) Action("重新读取规则", enabled = !inspector.busy) { inspector.loadRules() }
-                else if (fields) ClashFields(inspector, Modifier.weight(1f).fillMaxWidth())
-                else OutlinedTextField(source, { inspector.updateDraft(it) }, Modifier.weight(1f).fillMaxWidth(),
-                    readOnly = inspector.busy, textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
-                    label = { Text("配置源文本") })
             }
         }
     }
@@ -1704,8 +1723,41 @@ internal fun ruleChangeReading(rules: JSONObject): String {
     return "规则 ${rules.field("old_count")} → ${rules.field("new_count")} · $change"
 }
 
-@Composable internal fun Diff(d: JSONObject) {
-    SectionTitle("导入前差异预览", "IMPORT DIFF", TitleInk.Subscriptions)
+// Never coerce a missing field, a string or a fractional number to a zero-length range.
+internal fun sourceRangeReading(diff: JSONObject): String {
+    val unavailable = "原文范围不可用，请重新比较。"
+    val range = diff.optJSONObject("source_range") ?: return unavailable
+    fun number(key: String) = (range.opt(key) as? Int)?.takeIf { it in 0..LIMIT }
+    val old = number("old_lines") ?: return unavailable
+    val next = number("new_lines") ?: return unavailable
+    val left = number("old_span") ?: return unavailable
+    val right = number("new_span") ?: return unavailable
+    if (old == 0 || next == 0 || left > old || right > next || old - left != next - right) return unavailable
+    val before = diff.opt("old_profile_id") as? String ?: return unavailable
+    val after = diff.opt("new_profile_id") as? String ?: return unavailable
+    if (!digestPattern.matches(before) || !digestPattern.matches(after)) return unavailable
+    if (range.opt("first_line") === JSONObject.NULL) {
+        return if (left == 0 && right == 0 && before == after) "原文一致 / 共 $old 行" else unavailable
+    }
+    val first = number("first_line") ?: return unavailable
+    // Both sides must leave the same nonnegative suffix after the common prefix.
+    if (before == after || left + right == 0 || first !in 1..(old - left + 1)) return unavailable
+    fun span(count: Int, empty: String) = when (count) {
+        0 -> "0 行（$empty）"
+        1 -> "第 $first 行"
+        else -> "第 $first 至 ${first + count - 1} 行"
+    }
+    return "原文有变更 / $old → $next 行\n首处差异 / 第 $first 行\n" +
+        "原范围 / ${span(left, "插入")}\n新范围 / ${span(right, "删除")}\n" +
+        "对照包含注释和换行。范围内可能有未改动的行。"
+}
+
+@Composable internal fun Diff(d: JSONObject, source: String) {
+    SectionTitle("配置差异", "PROFILE DIFF", TitleInk.Subscriptions)
+    Record("原文对照") {
+        Reading("当前配置 → $source")
+        Reading(remember(d) { sourceRangeReading(d) })
+    }
     Reading("模式 ${modeTitle(d.field("old_mode"))} → ${modeTitle(d.field("new_mode"))}")
     for (change in settingChanges(d)) Reading(change)
     for (key in listOf("nodes", "groups")) {
@@ -1715,9 +1767,6 @@ internal fun ruleChangeReading(rules: JSONObject): String {
     Reading(ruleChangeReading(d.getJSONObject("rules")))
     val evaluated = d.getInt("evaluated_targets")
     Reading(if (evaluated == 0) "未比较样本路由" else "预计样本路由变更 ${d.getJSONArray("target_changes").length()} / $evaluated")
-    d.getJSONArray("target_changes").objects().forEach { change ->
-        Reading("${change.field("target")} · ${change.field("old_final_action")} → ${change.field("new_final_action")}")
-    }
 }
 
 @Composable private fun SnapshotSummary(s: JSONObject) {

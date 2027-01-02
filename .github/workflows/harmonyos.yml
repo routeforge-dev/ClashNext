@@ -7,6 +7,7 @@ on:
       - 'apps/harmonyos/**'
       - 'apps/shared/fonts/**'
       - '.github/scripts/preference_return.py'
+      - '.github/scripts/store_surface.py'
       - '.github/workflows/harmonyos-distribution.yml'
       - '.github/workflows/harmonyos.yml'
       - 'crates/**'
@@ -69,7 +70,10 @@ jobs:
           cargo +stable generate-lockfile
           cargo +stable update -p idna_adapter --precise 1.2.0
       - name: Cross-build Rust and link the N-API module
-        run: bash apps/harmonyos/tools/build-native.sh
+        run: |
+          bash apps/harmonyos/tools/build-native.sh
+          python3 -I .github/scripts/store_surface.py archive target/aarch64-unknown-linux-ohos/release/libcn_ffi.a
+          python3 -I .github/scripts/store_surface.py ohos target/harmonyos/libclashnext.so
       - name: Replay desktop files through the same N-API callbacks on Linux
         env:
           CARGO_PROFILE_DEV_DEBUG: '0'

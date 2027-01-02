@@ -295,7 +295,8 @@ async fn linux_sync_review_distinguishes_rule_replacement_reordering_and_local_m
         assert!(report.effective.contains("\nDNS ") && report.effective.contains("\n节点 IPv6 "));
         assert_eq!(report.current.rules, format!("规则：3 → 3 条 / {label}"));
         assert!(!report.current.rules.contains(".test") && !report.destination.contains("test.cns"));
-        assert!(report.details.contains("\"new_mode\": \"rule\"") && report.details.contains("test.cns"));
+        assert!(report.details.contains("原文模式：全局 → 规则") && report.details.contains("原文对照：2 → 3 行 / 第 1 行起，范围 2 → 3 行"));
+        assert!(!report.details.contains(".test") && !report.details.contains("test.cns") && !report.details.contains("dav.example.org"));
         fs::remove_file(root.join("dns-overrides.json")).unwrap();
     }
 }
@@ -319,6 +320,7 @@ async fn linux_sync_review_distinguishes_duplicate_replacements_from_moves_witho
         assert_eq!(report.current.rules, format!("规则：4 → 4 条 / {status}"));
         assert!(shown.pins.scope.label.starts_with("加密文件 / ") && !shown.pins.scope.label.contains("private-name"));
         assert!(!report.destination.contains("private-name") && !report.current.rules.contains(".test"));
+        assert!(!report.details.contains("private-name") && !report.details.contains(".test"));
         assert!(pending.tx.store.snapshot().unwrap() == Snapshot::default());
     }
     let remote = transaction(root, before.as_bytes(), Operation::Pull);
@@ -331,14 +333,35 @@ fn linux_sync_review_keeps_same_count_replacements_and_comment_only_edits_distin
     let source = ("clash", Arc::new(old.as_bytes().to_vec()));
     let describe = |text: String| {
         let (_, diff) = compare_source(&source, "clash", text.into_bytes(), String::new()).unwrap();
-        Summary::describe(&diff).unwrap()
+        diff
     };
     let replacement = describe(old.replace("private-", "replacement-"));
     assert_eq!(replacement.inventory, "节点：新增 1 / 移除 1 / 修改 0\n策略组：新增 1 / 移除 1 / 修改 0");
     let comment = describe(format!("{old}# private comment\n"));
-    assert!(comment.settings.contains("指纹不同") && !comment.settings.contains("private"));
+    assert_eq!(comment.range, "原文对照：3 → 4 行 / 第 4 行起，范围 0 → 1 行");
+    assert!(comment.settings.contains("注释和换行") && !comment.to_string().contains("private"));
     assert!(comment.rules.ends_with("未变") && !comment.inventory.contains("新增 1"));
-    assert!(describe(old.into()).settings.contains("指纹相同"));
+    assert_eq!(describe(old.into()).range, "原文对照：共 3 行，原文一致。");
+}
+
+#[tokio::test]
+async fn linux_sync_review_source_ranges_distinguish_session_saved_copy_and_offline_undo() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let remote = Object(LocalVaultStore::new(root.join("vault.cns")));
+    let first = push(transaction(root, A, Operation::Push), &remote);
+    let edited = b"mixed-port: 8101\n# hidden-comment\nrules: ['MATCH,REJECT']\n";
+    let second = push(transaction(root, edited, Operation::Push), &remote);
+    let encrypted = remote.0.get_vault().unwrap();
+    let Outcome::Preview(undo, review, report) = transaction(root, profile::DEFAULT, Operation::Undo).offline().unwrap()
+        else { panic!("missing offline review") };
+    assert_eq!(report.saved.as_ref().unwrap().range, "原文对照：3 → 2 行 / 第 2 行起，范围 1 → 0 行");
+    assert_ne!(report.current.range, report.saved.as_ref().unwrap().range);
+    assert!(report.details.contains("原文有变") && !report.details.contains("hidden-comment"));
+    assert!(undo.tx.store.snapshot().unwrap() == second);
+    let restored = adopt(&undo, &review, None);
+    assert!(restored.current == first.current && restored.baseline == second.baseline);
+    assert_eq!(remote.0.get_vault().unwrap(), encrypted);
 }
 
 #[test]

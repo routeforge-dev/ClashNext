@@ -1,5 +1,7 @@
 mod capture;
 #[cfg(not(target_os = "ios"))]
+mod certificate_ui;
+#[cfg(not(target_os = "ios"))]
 mod conversion_ui;
 #[cfg(not(target_os = "ios"))]
 mod dns_lab_ui;
@@ -11,6 +13,10 @@ mod network;
 #[cfg(not(target_os = "ios"))]
 mod network_ui;
 mod path_cli;
+#[cfg(not(target_os = "ios"))]
+mod recipe_ui;
+#[cfg(not(target_os = "ios"))]
+mod source_ui;
 mod rewrite_cli;
 mod script;
 mod selections;
@@ -189,6 +195,14 @@ enum MitmAction {
         #[arg(long)]
         expect_fingerprint: String,
     },
+    /// Retire one exact host from an existing local session, even under a wildcard. Read the name from stdin.
+    Exclude {
+        #[arg(long)] http_controller: String,
+        #[arg(long)] secret: String,
+        #[arg(long, required_unless_present = "expect_revision", conflicts_with = "expect_revision")]
+        preview: bool,
+        #[arg(long)] expect_revision: Option<String>,
+    },
     /// Read a local certificate management request from stdin; return a redacted status.
     Manage {
         #[arg(long)]
@@ -248,6 +262,9 @@ enum ProfileAction {
     Revisions {
         #[arg(long)]
         state_dir: PathBuf,
+        /// Include changed source ranges and categories without printing raw lines.
+        #[arg(long)]
+        compare_source: bool,
     },
     /// Save a validated Clash copy without activating it. Create-only unless --expected is supplied.
     Save {
@@ -484,9 +501,15 @@ struct Convert {
     from: Format,
     #[arg(long, value_enum)]
     to: OutputFormat,
-    /// Optional destination file; prints the converted profile to stdout when omitted.
+    /// Create a new private file; without --preview or --output prints a private document.
     #[arg(long)]
     output: Option<PathBuf>,
+    /// Check a standalone profile for semantic loss without outputting its contents.
+    #[arg(long, conflicts_with_all = ["output", "state_dir", "expect_revision"])]
+    preview: bool,
+    /// Export the exact reviewed standalone profile, never replacing an existing file.
+    #[arg(long, requires = "output", conflicts_with = "state_dir")]
+    expect_revision: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -1192,6 +1215,23 @@ fn run() -> Result<Option<Value>, String> {
             }
         }
         Command::Profile(ProfileAction::Convert(args)) => {
+            if args.preview || args.expect_revision.is_some() {
+                let bytes = sync_cli::read_document(&args.profile, cn_client::MAX_PROFILE_BYTES as u64)?;
+                let from = match args.from { Format::Surge => "surge", Format::Singbox => "singbox", Format::Clash => "clash" };
+                let to = match args.to { OutputFormat::Clash => "clash", OutputFormat::Singbox => "singbox" };
+                let mut result = cn_client::profile_conversion::convert(from, to, &bytes, args.expect_revision.as_deref());
+                if args.preview && result["status"] == "preview" { return Ok(Some(result)); }
+                if result["status"] == "conflict" { return Err("profile review changed; preview again".into()); }
+                if result["status"] != "rendered" {
+                    return Err(format!("profile cannot be converted without loss: {}", result["category"].as_str().unwrap_or("source")));
+                }
+                let path = args.output.as_deref().ok_or("choose a new private file")?;
+                let Value::String(data) = result["document"].take() else { return Err("missing reviewed profile".into()) };
+                let data = zeroize::Zeroizing::new(data);
+                sync_cli::publish_document(path, data.as_bytes(), parent_id(path).map_err(|_| "cannot identify output directory")?)?;
+                return Ok(Some(json!({"status":"saved", "nodes":result["nodes"],"groups":result["groups"],
+                    "rules":result["rules"], "bytes":data.len()})));
+            }
             let ir = load_cached(
                 args.from,
                 &read_profile(&args.profile)?,
@@ -1205,8 +1245,8 @@ fn run() -> Result<Option<Value>, String> {
                 OutputFormat::Singbox => export_singbox_json(&ir).map_err(|e| e.to_string())?,
             };
             if let Some(output_path) = &args.output {
-                fs::write(output_path, rendered.as_bytes())
-                    .map_err(|_| "cannot write converted profile".to_string())?;
+                sync_cli::publish_document(output_path, rendered.as_bytes(),
+                    parent_id(output_path).map_err(|_| "cannot identify output directory")?)?;
                 Ok(Some(json!({
                     "nodes": ir.nodes.len(),
                     "groups": ir.groups.len(),
@@ -1244,9 +1284,13 @@ fn run() -> Result<Option<Value>, String> {
                 .map_err(|e| format!("profile rollback: {e:?}"))?;
             Ok(Some(json!({"status":"rolled_back", "revision":revision, "applied":false})))
         }
-        Command::Profile(ProfileAction::Revisions { state_dir }) => {
+        Command::Profile(ProfileAction::Revisions { state_dir, compare_source }) => {
             let store = cn_client::profile_store::ProfileStore::open(&state_dir)
                 .map_err(|e| format!("profile store: {e:?}"))?;
+            if compare_source {
+                let review = store.review_sources().map_err(|e| format!("profile review: {e:?}"))?;
+                return Ok(Some(json!(review)));
+            }
             let (saved, applied) = store.revisions().map_err(|e| format!("profile revisions: {e:?}"))?;
             Ok(Some(json!({"saved": saved, "last_applied": applied})))
         }
@@ -1934,6 +1978,14 @@ fn run() -> Result<Option<Value>, String> {
             }
             MitmAction::Revoke { state_dir, expect_fingerprint } => {
                 cn_dataplane::mitm::revoke_ca(&state_dir, &expect_fingerprint).map_err(|e| e.to_string()).map(Some)
+            }
+            MitmAction::Exclude { http_controller, secret, expect_revision, .. } => {
+                let mut host = String::new();
+                io::stdin().lock().take(257).read_to_string(&mut host).map_err(|_| "invalid host input")?;
+                Ok(Some(match live_cli::exclude_host(&http_controller, &secret, &host, expect_revision.as_deref())? {
+                    live_cli::Exclusion::Review(revision) => json!({"status":"preview", "revision":revision, "lifetime_seconds":60}),
+                    live_cli::Exclusion::Removed(count) => json!({"status":"excluded", "excluded_count":count}),
+                }))
             }
             MitmAction::Manage { state_dir } => {
                 use cn_dataplane::mitm::{manage_ca, CA_REQUEST_LIMIT};

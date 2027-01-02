@@ -22,6 +22,7 @@ UNREQUIRED = (
 # sample profiles and the workspace manifest, affects every target.
 OWNERS = (
     ((SCRIPTS + 'ci_scope.py',), TARGETS),
+    ((SCRIPTS + 'store_surface.py',), ('android', 'apple')),
     (('bins/cn/', 'tools/tail-control/'), ('workspace', 'cli', 'wireguard')),
     (('apps/shared/fonts/', SCRIPTS + 'preference_return.py'), ('android', 'apple')),
     (('apps/android/', SCRIPTS + 'android_', WORKFLOWS + 'android.yml'), ('android',)),
@@ -39,7 +40,9 @@ OWNERS = (
 def targets(paths):
     affected = set()
     for path in paths:
-        if not path.startswith(UNREQUIRED):
+        if path == 'apps/linux/ci/notices.py':
+            affected.add('workspace')
+        elif not path.startswith(UNREQUIRED):
             affected.update(next((names for prefixes, names in OWNERS if path.startswith(prefixes)), TARGETS))
     return affected
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -1218,14 +1219,6 @@ public sealed partial class MainWindow
         Console.WriteLine($"tray-session/{theme}: unexpected exit, unresolved proxy blocked restart, explicit retry verified");
     }
 
-    private static Button? DialogButton(DependencyObject root, string text)
-    {
-        if (root is Button button && Equals(button.Content, text)) return button;
-        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-            if (DialogButton(VisualTreeHelper.GetChild(root, i), text) is { } match) return match;
-        return null;
-    }
-
     private async Task AssertBundledType()
     {
         // WinUI silently falls back on an invalid ms-appx URI or family. Compare real glyphs too.
@@ -1258,6 +1251,9 @@ public sealed partial class MainWindow
         }
     }
 
+    // Substitute only the native Open dialog. The editor, private pipe and review run normally.
+    private string[] smokeNodeFiles = [];
+
     private async Task ExerciseEmptyNodeConversion(string theme, string commit, string output)
     {
         if (profilePath != null || runtime.Running || subscriptions.Count != 0 || !string.IsNullOrEmpty(SourceUrl.Password))
@@ -1287,9 +1283,13 @@ public sealed partial class MainWindow
         var form = (StackPanel)((ScrollViewer)dialog.Content).Content;
         var options = (StackPanel)form.Children[0];
         var formats = options.Children.OfType<ComboBox>();
-        if (!formats.Any(c => c is { Header: "来源格式", IsEnabled: true, SelectedItem: "URI 列表（含 Base64）" } &&
-                c.Items.Contains("逐文件自动识别")) ||
-            !formats.Any(c => c is { Header: "目标格式", IsEnabled: true, SelectedItem: "Clash YAML" }) ||
+        var from = formats.Single(c => Equals(c.Header, "来源格式"));
+        if (!from.IsEnabled || !Equals(from.SelectedItem, "URI 列表（含 Base64）") ||
+            !from.Items.Cast<string>().SequenceEqual(new[] { "URI 列表（含 Base64）", "Clash YAML", "Surge 节点列表", "sing-box JSON",
+                "逐文件自动识别", "Quantumult X", "Loon" }) ||
+            !formats.Any(c => c is { Header: "目标格式", IsEnabled: true, SelectedItem: "Clash YAML" } &&
+                c.Items.Cast<string>().SequenceEqual(new[] { "Clash YAML", "sing-box JSON", "URI 列表", "Surge 列表", "Surge Mac", "Loon",
+                    "Quantumult X", "Surfboard", "Egern", "Shadowrocket", "Stash", "Clash.Meta / Mihomo", "JSON", "V2Ray / Base64" })) ||
             !formats.Any(c => c is { Header: "来源顺序", Visibility: Visibility.Collapsed, SelectedIndex: -1 }) ||
             !options.Children.OfType<TextBox>().Where(t => t.IsEnabled && t.Text == "").Select(t => t.Header)
                 .SequenceEqual(new object[] { "只包含名称（可选正则）", "排除名称（可选正则）" }) ||
@@ -1298,10 +1298,139 @@ public sealed partial class MainWindow
             form.Children.Last().Visibility != Visibility.Collapsed)
             throw new InvalidDataException("Missing conversion options or premature export approval");
         await Capture(dialog, "node-conversion-empty", theme, commit, output);
+        // All screenshots precede editing. Exercise the real controls without opening a native picker.
+        var steps = Command("处理链");
+        await WaitForLayout(steps);
+        await InvokeReading(steps);
+        static IEnumerable<Control> Controls(Panel panel)
+        {
+            foreach (var child in panel.Children)
+            {
+                if (child is Control control) yield return control;
+                else if (child is Panel nested)
+                    foreach (var item in Controls(nested)) yield return item;
+            }
+        }
+        var controls = Controls(options);
+        var operation = controls.OfType<ComboBox>().Single(c => Equals(c.Header, "内置操作"));
+        var enabled = controls.OfType<CheckBox>().Single(c => Equals(c.Content, "启用处理链"));
+        var sort = controls.OfType<CheckBox>().Single(c => Equals(c.Content, "按节点名称排序"));
+        var addStep = Command("添加步骤");
+        await WaitForLayout(addStep);
+        if (!operation.Items.Cast<string>().SequenceEqual(new[] { "保留匹配项", "删除匹配项", "添加前缀", "添加后缀", "替换名称",
+                "优先匹配", "排序", "设置 UDP / TFO", "地区旗帜", "按配置去重" }) ||
+            enabled.IsEnabled || Command("另存处理链…").IsEnabled || !Command("加载处理链…").IsEnabled)
+            throw new InvalidDataException("Unexpected empty recipe state");
+        operation.SelectedItem = "添加前缀";
+        await InvokeReading(addStep);
+        var prefix = controls.OfType<TextBox>().Single(t => Equals(t.Header, "前缀文本"));
+        await WaitForLayout(prefix);
+        prefix.Text = "Local-";
+        operation.SelectedItem = "排序";
+        await InvokeReading(addStep);
+        var move = Command("向上移");
+        await WaitForLayout(move);
+        await InvokeReading(move);
+        if (nodeConversion is not { RecipeEnabled: true, StepCount: 2 } || nodeConversion.StepAt(0).Op != "sort" ||
+            nodeConversion.StepAt(1).Text != "Local-" || sort.IsEnabled || sort.Visibility != Visibility.Collapsed ||
+            !Command("另存处理链…").IsEnabled || preview.IsEnabled || export.IsEnabled)
+            throw new InvalidDataException("Recipe edits, order or consent boundary incorrect");
+        ((IToggleProvider)new CheckBoxAutomationPeer(enabled)).Toggle();
+        using var toggle = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        while (enabled.IsChecked != false) await Task.Delay(16, toggle.Token);
+        if (nodeConversion.RecipeEnabled || !sort.IsEnabled || sort.Visibility != Visibility.Visible)
+            throw new InvalidDataException("Ordinary sort not restored when recipe disabled");
+        await InvokeReading(Command("向下移"));
+        await InvokeReading(Command("删除步骤"));
+        if (nodeConversion.StepCount != 1 || nodeConversion.StepAt(0).Text != "Local-")
+            throw new InvalidDataException("Deleting selected recipe step damaged a different step");
+        await InvokeReading(Command("清空处理链"));
+        if (nodeConversion.StepCount != 0 || enabled.IsEnabled || Command("另存处理链…").IsEnabled || preview.IsEnabled || export.IsEnabled)
+            throw new InvalidDataException("Clearing a recipe retained active controls");
+        var session = nodeConversion;
+        var approval = (StackPanel)form.Children.Last();
+        var consent = approval.Children.OfType<CheckBox>().Single();
+        var report = form.Children.OfType<TextBlock>().Single();
+        ComboBox Choice(string label) => controls.OfType<ComboBox>().Single(c => Equals(c.Header, label));
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            string qx = Path.Combine(folder.FullName, "input-qx.list"), loon = Path.Combine(folder.FullName, "input-loon.list");
+            await File.WriteAllTextAsync(qx, "shadowsocks=one.test:8443,method=aes-128-gcm,password=fixture,tag=HK01\n" +
+                "shadowsocks=one.test:8443,method=aes-128-gcm,password=fixture,tag=HK02\nhttp=other.test:80,tag=HK-JP");
+            await File.WriteAllTextAsync(loon, "JP03=shadowsocks,one.test,8443,aes-128-gcm,\"fixture-two\"");
+            from.SelectedItem = "Quantumult X";
+            smokeNodeFiles = [qx];
+            await ClickAndWait(add);
+            operation.SelectedItem = "保留匹配项";
+            await InvokeReading(addStep);
+            var regions = controls.OfType<TextBox>().Single(c => Equals(c.Header, "地区代码（英文逗号分隔）"));
+            await WaitForLayout(regions);
+            regions.Text = "hk, JP";
+            Choice("端点格式有效").SelectedItem = "是";
+            operation.SelectedItem = "地区旗帜";
+            await InvokeReading(addStep);
+            var flags = Choice("名称开头的旗帜");
+            flags.SelectedItem = "移除";
+            if (!session.StepAt(1).Remove) throw new InvalidDataException("Flag removal missing");
+            flags.SelectedItem = "添加";
+            operation.SelectedItem = "按配置去重";
+            await InvokeReading(addStep);
+            var keep = Choice("保留节点");
+            keep.SelectedItem = "末个";
+            if (session.StepAt(0) is not { Regions: "hk, JP", EndpointValid: true } || session.StepAt(1).Remove || !session.StepAt(2).KeepLast)
+                throw new InvalidDataException("Missing label, endpoint, flag or alias options");
+            async Task Review(int sources, int nodes, int filtered, int duplicates)
+            {
+                await ClickAndWait(preview);
+                if (session.Preview is not { } counts || counts.Sources != sources || counts.Nodes != nodes || counts.Filtered != filtered ||
+                    counts.Duplicates != duplicates || report.Text != counts.ToString() || !report.Text.Contains("02  地区旗帜") ||
+                    !report.Text.Contains("03  按配置去重") || new[] { "fixture", ".test", "HK01", "JP03", "revision", folder.FullName }.Any(report.Text.Contains) ||
+                    approval.Visibility != Visibility.Visible || consent.IsChecked != false || export.IsEnabled)
+                    throw new InvalidDataException("Incorrect or unsafe node filter preview");
+                consent.IsChecked = true;
+                if (!export.IsEnabled) throw new InvalidDataException("Explicit node review did not enable export");
+            }
+            void Revoked()
+            {
+                if (session.Preview != null || export.IsEnabled || approval.Visibility != Visibility.Collapsed || consent.IsChecked != false || report.Text != "")
+                    throw new InvalidDataException("Node filter edit retained approval");
+            }
+            await Review(1, 1, 1, 1);
+            keep.SelectedItem = "首个";
+            Revoked();
+            await InvokeReading(Command("清空"));
+            from.SelectedItem = "Loon";
+            smokeNodeFiles = [loon];
+            await ClickAndWait(add);
+            await Review(1, 1, 0, 0);
+            from.SelectedItem = "逐文件自动识别";
+            Revoked();
+            smokeNodeFiles = [qx];
+            await ClickAndWait(add);
+            await Review(2, 2, 1, 1);
+            Choice("步骤顺序（选择编辑）").SelectedIndex = 0;
+            var endpoint = Choice("端点格式有效");
+            if (!Equals(endpoint.SelectedItem, "是") || !export.IsEnabled) throw new InvalidDataException("Reopening step lost endpoint or review");
+            endpoint.SelectedItem = "否";
+            Revoked();
+            if (session.StepAt(0).EndpointValid != false) throw new InvalidDataException("Negative endpoint condition missing");
+            endpoint.SelectedItem = "不限";
+            if (session.StepAt(0).EndpointValid != null) throw new InvalidDataException("Optional endpoint condition cannot be cleared");
+            Console.WriteLine($"node-filters/{theme}: PASS manual and mixed sources, editor, private counts and revoked approval");
+        }
+        finally
+        {
+            smokeNodeFiles = [];
+            folder.Delete(recursive: true);
+        }
+        await InvokeReading(steps);
+        Console.WriteLine($"node-recipe/{theme}: editor opened, edited, reordered, disabled and cleared without applying");
         await InvokeReading(close);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         while (nodeDialog != null) await Task.Delay(16, deadline.Token);
-        if (nodeConversion != null || currentPage != "subscriptions" || profilePath != null || runtime.Running || !entry.IsEnabled)
+        if (nodeConversion != null || session is not { Count: 0, StepCount: 0, RecipeEnabled: false, Preview: null } ||
+            currentPage != "subscriptions" || profilePath != null || subscriptions.Count != 0 || runtime.Running || !entry.IsEnabled)
             throw new InvalidDataException("Closing node conversion retained a session or changed the console");
         Console.WriteLine($"node-conversion/{theme}: entry opened, empty preview and export disabled, closed without applying");
     }
@@ -1343,7 +1472,11 @@ public sealed partial class MainWindow
             AssertInk(Heading.Foreground, DestinationInk(id), id);
             AssertInk(PageLabel.Foreground, Heading.Foreground, PageLabel.Text);
             if (id == "policies") await Capture(Surface, "navigation-empty", theme, commit, directory);
-            if (id == "subscriptions") await ExerciseEmptyNodeConversion(theme, commit, output);
+            if (id == "subscriptions")
+            {
+                await ExerciseEmptyNodeConversion(theme, commit, output);
+                await ExerciseDocumentReviews(theme, commit, output);
+            }
             if (id == "dns") await ExerciseDnsLab(theme, commit, output);
             await ActivateReading(destinations["overview"]);
         }

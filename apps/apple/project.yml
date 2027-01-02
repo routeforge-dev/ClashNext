@@ -203,6 +203,9 @@ targets:
     sources:
       - Tests/EditorTests
       - Tests/PreferenceReturn.swift
+      - Tests/NodeRecipeTests.swift
+      - Tests/ReviewedDocumentTests.swift
+      - Tests/ProfileSourceTests.swift
       - Tests/TUNHeaderTests.swift
       - Tests/NetworkControlTests.swift
       - path: ../../fixtures/client-contract/backup/desktop.json
@@ -222,6 +225,9 @@ targets:
     platform: macOS
     sources:
       - Tests/PreferenceReturn.swift
+      - Tests/NodeRecipeTests.swift
+      - Tests/ReviewedDocumentTests.swift
+      - Tests/ProfileSourceTests.swift
       - Tests/TUNHeaderTests.swift
       - Tests/NetworkControlTests.swift
       - path: ../../fixtures/client-contract/backup/preferences.json
@@ -237,7 +243,7 @@ targets:
   MacMenuTests:
     type: bundle.ui-testing
     platform: macOS
-    sources: [MacMenuTests, Tests/DNSLabUI.swift]
+    sources: [MacMenuTests, Tests/DNSLabUI.swift, Tests/ReviewedDocumentUI.swift]
     dependencies:
       - target: ClashNext-macOS
     settings:
@@ -248,7 +254,7 @@ targets:
   InspectorUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [UITests, Tests/DNSLabUI.swift]
+    sources: [UITests, Tests/DNSLabUI.swift, Tests/ReviewedDocumentUI.swift]
     dependencies:
       - target: ClashNext-iOS
     settings:

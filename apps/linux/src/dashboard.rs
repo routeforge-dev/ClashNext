@@ -105,10 +105,10 @@ fn start_allowed(reading: bool, draft: Option<&Draft>, preview: bool, starting: 
 enum Editor { Source, Fields, Rules, Modules }
 
 #[derive(Clone)]
-struct ModuleInput(text_editor::Action);
+struct EditorInput(text_editor::Action);
 
-impl std::fmt::Debug for ModuleInput {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ModuleInput") }
+impl std::fmt::Debug for EditorInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("EditorInput") }
 }
 
 struct RemoteModule {
@@ -326,9 +326,56 @@ impl RuleDraft {
 enum Draft {
     Rules(RuleDraft),
     Modules(ModuleDraft),
-    Source { content: text_editor::Content, initial: String },
-    Setting(&'static str, String),
-    Fields { offset: usize, page: Arc<cn_ir::edit::FieldPage>, index: usize, value: String },
+    Source { base: Arc<Vec<u8>>, content: text_editor::Content, initial: String, editor: Arc<()>, change: Option<Arc<()>> },
+    Setting { key: &'static str, value: String, change: Option<Arc<()>> },
+    Fields { offset: usize, page: Arc<cn_ir::edit::FieldPage>, index: usize, value: String, change: Option<Arc<()>> },
+}
+
+impl Draft {
+    fn source(base: Arc<Vec<u8>>) -> Result<Self, &'static str> {
+        if base.len() > EDIT_LIMIT { return Err("编辑上限为 256 KiB。"); }
+        let source = std::str::from_utf8(&base).map_err(|_| "只能编辑 UTF-8 配置。")?;
+        let content = text_editor::Content::with_text(source);
+        // iced's text representation can normalize line endings. Use it only to
+        // detect an untouched buffer, never as the document's restore point.
+        Ok(Self::Source { base, initial: content.text(), content, editor: Arc::new(()), change: None })
+    }
+
+    fn setting(key: &'static str, value: String) -> Self {
+        let change = (!value.is_empty()).then(|| Arc::new(()));
+        Self::Setting { key, value, change }
+    }
+
+    fn edit(&mut self, token: &Arc<()>, action: text_editor::Action) -> bool {
+        let Self::Source { editor, content, change, .. } = self else { return false; };
+        if !Arc::ptr_eq(editor, token) { return false; }
+        let edited = action.is_edit();
+        if edited { *change = Some(Arc::new(())); }
+        content.perform(action);
+        edited
+    }
+
+    fn change(&self) -> Option<&Arc<()>> {
+        match self {
+            Self::Source { change, .. } | Self::Fields { change, .. } | Self::Setting { change, .. } => change.as_ref(),
+            _ => None,
+        }
+    }
+
+    // Each input invalidates the previous restore button. No history or text
+    // survives closing this draft, moving to another field or changing source.
+    fn restore(&mut self, token: &Arc<()>) -> Result<bool, &'static str> {
+        if !self.change().is_some_and(|current| Arc::ptr_eq(current, token)) { return Ok(false); }
+        match self {
+            Self::Source { base, .. } => *self = Self::source(base.clone())?,
+            Self::Fields { value, change, .. } | Self::Setting { value, change, .. } => {
+                value.clear();
+                *change = None;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
 }
 
 fn field_label(path: &str) -> String {
@@ -375,15 +422,87 @@ fn edit_candidate(initial: &str, draft: String) -> Result<Vec<u8>, String> {
     Ok(draft.into_bytes())
 }
 
+// Keep only the source bounds and aggregate changes. The full diff contains
+// rule lines, node names, sample domains and outbound chains, even on success.
 struct Comparison {
     format: &'static str,
     estimate: String,
-    changes: serde_json::Value,
+    old_id: String,
+    new_id: String,
+    range: String,
+    routing: String,
+    rules: String,
+    inventory: String,
+    settings: String,
+    targets: Option<String>,
+}
+
+impl Comparison {
+    fn setting<'a>(key: &str, value: &'a str) -> Option<&'a str> {
+        match (key, value) {
+            ("log-level", v) => Some(dns::log_level_label(v)),
+            ("mixed-port", v) if v.parse::<u16>().is_ok() => Some(v),
+            ("allow-lan" | "ipv6" | "dns.enable" | "dns.ipv6", "true") => Some("开启"),
+            ("allow-lan" | "ipv6" | "dns.enable" | "dns.ipv6", "false") => Some("关闭"),
+            ("dns.enhanced-mode", "fake-ip") => Some("Fake-IP"),
+            ("dns.enhanced-mode", "redir-host") => Some("Redir-Host"),
+            _ => None,
+        }
+    }
+
+    fn describe(format: &'static str, estimate: String, mut data: serde_json::Value) -> Option<Self> {
+        use std::fmt::Write;
+        if data["status"] != "ok" { return None; }
+        let id = |value: &mut serde_json::Value| match value.take() {
+            serde_json::Value::String(id) if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) => Some(id),
+            _ => None,
+        };
+        let old_id = id(data.get_mut("old_profile_id")?)?;
+        let new_id = id(data.get_mut("new_profile_id")?)?;
+        let bounds = profile::source_comparison(&data, old_id == new_id);
+        let mode = |key: &str| data[key].as_str().filter(|v| matches!(*v, "global" | "rule" | "direct"));
+        let (old, new) = (mode("old_mode")?, mode("new_mode")?);
+        let routing = format!("原文模式：{} → {}", mode_label(old), mode_label(new));
+        let mut inventory = String::new();
+        let mut unchanged = old == new;
+        for (key, label) in [("nodes", "节点"), ("groups", "\n策略组")] {
+            let count = |field: &str| data[key][field].as_array().map(Vec::len);
+            let (added, removed, changed) = (count("added")?, count("removed")?, count("changed")?);
+            unchanged &= added == 0 && removed == 0 && changed == 0;
+            let _ = write!(inventory, "{label}：新增 {added} / 移除 {removed} / 修改 {changed}");
+        }
+        let rules = &data["rules"];
+        // The lists are capped; their lengths are not totals.
+        let edited = ["added_lines", "removed_lines"].iter().any(|key| rules[*key].as_array().is_some_and(|v| !v.is_empty()));
+        let status = if rules["equal"].as_bool()? { "未变" }
+            else if !rules["order_changed"].as_bool()? { "内容有变" }
+            else if edited { "内容与顺序有变" } else { "顺序有变" };
+        unchanged &= rules["equal"] == true;
+        let rules = format!("规则：{} → {} 条 / {status}", rules["old_count"].as_u64()?, rules["new_count"].as_u64()?);
+        let mut settings = String::new();
+        if let Some(changes) = data["setting_changes"].as_object() {
+            for (key, pair) in changes {
+                let _ = write!(settings, "\n{}：{} → {}", field_label(key),
+                    Self::setting(key, pair[0].as_str()?)?, Self::setting(key, pair[1].as_str()?)?);
+            }
+        }
+        if unchanged && settings.is_empty() && bounds.is_some() && old_id != new_id {
+            settings.push_str("\n所列项目未变，原文有变。注释和换行也计入对照。");
+        }
+        let evaluated = data["evaluated_targets"].as_u64()?;
+        let changed = data["target_changes"].as_array()?.len();
+        let targets = (evaluated > 0).then(|| format!("离线路由查询：{evaluated} 个目标 / {changed} 个结果有变"));
+        let range = bounds.unwrap_or_else(|| "原文对照：范围不可用，请重新比较。".into());
+        Some(Self { format, estimate, old_id, new_id, range, routing, rules, inventory, settings, targets })
+    }
 }
 
 impl std::fmt::Display for Comparison {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} · CNRB 映像预估 {}\n{:#}", self.format, self.estimate, self.changes)
+        write!(f, "{}\n{} / CNRB 映像预估 {}\n{} / {}\n{}{}",
+            self.range, self.format, self.estimate, self.routing, self.rules, self.inventory, self.settings)?;
+        if let Some(targets) = &self.targets { write!(f, "\n{targets}")?; }
+        Ok(())
     }
 }
 
@@ -402,10 +521,8 @@ fn compare_source(
         .unwrap_or_else(|| "无法估算".into());
     let targets: Vec<_> = (!target.is_empty()).then_some(target).into_iter().collect();
     let diff = cn_client::v2::diff_profiles(old.0, &old.1, fmt, &bytes, &targets);
-    if diff["status"] != "ok" {
-        return Err("差异分析失败".into());
-    }
-    Ok(((fmt, bytes), Comparison { format: fmt, estimate, changes: diff }))
+    let report = Comparison::describe(fmt, estimate, diff).ok_or("差异分析失败")?;
+    Ok(((fmt, bytes), report))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -649,7 +766,7 @@ enum Message {
     Path(String),
     OpenEditor(Editor),
     EditorRefreshed(Editor, Result<profile::Managed, &'static str>),
-    ModuleInput(ModuleInput),
+    ModuleInput(EditorInput),
     ModuleArguments(sync::Field),
     ModuleRemote(Arc<modules::Library>, ModuleChange),
     ModuleUrl(sync::Field),
@@ -679,8 +796,9 @@ enum Message {
     LoadFields(usize),
     LoadedFields(usize, Result<Arc<cn_ir::edit::FieldPage>, String>),
     PickField(usize),
-    FieldValue(String),
-    Edit(text_editor::Action),
+    FieldValue(sync::Field),
+    Edit(Arc<()>, EditorInput),
+    RestoreDraft(Arc<()>),
     DiscardEdit,
     Sample,
     Sync(sync::Event),
@@ -1024,8 +1142,9 @@ pub fn run(
             ..Default::default()
         })
         .theme(|state: &Dashboard| ui::theme(state.dark()))
-        .subscription(|_| iced::Subscription::batch([
-            window_controls(), iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
+        .subscription(|state| iced::Subscription::batch([
+            window_controls(), state.document_controls(),
+            iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
         ]))
         .run_with(move || {
             let proxy_backend = system_proxy::Backend::detect(&system_proxy::SystemRunner);
@@ -2443,7 +2562,7 @@ impl Dashboard {
             Message::ModuleReload if self.rules_ready() && matches!(self.draft, Some(Draft::Modules(_))) => {
                 return self.begin_editor(Editor::Modules);
             }
-            Message::ModuleInput(ModuleInput(edit)) if self.rules_ready() => {
+            Message::ModuleInput(EditorInput(edit)) if self.rules_ready() => {
                 if let Some(Draft::Modules(draft)) = &mut self.draft {
                     if draft.editing() {
                         draft.content.perform(edit);
@@ -2600,17 +2719,12 @@ impl Dashboard {
             Message::BeginEdit if !self.reading && self.offline() && self.draft.is_none() && !self.feeds.active(&self.pins) => {
                 self.preview = None;
                 self.profile_report.clear();
-                let (_, bytes) = self.edit_base();
-                if bytes.len() > EDIT_LIMIT {
-                    self.profile_report = "编辑上限为 256 KiB。".into();
-                } else if let Ok(source) = std::str::from_utf8(&bytes) {
-                    let content = text_editor::Content::with_text(source);
-                    self.draft = Some(Draft::Source { initial: content.text(), content });
-                } else {
-                    self.profile_report = "只能编辑 UTF-8 配置。".into();
+                match Draft::source(self.edit_base().1) {
+                    Ok(draft) => self.draft = Some(draft),
+                    Err(note) => self.profile_report = note.into(),
                 }
             }
-            Message::LoadFields(offset) if !self.reading && self.offline() && self.source.0 == "clash"
+            Message::LoadFields(offset) if self.rules_ready() && self.source.0 == "clash"
                 && matches!(&self.draft, None | Some(Draft::Fields { .. })) => {
                 self.preview = None;
                 self.profile_report.clear();
@@ -2628,50 +2742,66 @@ impl Dashboard {
                 self.reading = false;
                 match result {
                     Ok(page) if self.offline() && !page.fields.is_empty() => {
-                        self.draft = Some(Draft::Fields { offset, page, index: 0, value: String::new() });
+                        self.draft = Some(Draft::Fields { offset, page, index: 0, value: String::new(), change: None });
                     }
                     Ok(_) => self.profile_report = "当前无可编辑项。".into(),
                     Err(error) => self.profile_report = error,
                 }
             }
-            Message::PickField(next) if !self.reading && self.offline() => {
-                if let Some(Draft::Fields { page, index, value, .. }) = self.draft.as_mut() {
+            Message::PickField(next) if self.rules_ready() => {
+                if let Some(Draft::Fields { page, index, value, change, .. }) = self.draft.as_mut() {
                     if next < page.fields.len() {
                         *index = next;
                         value.clear();
+                        *change = None;
                         self.preview = None;
                         self.profile_report.clear();
                     }
                 }
             }
-            Message::FieldValue(text) if !self.reading && self.offline() => {
-                if let Some(Draft::Fields { value, .. }) = self.draft.as_mut() {
+            Message::FieldValue(sync::Field(text)) if self.rules_ready() => {
+                if let Some(Draft::Fields { value, change, .. }) = self.draft.as_mut() {
                     self.preview = None;
                     self.profile_report.clear();
-                    if text.len() <= 1024 { *value = text; }
-                    else { self.profile_report = "设置值不能超过 1024 字节。".into(); }
+                    if text.len() <= 1024 {
+                        *change = (!text.is_empty()).then(|| Arc::new(()));
+                        *value = text;
+                    } else {
+                        value.clear();
+                        *change = None;
+                        self.profile_report = "设置值不能超过 1024 字节。".into();
+                    }
                 }
             }
-            Message::DraftPort(port) if !self.reading && self.offline()
-                && self.source.0 == "clash" && matches!(&self.draft, None | Some(Draft::Setting(..))) => {
+            Message::DraftPort(port) if self.rules_ready()
+                && self.source.0 == "clash" && matches!(&self.draft, None | Some(Draft::Setting { .. })) => {
                 self.preview = None;
                 self.profile_report.clear();
-                self.draft = Some(Draft::Setting("mixed-port", port));
+                self.draft = Some(Draft::setting("mixed-port", port));
             }
-            Message::DraftSetting(key, value) if !self.reading && self.offline()
-                && self.source.0 == "clash" && matches!(&self.draft, None | Some(Draft::Setting(..))) => {
-                self.draft = Some(Draft::Setting(key, value));
+            Message::DraftSetting(key, value) if self.rules_ready()
+                && self.source.0 == "clash" && matches!(&self.draft, None | Some(Draft::Setting { .. })) => {
+                self.draft = Some(Draft::setting(key, value));
                 self.preview = None;
                 self.profile_report.clear();
                 return self.update(Message::Review);
             }
-            Message::Edit(action) if !self.reading => {
-                if let Some(Draft::Source { content, .. }) = self.draft.as_mut() {
-                    if action.is_edit() {
-                        self.preview = None;
-                        self.profile_report.clear();
+            Message::Edit(token, EditorInput(action)) if self.rules_ready() => {
+                if self.draft.as_mut().is_some_and(|draft| draft.edit(&token, action)) {
+                    self.preview = None;
+                    self.profile_report.clear();
+                }
+            }
+            Message::RestoreDraft(token) if self.rules_ready() && self.page == Page::Profile => {
+                if let Some(draft) = &mut self.draft {
+                    match draft.restore(&token) {
+                        Ok(true) => {
+                            self.preview = None;
+                            self.profile_report = "已撤销草稿修改。文件和当前会话未变。".into();
+                        }
+                        Ok(false) => (),
+                        Err(note) => self.profile_report = note.into(),
                     }
-                    content.perform(action);
                 }
             }
             Message::RollbackManaged if self.can_rollback() => {
@@ -2733,9 +2863,7 @@ impl Dashboard {
             Message::Review if !self.reading => {
                 self.rewrite.review = None;
                 let kind = self.path_kind;
-                if self.draft.is_some() && !self.offline() {
-                    return Task::none();
-                }
+                if self.draft.is_some() && !self.rules_ready() { return Task::none(); }
                 enum Input {
                     File(PathBuf),
                     Text(Arc<Vec<u8>>),
@@ -2744,7 +2872,7 @@ impl Dashboard {
                 }
                 self.preview = None;
                 let input = match &self.draft {
-                    Some(Draft::Source { initial, content }) => {
+                    Some(Draft::Source { initial, content, .. }) => {
                         match edit_candidate(initial, content.text()) {
                             Ok(bytes) => Input::Text(Arc::new(bytes)),
                             Err(error) => {
@@ -2764,15 +2892,17 @@ impl Dashboard {
                         }
                         Input::Text(draft.page.bytes.clone())
                     }
-                    Some(Draft::Setting(key, value)) => Input::Setting((*key).into(), value.clone()),
+                    Some(Draft::Setting { key, value, .. }) => Input::Setting((*key).into(), value.clone()),
                     Some(Draft::Fields { page, index, value, .. }) => {
                         Input::Setting(page.fields[*index].path.clone(), value.clone())
                     }
                     None => Input::File(PathBuf::from(&self.path)),
                 };
                 self.reading = true;
+                let editing = self.draft.is_some();
                 let old = self.source.clone();
-                let base = self.edit_base();
+                let base = if editing { self.edit_base() } else { old.clone() };
+                let origin = self.pins.scope.clone();
                 let target = self.target.clone();
                 let settings = self.settings.clone();
                 let draft_scope = if self.managed.is_some() { self.pins.scope.clone() } else { Arc::new(Scope::session()) };
@@ -2793,9 +2923,18 @@ impl Dashboard {
                             };
                             let (config, ir) = settings.compose(fmt, &bytes)?;
                             let pins = Pins::review(scope, &ir)?;
-                            let (source, report) = compare_source(&old, fmt, bytes, target)?;
+                            let (source, report) = compare_source(&base, fmt, bytes, target)?;
                             let lan = &config.readback["allow-lan"];
-                            Ok((Review { source, pins, pending_save: false }, format!("局域网访问：{lan}\n{}\n{report}", config.summary)))
+                            let from = if editing { "编辑前" } else { "当前" };
+                            let to = if editing { "草稿" } else { pins.scope.label.as_str() };
+                            let mut text = format!("{from}：{} → {to}\n{report}\n局域网访问：{lan}\n{}", origin.label, config.summary);
+                            if editing && base.1 != old.1 {
+                                use std::fmt::Write;
+                                let active = cn_client::v2::diff_profiles(old.0, &old.1, fmt, &source.1, &[]);
+                                let active = Comparison::describe(fmt, report.estimate, active).ok_or("差异分析失败")?;
+                                let _ = write!(text, "\n托管文件与当前会话不同。当前会话 → 草稿\n{active}");
+                            }
+                            Ok((Review { source, pins, pending_save: false }, text))
                         })
                         .await
                         .unwrap_or_else(|e| Err(e.to_string()))
@@ -3279,12 +3418,12 @@ impl Dashboard {
     }
 
     fn draft_settings(&self) -> Element<'_, Message> {
-        let ready = !self.reading && self.offline() && !self.file_review_pending();
+        let ready = self.rules_ready() && !self.file_review_pending();
         let choice = |label: &'static str, key: &'static str, value: &'static str| action(label,
-            Tone::PanelChoice(matches!(&self.draft, Some(Draft::Setting(k, v)) if *k == key && v == value)),
+            Tone::PanelChoice(matches!(&self.draft, Some(Draft::Setting { key: k, value: v, .. }) if *k == key && v == value)),
             ready.then(|| Message::DraftSetting(key, value.into())));
         let port = match &self.draft {
-            Some(Draft::Setting("mixed-port", value)) => value.as_str(),
+            Some(Draft::Setting { key: "mixed-port", value, .. }) => value.as_str(),
             _ => "",
         };
         let mut field = code_input("混合端口 1–65535", port).width(190);
@@ -3321,7 +3460,14 @@ impl Dashboard {
         } else if let Some(valid) = compare {
             actions = actions.push(action("校验并比较", Tone::Panel, (ready && valid).then_some(Message::Review)));
         }
-        actions.push(action(confirm, Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Apply)))
+        actions = actions.push(action(confirm, Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Apply)));
+        if !pending {
+            if let Some(draft @ (Draft::Source { .. } | Draft::Fields { .. } | Draft::Setting { .. })) = &self.draft {
+                let label = if matches!(draft, Draft::Source { .. }) { "恢复原文" } else { "撤销输入" };
+                actions = actions.push(action(label, Tone::Panel, draft.change().filter(|_| ready).cloned().map(Message::RestoreDraft)));
+            }
+        }
+        actions
     }
 
     fn module_editor<'a>(&'a self, draft: &'a ModuleDraft, scope: &str) -> Column<'a, Message> {
@@ -3437,7 +3583,7 @@ impl Dashboard {
             let mut source = text_editor(&draft.content).height(94).font(Font::MONOSPACE);
             if ready {
                 args = args.on_input(|value| Message::ModuleArguments(sync::Field(value)));
-                source = source.on_action(|edit| Message::ModuleInput(ModuleInput(edit)));
+                source = source.on_action(|edit| Message::ModuleInput(EditorInput(edit)));
             }
             body = body.push(caption("模块原文 · 导入或替换"))
                 .push(source).push(args)
@@ -3542,8 +3688,8 @@ impl Dashboard {
         let scope = if self.managed.is_some() { "托管配置" } else { "仅本次会话" };
         if let Some(Draft::Rules(draft)) = &self.draft { return self.rule_editor(draft, scope); }
         if let Some(Draft::Modules(draft)) = &self.draft { return self.module_editor(draft, scope); }
-        if let Some(Draft::Fields { offset, page, index, value }) = &self.draft {
-            let ready = !self.reading && self.offline();
+        if let Some(Draft::Fields { offset, page, index, value, .. }) = &self.draft {
+            let ready = self.rules_ready();
             let field = &page.fields[*index];
             let options: &[&str] = match field.kind {
                 "mode" => &["rule", "global", "direct"],
@@ -3558,7 +3704,7 @@ impl Dashboard {
                     _ => "规则，例如 MATCH,DIRECT",
                 };
                 let mut editor = if field.kind == "member" { input(prompt, value) } else { code_input(prompt, value) };
-                if ready { editor = editor.on_input(Message::FieldValue); }
+                if ready { editor = editor.on_input(|value| Message::FieldValue(sync::Field(value))); }
                 editor.into()
             } else {
                 let mut choices = row![].spacing(4);
@@ -3571,7 +3717,7 @@ impl Dashboard {
                         _ => option,
                     };
                     choices = choices.push(action(label.to_owned(), Tone::PanelChoice(value == option),
-                        ready.then(|| Message::FieldValue(option.to_owned()))));
+                        ready.then(|| Message::FieldValue(sync::Field(option.to_owned())))));
                 }
                 choices.into()
             };
@@ -3591,7 +3737,7 @@ impl Dashboard {
                 report_text(&self.profile_report),
             ].spacing(10);
         }
-        if let Some(Draft::Setting(_, _)) = &self.draft {
+        if let Some(Draft::Setting { .. }) = &self.draft {
             return column![
                 Page::Profile.heading("PROFILE SETTINGS", "配置副本 · 通用设置", 20),
                 self.draft_settings(),
@@ -3600,12 +3746,17 @@ impl Dashboard {
                 report_text(&self.profile_report),
             ].spacing(12);
         }
-        if let Some(Draft::Source { content, .. }) = &self.draft {
+        if let Some(Draft::Source { content, editor, change, .. }) = &self.draft {
+            let mut field = text_editor(content).height(300).font(Font::MONOSPACE);
+            if self.rules_ready() {
+                let token = editor.clone();
+                field = field.on_action(move |action| Message::Edit(token.clone(), EditorInput(action)));
+            }
             return column![
-                Page::Profile.heading("SOURCE", "编辑本次配置副本", 20),
-                self.draft_actions(Some(true)),
-                caption(if self.reading { "处理中…".to_owned() } else { format!("UTF-8 · 256 KiB · {scope}") }),
-                text_editor(content).height(300).font(Font::MONOSPACE).on_action(Message::Edit),
+                Page::Profile.heading("SOURCE", if self.managed.is_some() { "编辑托管配置" } else { "编辑本次配置副本" }, 20),
+                self.draft_actions(Some(change.is_some())),
+                caption(if self.reading { "处理中…".to_owned() } else { format!("UTF-8 / 256 KiB / {scope}。原文可能含密钥，请勿分享屏幕。恢复只改草稿，退出后可重连。") }),
+                field,
                 report_text(&self.profile_report),
             ].spacing(12);
         }
@@ -3624,6 +3775,10 @@ impl Dashboard {
                     ),
                     action("管理订阅", Tone::Panel, choose.then_some(Message::Feeds(feeds::Event::Open))),
                     action("节点转换", Tone::Panel, choose.then_some(Message::Convert(conversion::Event::Open))),
+                ].spacing(8),
+                row![
+                    action("模板产物", Tone::Panel, choose.then_some(Message::Convert(conversion::Event::OpenTemplate))),
+                    action("完整配置转换", Tone::Panel, choose.then_some(Message::Convert(conversion::Event::OpenProfile))),
                 ].spacing(8),
                 column![].push_maybe((self.source.0 == "clash").then(|| {
                     let ready = choose && self.offline();
@@ -4251,6 +4406,93 @@ mod source_tests {
     }
 
     #[test]
+    fn linux_source_review_tracks_comments_insertions_terminators_and_enclosing_spans() {
+        let old = ("clash", Arc::new(b"mode: rule\n# hidden\nrules: ['MATCH,DIRECT']\n".to_vec()));
+        for (new, expected) in [
+            ("mode: rule\n# changed\nrules: ['MATCH,DIRECT']\n", "3 → 3 行 / 第 2 行起，范围 1 → 1 行"),
+            ("mode: rule\n# changed\n# hidden\nrules: ['MATCH,DIRECT']\n", "3 → 4 行 / 第 2 行起，范围 0 → 1 行"),
+            ("mode: rule\nrules: ['MATCH,DIRECT']\n", "3 → 2 行 / 第 2 行起，范围 1 → 0 行"),
+            ("mode: rule\r\n# hidden\nrules: ['MATCH,DIRECT']\n", "3 → 3 行 / 第 1 行起，范围 1 → 1 行"),
+            ("mode: rule\n# hidden\nrules: ['MATCH,DIRECT']", "3 → 3 行 / 第 3 行起，范围 1 → 1 行"),
+            ("mode: rule\r\n# hidden\nrules: ['MATCH,DIRECT']", "3 → 3 行 / 第 1 行起，范围 3 → 3 行"),
+        ] {
+            let (_, report) = compare_source(&old, "clash", new.as_bytes().to_vec(), String::new()).unwrap();
+            assert_eq!(report.range, format!("原文对照：{expected}"));
+            assert!(report.rules.ends_with("未变") && report.settings.contains("原文有变"));
+            assert!(!report.to_string().contains("hidden") && !report.to_string().contains("changed"));
+        }
+        let bytes = b"mode: rule\nrules: ['DOMAIN,private.test,REJECT','MATCH,DIRECT']\n".to_vec();
+        let (_, report) = compare_source(&old, "clash", bytes, "private.test".into()).unwrap();
+        assert!(report.rules.ends_with("内容有变") && report.to_string().contains("1 个结果有变"));
+        assert!(!report.to_string().contains("private.test"));
+    }
+
+    #[test]
+    fn linux_source_review_never_treats_missing_or_malformed_ranges_as_equal() {
+        use serde_json::json;
+        let good = cn_client::v2::diff_profiles("clash", profile::DEFAULT, "clash", profile::DEFAULT, &[]);
+        let describe = |report| Comparison::describe("clash", String::new(), report);
+        assert!(describe(good.clone()).unwrap().range.contains("原文一致"));
+        for field in ["first_line", "old_lines", "new_lines", "old_span", "new_span"] {
+            let mut legacy = good.clone();
+            legacy["source_range"].as_object_mut().unwrap().remove(field);
+            assert!(describe(legacy).unwrap().range.contains("不可用"));
+        }
+        let mut absent = good.clone();
+        absent.as_object_mut().unwrap().remove("source_range");
+        assert!(describe(absent).unwrap().range.contains("不可用"));
+        for (key, value) in [("old_lines", json!(-1)), ("old_span", json!(1)), ("new_span", json!("0")),
+            ("first_line", json!(0)), ("first_line", json!(u64::MAX)), ("new_lines", json!(0))] {
+            let mut invalid = good.clone();
+            invalid["source_range"][key] = value;
+            assert!(describe(invalid).unwrap().range.contains("不可用"));
+        }
+        let mut bad = cn_client::v2::diff_profiles("clash", b"mode: rule", "clash", b"mode: global", &[]);
+        bad["source_range"] = good["source_range"].clone();
+        assert!(describe(bad.clone()).unwrap().range.contains("不可用"));
+        bad["source_range"] = json!({"first_line":1,"old_lines":3,"new_lines":4,"old_span":1,"new_span":1});
+        assert!(describe(bad.clone()).unwrap().range.contains("不可用"));
+        bad["status"] = json!("error");
+        assert!(describe(bad).is_none());
+    }
+
+    #[tokio::test]
+    async fn linux_source_review_restore_is_draft_only_and_rejects_old_buttons_and_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, first, document, _, runtime) = managed_default(dir.path());
+        let generation = runtime.policy_generation();
+        let mut draft = Draft::source(document.saved_bytes()).unwrap();
+        let Draft::Source { editor, .. } = &draft else { unreachable!() };
+        let editor = editor.clone();
+        let insert = || text_editor::Action::Edit(text_editor::Edit::Insert('#'));
+        assert!(draft.edit(&editor, insert()));
+        let stale = draft.change().unwrap().clone();
+        assert!(draft.edit(&editor, insert()));
+        assert!(!draft.restore(&stale).unwrap());
+        let current = draft.change().unwrap().clone();
+        let Draft::Source { initial, content, .. } = &draft else { unreachable!() };
+        assert!(edit_candidate(initial, content.text()).is_ok());
+        let outside = b"mode: direct\r\nrules: ['MATCH,DIRECT']";
+        let revision = store.save(Some(&first), outside).unwrap();
+        assert!(draft.restore(&current).unwrap());
+        assert!(!draft.restore(&current).unwrap() && !draft.edit(&editor, insert()));
+        let Draft::Source { base, initial, content, .. } = &draft else { unreachable!() };
+        assert_eq!(base.as_slice(), profile::DEFAULT);
+        assert!(edit_candidate(initial, content.text()).is_err());
+        assert_eq!(store.saved().unwrap().unwrap().bytes(), outside);
+        assert_eq!(store.revisions().unwrap(), (Some(revision), Some(first)));
+        assert_eq!(runtime.policy_generation(), generation);
+        assert_eq!(runtime.routing_mode(), RoutingMode::Rule);
+        let mut other = Draft::setting("mode", "global".into());
+        assert!(!other.restore(&current).unwrap());
+        let input = other.change().unwrap().clone();
+        assert!(other.restore(&input).unwrap());
+        assert!(matches!(other, Draft::Setting { value, change: None, .. } if value.is_empty()));
+        assert!(Draft::source(Arc::new(vec![0xff])).is_err());
+        assert!(Draft::source(Arc::new(vec![b'#'; EDIT_LIMIT + 1])).is_err());
+    }
+
+    #[test]
     fn rejected_save_is_the_next_edit_base_but_not_the_active_session() {
         let dir = tempfile::tempdir().unwrap();
         let store = cn_client::profile_store::ProfileStore::open(dir.path()).unwrap();
@@ -4325,6 +4567,28 @@ mod source_tests {
     }
 
     #[tokio::test]
+    async fn linux_source_review_pending_restore_cannot_replace_an_external_save_or_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, first, mut document, active, runtime) = managed_default(dir.path());
+        let generation = runtime.policy_generation();
+        let refused = setting_candidate(&active, "allow-lan", "true").unwrap();
+        let (pending, verdict) = document.commit(&refused, |_| false).unwrap();
+        assert!(verdict.is_err());
+        document.advance(pending.clone(), Arc::new(refused));
+        let replacement = b"mode: direct\nrules: ['MATCH,REJECT']\n";
+        let external = store.save(Some(&pending), replacement).unwrap();
+        assert!(document.clone().rollback(active.1.clone()).is_err());
+        assert_eq!(store.revisions().unwrap(), (Some(external.clone()), Some(first)));
+        store.apply(&external, |_| true).unwrap();
+        let latest = document.refreshed().unwrap();
+        assert!(latest.rollback(active.1).is_err());
+        assert_eq!(store.saved().unwrap().unwrap().bytes(), replacement);
+        assert_eq!(store.last_applied().unwrap().unwrap().bytes(), replacement);
+        assert_eq!(runtime.policy_generation(), generation);
+        assert_eq!(runtime.routing_mode(), RoutingMode::Rule);
+    }
+
+    #[tokio::test]
     async fn stale_managed_draft_is_refused_with_reopen_guidance_and_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let (store, first, document, active, runtime) = managed_default(dir.path());
@@ -4345,7 +4609,7 @@ mod source_tests {
 
     #[test]
     fn startup_is_blocked_before_a_field_page_arrives_and_until_discard() {
-        let draft = Draft::Setting("mode", "global".into());
+        let draft = Draft::setting("mode", "global".into());
         assert!(start_allowed(false, None, false, false));
         assert!(!start_allowed(true, None, false, false));
         assert!(!start_allowed(false, Some(&draft), false, false));
@@ -4413,7 +4677,7 @@ mod source_tests {
         let candidate = setting_candidate(&old, "mode", "global").unwrap();
         let (preview, report) = compare_source(&old, old.0, candidate, String::new()).unwrap();
         assert_eq!(preview.1.as_slice(), b"mode: 'global' # original\r\nallow-lan: false");
-        assert_eq!(report.changes["new_mode"], "global");
+        assert_eq!(report.routing, "原文模式：规则 → 全局");
         drop(preview);
         assert_eq!(old.1.as_slice(), bytes.as_slice());
         let lan = setting_candidate(&old, "allow-lan", "true").unwrap();
@@ -4433,7 +4697,7 @@ mod source_tests {
         let (candidate, report) = compare_source(&old, old.0, bytes, String::new()).unwrap();
         assert_eq!(candidate.0, old.0);
         assert_eq!(candidate.1.as_slice(), changed.as_bytes());
-        assert_eq!(report.changes["new_mode"], "global");
+        assert_eq!(report.routing, "原文模式：规则 → 全局");
         assert_eq!(old.1.as_slice(), profile::DEFAULT);
     }
 }

@@ -19,6 +19,8 @@ public sealed partial class MainWindow
     private sealed class StorageDenied : Exception { }
     private sealed class PreferenceReviewChanged : IOException { }
     private ulong syncAuthorization;
+    // Equal YAML in a different file or subscription does not inherit a slot's undo.
+    private SyncSlot.Version? adoptedSync;
     private (string Operation, string Target, string? Profile, string? Hash, string? Account)? retrySync;
 
     private void BindSyncForm()
@@ -146,12 +148,12 @@ public sealed partial class MainWindow
                 "compare" => "远端对照 · 只读", "undo" => "撤销上次采用？",
                 "file" => "从加密备份恢复？", "file-undo" => "撤销本次文件恢复？", _ => "采用远端配置？"
             },
-            Content = new ScrollViewer { MaxHeight = 360, Content = new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap } },
+            Content = ReviewText(summary),
             PrimaryButtonText = operation switch { "compare" => "", "undo" or "file-undo" => "仅恢复本机", _ => "确认采用" },
             CloseButtonText = operation == "compare" ? "关闭" : "取消", DefaultButton = ContentDialogButton.Close
         };
         if (operation is "file" or "file-undo") return await ShowBackupPrompt(dialog);
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        return await ShowProfileDialog(dialog) == ContentDialogResult.Primary;
     }
 
     private async void ManualSync(object sender, RoutedEventArgs e) =>
@@ -168,6 +170,7 @@ public sealed partial class MainWindow
         SyncRetry.Visibility = Visibility.Collapsed;
         string id = AccessId.Password, secret = StorageSecret.Password, password = VaultPassword.Password;
         ClearSyncSecrets();
+        var authorization = syncAuthorization;
         if (!SyncOffline) { SyncReport.Text = "请先断开连接并恢复系统代理。"; return; }
         if (DnsDirty || dnsUnreadable) { SyncReport.Text = "请先在设置中处理本机覆写。"; return; }
         var selected = profilePath;
@@ -198,7 +201,7 @@ public sealed partial class MainWindow
         void RequireSession()
         {
             RequireDnsReviewed();
-            if (!SyncOffline || runtime.SessionId != session || !ReferenceEquals(settings, dns) ||
+            if (!SyncOffline || authorization != syncAuthorization || runtime.SessionId != session || !ReferenceEquals(settings, dns) ||
                 !ReferenceEquals(selections, scope) || selected != profilePath || reviewed != reviewedHash || ruleStore != null ||
                 Destination().Id != destination.Id || selected != null && SyncSlot.Hash(selected) != reviewed)
                 throw new InvalidOperationException();
@@ -217,7 +220,8 @@ public sealed partial class MainWindow
         {
             RequireSession();
             using var slot = new SyncSlot(parent, destination.Id);
-            if (operation == "undo" && (slot.Baseline.PreviousHash == null || selected != null && reviewed != slot.Baseline.Hash))
+            if (operation == "undo" && (slot.Baseline.PreviousHash == null || selected != null &&
+                (reviewed != slot.Baseline.Hash || adoptedSync != slot.Baseline)))
             { SyncReport.Text = "没有可撤销的采用记录，或当前配置已变化。请核对目标和本机版本。"; return; }
             slot.Prepare(operation, selected, reviewed);
             var status = operation == "undo" ? "offline" : await Transfer(operation == "compare" ? "pull" : operation, slot.Profile);
@@ -247,6 +251,7 @@ public sealed partial class MainWindow
             if (operation == "push" && status is "pushed" or "unchanged")
             {
                 Publish(reviewed!);
+                if (adoptedSync == slot.Baseline) adoptedSync = slot.Published;
                 SyncReport.Text = status == "pushed" ? "已加密推送当前 YAML。" : "当前配置与远端一致。";
                 return;
             }
@@ -261,11 +266,11 @@ public sealed partial class MainWindow
                 string effect = operation switch
                 {
                     "compare" => "只读对照，不采用、不推送。",
-                    "undo" => "仅恢复本机，下次同步视为本机编辑。远端不变。",
-                    _ => "仅切换本机副本，不修改原文件，不会自动连接。"
+                    "undo" => "仅恢复本机，待重连生效。下次同步视为本机编辑。远端不变。",
+                    _ => "仅切换本机副本，不修改原文件，待重连生效。"
                 };
                 bool adopted = await Preview(review, owned: true, compareWith: selected ?? (slot.Baseline.Hash != null ? slot.Baseline.Profile : null),
-                    publishSync: Publish, confirm: async summary =>
+                    publishSync: Publish, candidateLabel: to, confirm: async summary =>
                     {
                         RequireSession();
                         slot.RequireCurrent();
@@ -286,6 +291,7 @@ public sealed partial class MainWindow
                         }
                         return true;
                     });
+                if (adopted) adoptedSync = slot.Published;
                 SyncReport.Text = operation == "compare" ? "已对照远端，未更改本机或远端。" :
                     !adopted ? "已取消，本机配置和同步记录未改变。" :
                     operation == "undo" ? "已离线撤销。远端未改变，下次同步将显示本机变更。" : "已采用审阅版本，尚未连接。";

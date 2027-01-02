@@ -515,8 +515,14 @@
             </Border>
             <Border x:Name="SubscriptionPanel" Style="{StaticResource Module}">
               <StackPanel Spacing="8">
+                <TextBlock Text="// LOCAL CONVERSION" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource SubscriptionsInk}"/>
+                <TextBlock Text="离线转换" Style="{StaticResource Section}" Foreground="{ThemeResource SubscriptionsInk}"/>
                 <Button Content="节点转换…" Style="{StaticResource CutButton}" Click="OpenNodeConversion"
-                        AutomationProperties.HelpText="离线合并并转换本地节点列表，无需配置或连接。"/>
+                        AutomationProperties.HelpText="离线合并并转换本地节点列表，可编辑或加载处理链，无需配置或连接。"/>
+                <Button Content="模板产物…" Style="{StaticResource CutButton}" Click="OpenTemplateReview"
+                        AutomationProperties.HelpText="选择本机 JSON 模板，生成规则集、模块或订阅配置。"/>
+                <Button Content="完整配置转换…" Style="{StaticResource CutButton}" Click="OpenProfileReview"
+                        AutomationProperties.HelpText="转换单份完整配置，核对策略组、规则和其他设置，不合并节点列表。"/>
                 <TextBlock Text="// SUBSCRIPTIONS" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource SubscriptionsInk}"/>
                 <TextBlock Text="HTTPS 订阅" Style="{StaticResource Section}" Foreground="{ThemeResource SubscriptionsInk}"/>
                 <TextBlock Text="地址由 Windows 当前用户加密保护，配置副本以明文保存在本机应用目录。选择来源不会切换连接。" Style="{StaticResource Caption}"/>

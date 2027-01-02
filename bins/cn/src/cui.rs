@@ -7,7 +7,13 @@ pub(crate) const NON_TTY_CUI_HINT: &str =
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct CuiArgs {
-    /// Open offline node-list conversion without a controller (F9 when connected).
+    /// Review a local certificate without connecting or installing trust.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["review_profile", "convert", "test", "capture", "control", "http_controller", "secret", "group", "json"])]
+    pub certificate_dir: Option<std::path::PathBuf>,
+    /// Import, edit and compare a managed Clash profile or review an offline undo.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["convert", "test", "capture", "control", "http_controller", "secret", "group", "json"])]
+    pub review_profile: Option<std::path::PathBuf>,
+    /// Open offline node, template and full-profile tools (F9 when connected).
     #[arg(long, conflicts_with_all = ["control", "http_controller", "secret", "group", "json"])]
     pub convert: bool,
     /// Open offline tests without capture (F11; connected sessions also offer latency and routing tests).
@@ -1234,11 +1240,22 @@ mod imp {
         }
     }
 
+    pub(crate) fn edit_recipe(path: Option<&std::path::Path>) -> Result<Value, String> {
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            return Err("cn sub recipe requires an interactive terminal".into());
+        }
+        let mut chain = crate::recipe_ui::Chain::default();
+        if let Some(path) = path { chain.load(path)?; }
+        let mut guard = RawModeGuard::enter()?;
+        let saved = chain.run(guard.tool_draw())?;
+        Ok(serde_json::json!({"status": if saved { "saved" } else { "cancelled" }}))
+    }
+
     pub(crate) fn run(args: CuiArgs) -> Result<Option<Value>, String> {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(NON_TTY_CUI_HINT.into());
         }
-        if let Some(panel) = Tool::offline(args.convert, args.test, args.capture) {
+        if let Some(panel) = Tool::offline(args.convert, args.test, args.capture, args.review_profile.as_deref(), args.certificate_dir.as_deref()) {
             RawModeGuard::enter()?.tool(panel)?;
             return Ok(None);
         }
@@ -1989,6 +2006,9 @@ mod imp {
         }
     }
 }
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) use imp::edit_recipe;
 
 #[cfg(not(target_os = "ios"))]
 pub(crate) fn run(args: CuiArgs) -> Result<Option<Value>, String> {

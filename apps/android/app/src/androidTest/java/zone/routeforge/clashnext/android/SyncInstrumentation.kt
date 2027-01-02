@@ -977,13 +977,14 @@ internal fun Instrumentation.exerciseProfileSync() {
 
             a.act { a.model.beginEdit() }
             a.act { a.model.updateDraft(second.decodeToString()); a.model.previewEdit() }
-            a.act { a.model.resolve(true) }
+            a.act { a.model.resolve(checkNotNull(a.model.comparison), true) }
             a.cancel(a.exchange(SyncOperation.Push, second, v1, "pushed", next = v2))
             check(a.checkpoint.readBytes().contentEquals(v2) && a.managed.readBytes().contentEquals(first))
             b.retained(original, v1)
             fun pull() = b.exchange(SyncOperation.Pull, first, v1, "pulled", second, v2)
             val declined = pull()
             check(checkNotNull(declined.review?.diff).getString("new_mode") == "global")
+            check("首处差异 / 第 1 行" in sourceRangeReading(checkNotNull(declined.review?.diff)))
             check(model.connectableProfile == null && !model.requestConsent())
             b.cancel(declined)
             b.retained(original, v1)
@@ -1083,6 +1084,7 @@ internal fun Instrumentation.exerciseProfileSync() {
             b.act { model.openSync(undo = true) }
             val undo = checkNotNull(model.syncSession)
             check(checkNotNull(undo.review?.diff).getString("new_mode") == "rule")
+            check("原文有变更 / 4 → 4 行" in sourceRangeReading(checkNotNull(undo.review?.diff)))
             b.adopt(undo)
             val restored = checkNotNull(model.profile)
             check(b.calls == calls && restored.bytes.contentEquals(first) && restored.sourceId == original.sourceId)
@@ -1096,6 +1098,7 @@ internal fun Instrumentation.exerciseProfileSync() {
             val compare = b.exchange(SyncOperation.Compare, null, null, "pulled", third, v3)
             val readOnly = checkNotNull(compare.review)
             check(readOnly.readOnly && readOnly.candidate.bytes.contentEquals(third) && readOnly.diff != null)
+            check("原范围 / 0 行（插入）" in sourceRangeReading(checkNotNull(readOnly.diff)))
             b.adopt(compare)
             b.retained(restored, v2)
             b.cancel(compare)
