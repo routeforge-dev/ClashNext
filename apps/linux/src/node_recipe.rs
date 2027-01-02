@@ -46,6 +46,8 @@ enum Step {
         #[serde(skip_serializing_if = "Option::is_none")]
         tfo: Option<bool>,
     },
+    Flag { remove: bool },
+    Deduplicate { #[serde(default)] keep_last: bool },
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -83,6 +85,10 @@ struct Condition {
     udp: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ipv6: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    regions: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoint_valid: Option<bool>,
 }
 
 fn pattern(value: &str) -> Result<(), &'static str> {
@@ -96,7 +102,14 @@ impl Condition {
     fn validate(&self) -> Result<(), &'static str> {
         if self.name.is_empty() && self.protocols.is_none() && self.source.is_empty()
             && self.min_port.is_empty() && self.max_port.is_empty() && self.tls.is_none()
-            && self.ipv6.is_none() && self.udp.is_none() { return Err("请至少填写一个匹配条件。"); }
+            && self.ipv6.is_none() && self.udp.is_none() && self.regions.is_none()
+            && self.endpoint_valid.is_none() { return Err("请至少填写一个匹配条件。"); }
+        if let Some(codes) = &self.regions {
+            if !(1..=32).contains(&codes.len()) || codes.iter().any(|code| code.len() != 2 ||
+                cn_ir::node_list::recipe::region_hint(code).is_none_or(|cc| !cc.eq_ignore_ascii_case(code))) {
+                return Err("请用英文逗号分隔 1 至 32 个支持的地区代码。");
+            }
+        }
         if !self.name.is_empty() { pattern(&self.name)?; }
         if let Some(items) = &self.protocols {
             if !(1..=32).contains(&items.len()) || items.iter().any(|s| s.trim().is_empty() || s.contains(',') || !plain(s)) {
@@ -119,6 +132,7 @@ impl Step {
             Self::Keep { .. } => "保留", Self::Remove { .. } => "移除", Self::Prefix { .. } => "前缀",
             Self::Suffix { .. } => "后缀", Self::Rename { .. } => "替换", Self::Priority { .. } => "优先级",
             Self::Sort { .. } => "排序", Self::Set { .. } => "设置",
+            Self::Flag { .. } => "地区标记", Self::Deduplicate { .. } => "节点去重",
         }
     }
 
@@ -144,7 +158,7 @@ impl Step {
                 for rule in patterns { pattern(rule)?; }
                 Ok(())
             }
-            Self::Sort { .. } => Ok(()),
+            Self::Sort { .. } | Self::Flag { .. } | Self::Deduplicate { .. } => Ok(()),
         }
     }
 }
@@ -232,15 +246,16 @@ pub(super) struct Editor {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::dashboard) enum Field { Text, Pattern, Replacement, Rule(usize), Name, Badges, Min, Max, Source }
+pub(in crate::dashboard) enum Field { Text, Pattern, Replacement, Rule(usize), Name, Badges, Regions, Min, Max, Source }
 
 #[derive(Clone, Copy)]
-pub(in crate::dashboard) enum Flag { Tls, Udp, Ipv6, SetUdp, SetTfo }
+pub(in crate::dashboard) enum Flag { Tls, Udp, Ipv6, EndpointValid, SetUdp, SetTfo }
 
 #[derive(Clone)]
 pub(in crate::dashboard) enum Edit {
     Open, Back, Enable(bool), Clear, Name(String), Save, Load,
-    AddKeep, AddRemove, AddPrefix, AddSuffix, AddRename, AddPriority, AddSort, AddSet,
+    AddKeep, AddRemove, AddPrefix, AddSuffix, AddRename, AddPriority, AddSort, AddSet, AddFlag, AddDeduplicate,
+    RemoveFlag(bool), KeepLast(bool),
     Select(usize), Move(usize, usize), Delete(usize),
     Value(Field, String), Flag(Flag, Option<bool>), By(Key), Descending(bool), AddRule, DeleteRule(usize),
 }
@@ -256,12 +271,15 @@ impl Step {
             (Self::Priority { patterns }, Edit::DeleteRule(i)) if patterns.len() > 1 && i < patterns.len() => { patterns.remove(i); }
             (Self::Sort { by, .. }, Edit::By(value)) => *by = value,
             (Self::Sort { descending, .. }, Edit::Descending(value)) => *descending = value,
+            (Self::Flag { remove }, Edit::RemoveFlag(value)) => *remove = value,
+            (Self::Deduplicate { keep_last }, Edit::KeepLast(value)) => *keep_last = value,
             (Self::Set { udp, .. }, Edit::Flag(Flag::SetUdp, value)) => *udp = value,
             (Self::Set { tfo, .. }, Edit::Flag(Flag::SetTfo, value)) => *tfo = value,
             (Self::Keep { when } | Self::Remove { when } | Self::Set { when, .. }, edit) => match edit {
                 Edit::Value(Field::Name, value) => when.name = value,
-                Edit::Value(Field::Badges, value) => {
-                    when.protocols = (!value.is_empty()).then(|| value.split(',').map(|s| s.trim().to_owned()).collect());
+                Edit::Value(kind @ (Field::Badges | Field::Regions), value) => {
+                    let items = (!value.is_empty()).then(|| value.split(',').map(|s| s.trim().to_owned()).collect());
+                    if matches!(kind, Field::Regions) { when.regions = items; } else { when.protocols = items; }
                 }
                 Edit::Value(Field::Min, value) => when.min_port = value,
                 Edit::Value(Field::Max, value) => when.max_port = value,
@@ -269,6 +287,7 @@ impl Step {
                 Edit::Flag(Flag::Tls, value) => when.tls = value,
                 Edit::Flag(Flag::Udp, value) => when.udp = value,
                 Edit::Flag(Flag::Ipv6, value) => when.ipv6 = value,
+                Edit::Flag(Flag::EndpointValid, value) => when.endpoint_valid = value,
                 _ => (),
             },
             _ => (),
@@ -317,6 +336,8 @@ impl Form {
                     Edit::AddPriority => Step::Priority { patterns: vec![String::new()] },
                     Edit::AddSort => Step::Sort { by: Key::Name, descending: false },
                     Edit::AddSet => Step::Set { when: Condition::default(), udp: None, tfo: None },
+                    Edit::AddFlag => Step::Flag { remove: false },
+                    Edit::AddDeduplicate => Step::Deduplicate { keep_last: false },
                     change => {
                         if let Some(step) = steps.get_mut(chain.selected) { step.edit(change); }
                         return Task::none();
@@ -348,12 +369,16 @@ fn flag(label: &'static str, kind: Flag, value: Option<bool>, default: &'static 
 impl Condition {
     fn view(&self) -> Column<'static, Message> {
         let badges = self.protocols.as_ref().map(|items| items.join(",")).unwrap_or_default();
+        let regions = self.regions.as_ref().map(|items| items.join(",")).unwrap_or_default();
         column![caption("至少选一个条件，所有条件须同时满足。来源按合并顺序从 1 开始。"),
             row![field("名称正则", "可留空", &self.name, Field::Name),
                 field("协议标记 / 英文逗号分隔", "SS,SOCKS5", &badges, Field::Badges)].spacing(8),
             row![field("最小端口", "1", &self.min_port, Field::Min),
                 field("最大端口", "65535", &self.max_port, Field::Max),
                 field("来源序号", "全部", &self.source, Field::Source)].spacing(8),
+            field("名称中的地区 / 英文逗号分隔，不区分大小写", "HK,JP", &regions, Field::Regions),
+            caption("HK, TW, SG, JP, US, KR, GB, DE, CA, FR, AU, CN。名称须指向唯一地区，不代表实测出口。"),
+            flag("地址和端口格式有效（不联网）", Flag::EndpointValid, self.endpoint_valid, "不限"),
             flag("IPv6 地址", Flag::Ipv6, self.ipv6, "不限"),
             flag("启用 TLS", Flag::Tls, self.tls, "不限"),
             flag("启用 UDP", Flag::Udp, self.udp, "不限")].spacing(8)
@@ -364,6 +389,14 @@ impl Step {
     fn view(&self) -> Column<'static, Message> {
         match self {
             Self::Keep { when } | Self::Remove { when } => when.view(),
+            Self::Flag { remove } => column![
+                caption("仅按名称中唯一的地区添加或移除旗帜前缀，不重复添加，不测量出口。"),
+                row![action("添加前缀", Tone::PanelChoice(!*remove), Some(send(Edit::RemoveFlag(false)))),
+                    action("移除前缀", Tone::PanelChoice(*remove), Some(send(Edit::RemoveFlag(true))))].spacing(8)].spacing(8),
+            Self::Deduplicate { keep_last } => column![
+                caption("仅合并除名称外配置完全相同的节点。凭据、TLS 或依赖不同的节点分别保留。"),
+                row![action("保留首个", Tone::PanelChoice(!*keep_last), Some(send(Edit::KeepLast(false)))),
+                    action("保留末个", Tone::PanelChoice(*keep_last), Some(send(Edit::KeepLast(true))))].spacing(8)].spacing(8),
             Self::Set { when, udp, tfo } => when.view().push(ui::rule())
                 .push(caption("对匹配的节点设置以下选项。"))
                 .push(flag("设置 UDP", Flag::SetUdp, *udp, "不变"))
@@ -433,7 +466,8 @@ impl Editor {
                 .align_y(Alignment::Center).spacing(8))
             .push(ui::rule()).push(title("添加步骤", 16))
             .push(row![add("保留", Edit::AddKeep), add("移除", Edit::AddRemove), add("前缀", Edit::AddPrefix), add("后缀", Edit::AddSuffix)].spacing(8))
-            .push(row![add("替换", Edit::AddRename), add("优先级", Edit::AddPriority), add("排序", Edit::AddSort), add("设置", Edit::AddSet)].spacing(8));
+            .push(row![add("替换", Edit::AddRename), add("优先级", Edit::AddPriority), add("排序", Edit::AddSort), add("设置", Edit::AddSet)].spacing(8))
+            .push(row![add("地区标记", Edit::AddFlag), add("节点去重", Edit::AddDeduplicate)].spacing(8));
         if let Some(step) = steps.get(self.selected) {
             body = body.push(record(title(format!("编辑第 {} 步 / {}", self.selected + 1, step.label()), 16)))
                 .push(step.view()).push(title("执行顺序 / 选择步骤修改", 16));

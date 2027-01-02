@@ -368,7 +368,8 @@ impl Form {
         let add = (!self.source_path.is_empty()).then_some(Message::Convert(Event::Add));
         body = body.push(caption(format!("来源格式：{} / 混合格式请选择逐文件自动识别，URI 列表支持 Base64。", options.from)))
             .push(row![from("uri-list", "URI 列表"), from("clash", "Clash"), from("surge-list", "Surge 列表"),
-                from("singbox", "sing-box"), from("auto", "逐文件自动识别")].spacing(6))
+                from("singbox", "sing-box"), from("auto", "逐文件自动识别"), from("qx", "Quantumult X"),
+                from("loon", "Loon")].spacing(6).wrap())
             .push(caption("UTF-8 文件绝对路径 / 每次添加一份，按顺序合并。"))
             .push(row![ui::with_submit(input("本地列表文件", &self.source_path)
                 .on_input(|value| Message::Convert(Event::Source(value))), add.clone()),
@@ -391,7 +392,8 @@ impl Form {
         };
         column![panel(body
             .push(caption(format!("目标格式：{}", options.to)))
-            .push(row![to("clash", "Clash YAML"), to("singbox", "sing-box JSON"), to("uri-list", "URI 列表"), to("surge-list", "Surge 列表"), extras].spacing(8).align_y(Alignment::Center))
+            .push(row![to("clash", "Clash YAML"), to("singbox", "sing-box JSON"), to("uri-list", "URI 列表"),
+                to("surge-list", "Surge 列表"), extras].spacing(8).align_y(Alignment::Center).wrap())
             .push(row![
                 column![caption("名称包含 / 正则表达式"),
                     input("可留空", &options.filter).on_input(|value| Message::Convert(Event::Filter(value)))].spacing(4),
