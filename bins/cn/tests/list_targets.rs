@@ -93,6 +93,41 @@ fn dialect_conflicts_deny_whole_input_without_disclosing_bad_line() {
 }
 
 #[test]
+fn offline_target_report_checks_each_writer_without_export_or_approval() {
+    let inputs = ["http://host.test#Z", "\n\nanytls://fixture@secret.test:443#A"];
+    let spec = serde_json::to_vec(&json!({"from":"auto","inputs":inputs,"sort":true,"target_report":true})).unwrap();
+    let report = cn_client::node_list::request(&spec, None);
+    assert_eq!(report["targets"].as_object().unwrap().len(), 14);
+    assert_eq!(report["targets"]["uri-list"]["status"], "verified");
+    assert_eq!(report["targets"]["qx"], json!({"status":"rejected","reason":"unsupported","input":2,"node":1,"line":3}));
+    assert!(report.get("document").is_none() && report.get("revision").is_none());
+    for text in ["host.test", "secret.test", "fixture", "anytls", "http://"] { assert!(!report.to_string().contains(text)); }
+    for (name, receipt) in report["targets"].as_object().unwrap() {
+        let raw = serde_json::to_vec(&json!({"from":"auto","inputs":inputs,"sort":true,"to":name})).unwrap();
+        let preview = cn_client::node_list::request(&raw, None);
+        assert_eq!(receipt["status"] == "verified", preview["status"] == "preview", "{name}");
+        if receipt["status"] == "verified" { assert_eq!(receipt["bytes"], preview["bytes"]); }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cn"));
+    command.args(["sub","convert","--from","auto","--sort","--target-report"]);
+    for (i, text) in inputs.iter().enumerate() {
+        let path = dir.path().join(i.to_string());
+        fs::write(&path, text).unwrap();
+        command.arg("--input").arg(path);
+    }
+    let result = command.output().unwrap();
+    assert!(result.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&result.stdout).unwrap(), report);
+    let target = dir.path().join("unused");
+    assert!(!command.arg("--output").arg(&target).output().unwrap().status.success() && !target.exists());
+    let chain = "proxies: [{name: base, type: http, server: a.test, port: 80}, {name: hop, type: http, server: b.test, port: 81, dialer-proxy: base}]";
+    let raw = serde_json::to_vec(&json!({"from":"clash","inputs":[chain],"filter":"^hop$","target_report":true})).unwrap();
+    let losses = cn_client::node_list::request(&raw, None);
+    assert_eq!(losses["targets"]["clash"], json!({"status":"rejected","reason":"dependency","input":1,"node":2}));
+}
+
+#[test]
 fn unsupported_consumer_options_never_create_a_partial_or_downgraded_document() {
     for target in ["qx", "loon", "surfboard", "stash", "shadowrocket", "egern"] {
         let input = json!({"from":"uri-list", "to":target, "inputs":["http://proxy.test#A\n\nanytls://private@hidden.test:443#Z"]});

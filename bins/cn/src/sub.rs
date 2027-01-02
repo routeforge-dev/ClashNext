@@ -46,7 +46,10 @@ pub(crate) enum Action {
         /// Permit sending only the prepared server names to this resolver for this invocation.
         #[arg(long, requires = "resolve_via", value_name = "PLAN")]
         allow_resolve: Option<String>,
-        #[arg(long, conflicts_with = "output", required_unless_present = "output")]
+        /// Compare all target formats offline. Returns only counts and redacted loss locations.
+        #[arg(long, conflicts_with_all = ["to", "preview", "output", "processor", "resolve_via"])]
+        target_report: bool,
+        #[arg(long, conflicts_with = "output", required_unless_present_any = ["output", "target_report"])]
         preview: bool,
         /// Contains node credentials. Never replaces an existing file.
         #[arg(long)]
@@ -115,8 +118,8 @@ pub(crate) enum ListTarget {
 pub(crate) struct ListJob {
     #[arg(long, value_enum)]
     pub from: ListSource,
-    #[arg(long, value_enum)]
-    pub to: ListTarget,
+    #[arg(long, value_enum, required_unless_present = "target_report")]
+    pub to: Option<ListTarget>,
     /// Repeat in merge order. Use --from auto to detect each file independently.
     #[arg(long, required = true)]
     pub input: Vec<PathBuf>,
@@ -161,7 +164,7 @@ impl ListTarget {
 
 impl ListJob {
     pub fn render(&self, inline: Option<&cn_ir::node_list::recipe::Recipe>) -> Result<cn_ir::node_list::Converted, String> {
-        self.prepare(None, inline, None)?.finish(self.to.target(), self.sort).map_err(|e| e.to_string())
+        self.prepare(None, inline, None)?.finish(self.to.ok_or("choose an output target")?.target(), self.sort).map_err(|e| e.to_string())
     }
 
     fn prepare(&self, mut review: Option<&mut Context>, inline: Option<&cn_ir::node_list::recipe::Recipe>,
@@ -169,7 +172,7 @@ impl ListJob {
         if let Some(ctx) = review.as_deref_mut() {
             ctx.update(b"cn-node-list-review-v1");
             field(ctx, self.from.to_possible_value().unwrap().get_name().as_bytes());
-            field(ctx, self.to.to_possible_value().unwrap().get_name().as_bytes());
+            field(ctx, self.to.ok_or("choose an output target")?.to_possible_value().unwrap().get_name().as_bytes());
             for pattern in [&self.filter, &self.exclude] {
                 ctx.update(&[pattern.is_some() as u8]);
                 if let Some(pattern) = pattern { field(ctx, pattern.as_bytes()); }
@@ -376,7 +379,10 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
         }
         #[cfg(not(target_os = "ios"))]
         Action::Recipe { recipe } => crate::cui::edit_recipe(recipe.as_deref()),
-        Action::Convert { list, output, preview, expect_revision, processor, allow_processor, resolve_via, resolve_ipv6, allow_resolve } => {
+        Action::Convert { list, output, preview, target_report, expect_revision, processor, allow_processor, resolve_via, resolve_ipv6, allow_resolve } => {
+            if target_report {
+                return list.prepare(None, None, None)?.target_report(list.sort).map_err(|e| e.to_string());
+            }
             let script = if let Some(path) = processor {
                 if !preview && expect_revision.is_none() { return Err("preview the processor result before export".into()); }
                 let name = path.to_string_lossy();
@@ -417,7 +423,7 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
                 resolved = answers.len();
                 prepared = prepared.pin_addresses(&answers).map_err(|e| e.to_string())?;
             }
-            let result = prepared.finish(list.to.target(), list.sort).map_err(|e| e.to_string())?;
+            let result = prepared.finish(list.to.ok_or("choose an output target")?.target(), list.sort).map_err(|e| e.to_string())?;
             if let Some(ctx) = review.as_mut() { field(ctx, result.document.as_bytes()); }
             let revision = review.map(|ctx| hex::encode(ctx.finish()));
             if expect_revision.is_some() && expect_revision != revision {

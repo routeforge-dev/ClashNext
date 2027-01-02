@@ -68,7 +68,7 @@ impl Form {
         let directory = new_file_directory(&self.output)?;
         let recipe = self.chain.recipe()?;
         let job = ListJob {
-            from: FROM[self.from].0, to: TO[self.to].0,
+            from: FROM[self.from].0, to: Some(TO[self.to].0),
             input: self.sources.iter().map(PathBuf::from).collect(),
             filter: (!self.include.is_empty()).then(|| self.include.clone()),
             exclude: (!self.exclude.is_empty()).then(|| self.exclude.clone()),

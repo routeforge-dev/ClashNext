@@ -264,10 +264,55 @@ impl Conversion {
         Ok(self)
     }
 
-    pub fn finish(mut self, target: Target, sort: bool) -> Result<Converted, Error> {
+    fn order(&mut self, sort: bool) -> Result<(), Error> {
         if self.nodes.is_empty() { return Err(Error::Empty); }
-        drop(self.names);
+        self.names = HashMap::new();
         if sort { self.nodes.sort_unstable_by(|a, b| a.node.name.cmp(&b.node.name)); }
+        Ok(())
+    }
+
+    /// Run the real encoders and readers over one prepared input. Drop each
+    /// document before starting the next; no credentials or grant is returned.
+    pub fn target_report(mut self, sort: bool) -> Result<serde_json::Value, Error> {
+        use serde_json::json;
+        use Target::*;
+        self.order(sort)?;
+        let mut targets = serde_json::Map::new();
+        let dangling = if self.nodes.iter().any(|e| e.node.dialer_proxy.is_some()) {
+            let names: std::collections::HashSet<_> = self.nodes.iter().map(|e| e.node.name.as_str()).collect();
+            self.nodes.iter().find(|entry| entry.node.dialer_proxy.as_deref().is_some_and(|via| !names.contains(via)))
+        } else { None };
+        for (label, target) in [("clash",Clash), ("singbox",SingBox), ("uri-list",UriList), ("surge-list",SurgeList),
+            ("surge-mac",SurgeMac), ("loon",Loon), ("qx",Qx), ("surfboard",Surfboard), ("egern",Egern),
+            ("shadowrocket",Shadowrocket), ("stash",Stash), ("mihomo",Mihomo), ("json",Json), ("v2ray",V2ray)] {
+            let value = match self.encode_verified(target) {
+                Ok(bytes) => json!({"status":"verified", "bytes":bytes.len()}),
+                Err(Error::Unsupported {input, node, location}) => {
+                    let mut issue = json!({"status":"rejected","reason":"unsupported","input":input,"node":node});
+                    if let Some(line) = location.0 { issue["line"] = json!(line); }
+                    issue
+                }
+                Err(Error::Size) => json!({"status":"rejected","reason":"size"}),
+                Err(Error::Lossy) => if let Some(entry) = dangling {
+                    let mut issue = json!({"status":"rejected","reason":"dependency","input":entry.input,"node":entry.ordinal});
+                    if let Some(line) = entry.location.0 { issue["line"] = json!(line); }
+                    issue
+                } else { json!({"status":"rejected","reason":"readback"}) },
+                Err(other) => return Err(other),
+            };
+            targets.insert(label.into(), value);
+        }
+        Ok(json!({"status":"report","sources":self.sources,"nodes":self.nodes.len(),"filtered":self.filtered,
+            "duplicates":self.duplicates,"steps":self.steps,"targets":targets}))
+    }
+
+    pub fn finish(mut self, target: Target, sort: bool) -> Result<Converted, Error> {
+        self.order(sort)?;
+        let document = self.encode_verified(target)?;
+        Ok(Converted { nodes: self.nodes.len(), filtered: self.filtered, duplicates: self.duplicates, document, steps: self.steps })
+    }
+
+    fn encode_verified(&self, target: Target) -> Result<Zeroizing<String>, Error> {
         #[derive(Serialize)]
         struct Clash { proxies: Vec<serde_yaml::Mapping> }
         #[derive(Serialize)]
@@ -319,6 +364,6 @@ impl Conversion {
         for (observed, entry) in readback.iter().zip(&self.nodes) {
             if observed != &entry.node { return Err(entry.unsupported()); }
         }
-        Ok(Converted { nodes: self.nodes.len(), filtered: self.filtered, duplicates: self.duplicates, document, steps: self.steps })
+        Ok(document)
     }
 }

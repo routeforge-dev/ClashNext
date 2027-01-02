@@ -11,7 +11,9 @@ pub const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
 #[serde(deny_unknown_fields)]
 struct Request {
     from: Source,
-    to: Target,
+    to: Option<Target>,
+    #[serde(default)]
+    target_report: bool,
     inputs: Vec<String>,
     recipe: Option<cn_ir::node_list::recipe::Recipe>,
     filter: Option<String>,
@@ -47,13 +49,15 @@ pub fn request(raw: &[u8], expected: Option<&str>) -> Value {
     let revision = hex::encode(digest(&SHA256, raw));
     if expected.is_some_and(|value| value != revision) { return json!({"status":"conflict"}); }
     let Ok(req) = serde_json::from_slice::<Request>(raw) else { return invalid(); };
-    let target = req.to;
-    let render = || {
+    if req.target_report == req.to.is_some() || (req.target_report && expected.is_some()) { return invalid(); }
+    let prepare = || {
         let mut list = Conversion::new(req.filter.as_deref(), req.exclude.as_deref(), req.deduplicate)?;
         for input in &req.inputs { list = list.add_source(req.from, input)?; }
-        list.render(target, req.sort, req.recipe.as_ref())
+        list.process(req.sort, req.recipe.as_ref())
     };
-    let mut result = match render() { Ok(value) => value, Err(e) => return rejected(e) };
+    let list = match prepare() { Ok(value) => value, Err(e) => return rejected(e) };
+    let Some(target) = req.to else { return list.target_report(req.sort).unwrap_or_else(rejected); };
+    let mut result = match list.finish(target, req.sort) { Ok(value) => value, Err(e) => return rejected(e) };
     let mut reply = json!({"status": if expected.is_none() {"preview"} else {"rendered"},
         "revision":revision, "sources":req.inputs.len(), "nodes":result.nodes, "filtered":result.filtered,
         "duplicates":result.duplicates, "bytes":result.document.len()});
