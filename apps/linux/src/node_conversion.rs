@@ -1,4 +1,7 @@
 //! The converter owns local snapshots only. It has no profile, subscription store or runtime.
+#[path = "reviewed_documents.rs"]
+mod documents;
+use documents::Document;
 #[path = "node_recipe.rs"]
 mod recipe;
 #[cfg(test)]
@@ -31,18 +34,23 @@ struct Source {
 }
 
 fn load(id: usize, path: PathBuf, remaining: usize) -> Result<Source, &'static str> {
-    check_path(&path)?;
+    let text = read_local(&path, remaining, SIZE)?;
+    Ok(Source { id, path, text })
+}
+
+fn read_local(path: &std::path::Path, remaining: usize, too_large: &'static str) -> Result<Zeroizing<String>, &'static str> {
+    check_path(path)?;
     let file = OpenOptions::new().read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(&path).map_err(|_| READ)?;
+        .open(path).map_err(|_| READ)?;
     let meta = file.metadata().map_err(|_| READ)?;
     if !meta.is_file() || meta.len() == 0 { return Err(READ); }
-    if meta.len() > remaining as u64 { return Err(SIZE); }
+    if meta.len() > remaining as u64 { return Err(too_large); }
     if descriptor(&file).read_link().map_err(|_| PATH)? != path { return Err(PATH); }
     let mut text = Zeroizing::new(String::with_capacity(meta.len() as usize));
     file.take(meta.len() + 1).read_to_string(&mut text).map_err(|_| READ)?;
     if text.len() as u64 != meta.len() { return Err(READ); }
-    Ok(Source { id, path, text })
+    Ok(text)
 }
 
 #[derive(Clone, Serialize)]
@@ -144,6 +152,8 @@ impl Export {
 
 #[derive(Default)]
 pub(super) struct Form {
+    document: Option<Document>,
+    picker: Option<tokio::sync::oneshot::Sender<()>>,
     options: Options,
     source_path: String,
     sources: Vec<Arc<Source>>,
@@ -157,6 +167,7 @@ pub(super) struct Form {
 
 #[derive(Clone)]
 enum Outcome {
+    Selected(String, Option<Arc<Review>>),
     Added(Arc<Source>),
     Preview(Arc<Review>),
     Prepared(Arc<Export>),
@@ -169,7 +180,7 @@ pub(super) struct Reply(Result<Outcome, String>);
 
 #[derive(Clone)]
 pub(super) enum Event {
-    Open, Close, Cancel,
+    Open, OpenTemplate, OpenProfile, Pick, Close, Cancel,
     Recipe(recipe::Edit),
     Source(String), Add, Remove(usize), Earlier(usize), Clear,
     From(&'static str), To(&'static str), Filter(String), Exclude(String), Sort(bool), Deduplicate(bool),
@@ -183,19 +194,24 @@ impl fmt::Debug for Event {
 impl Form {
     fn invalidate(&mut self) {
         if self.pending || self.review.is_some() { self.generation = Arc::new(()); }
+        self.picker = None;
         self.review = None;
         self.destination.clear();
         self.pending = false;
         self.note.clear();
     }
 
-    fn start(&mut self, note: &str, job: impl FnOnce(&Weak<()>) -> Result<Outcome, String> + Send + 'static) -> Task<Message> {
+    fn begin(&mut self, note: &str) -> Weak<()> {
         self.invalidate();
         // A fresh ticket also separates consecutive jobs after success or failure.
         self.generation = Arc::new(());
         self.pending = true;
         self.note.push_str(note);
-        let ticket = Arc::downgrade(&self.generation);
+        Arc::downgrade(&self.generation)
+    }
+
+    fn start(&mut self, note: &str, job: impl FnOnce(&Weak<()>) -> Result<Outcome, String> + Send + 'static) -> Task<Message> {
+        let ticket = self.begin(note);
         Task::perform(async move {
             let worker = ticket.clone();
             let result = tokio::task::spawn_blocking(move || job(&worker)).await.unwrap_or_else(|_| Err(FAILED.into()));
@@ -211,6 +227,10 @@ impl Form {
         self.pending = false;
         self.note.clear();
         match result {
+            Ok(Outcome::Selected(path, review)) => {
+                self.review = review;
+                if self.review.is_some() { self.destination = path; } else { self.source_path = path; }
+            }
             Ok(Outcome::Added(source)) => {
                 self.source_path.clear();
                 self.last_id = source.id;
@@ -226,8 +246,13 @@ impl Form {
             }
             Ok(Outcome::Prepared(export)) => match export.publish() {
                 Ok(()) => {
-                    *self = Self::default();
-                    self.note = "已新建节点文件，未应用到配置。已清空本次列表。".into();
+                    if self.document.is_some() {
+                        self.source_path.clear();
+                        self.note = "已新建私有文件，未应用到配置。".into();
+                    } else {
+                        *self = Self::default();
+                        self.note = "已新建节点文件，未应用到配置。已清空本次列表。".into();
+                    }
                 }
                 Err(note) => self.note = note.into(),
             },
@@ -239,21 +264,28 @@ impl Form {
         match event {
             Event::Finished(ticket, Reply(result)) => {
                 if !self.pending || !self.current(&ticket) { return Task::none(); }
+                self.picker = None;
                 self.finish(result);
                 return hub::top();
             }
+            Event::Destination(value) if self.review.is_some() => {
+                self.generation = Arc::new(());
+                self.destination = value;
+                self.note.clear();
+            }
+            Event::Cancel if !self.options.chain.open || self.pending => {
+                self.invalidate();
+                self.note = "已取消，未导出。".into();
+                return hub::top();
+            }
+            event if self.document.is_some() => return self.update_document(event),
             Event::Recipe(edit) => {
                 self.invalidate();
                 return self.edit_recipe(edit);
             }
-            Event::Cancel if self.options.chain.open && !self.pending => {
-                self.invalidate();
-                return self.edit_recipe(recipe::Edit::Back);
-            }
             Event::Cancel => {
                 self.invalidate();
-                self.note = "已取消，未导出。".into();
-                return hub::top();
+                return self.edit_recipe(recipe::Edit::Back);
             }
             Event::Add if !self.pending && !self.source_path.is_empty() => {
                 let path = PathBuf::from(&self.source_path);
@@ -265,11 +297,6 @@ impl Form {
                 let sources = self.sources.clone();
                 let options = self.options.clone();
                 return self.start("正在本地预览…", move |_| Ok(Outcome::Preview(Arc::new(preview(&options, &sources)?))));
-            }
-            Event::Destination(value) if self.review.is_some() => {
-                self.generation = Arc::new(());
-                self.destination = value;
-                self.note.clear();
             }
             Event::Confirm(ticket) if self.current(&ticket) && !self.destination.is_empty() => {
                 let Some(review) = self.review.take() else { return Task::none(); };
@@ -283,7 +310,8 @@ impl Form {
                     Ok(Outcome::Prepared(Arc::new(Export::prepare(&review, target, ticket)?)))
                 });
             }
-            Event::Open | Event::Close | Event::Confirm(_) | Event::Destination(_) | Event::Add | Event::Preview => (),
+            Event::Open | Event::OpenTemplate | Event::OpenProfile | Event::Pick | Event::Close
+                | Event::Confirm(_) | Event::Destination(_) | Event::Add | Event::Preview => (),
             edit => {
                 self.invalidate();
                 match edit {
@@ -305,6 +333,7 @@ impl Form {
     }
 
     pub(super) fn view(&self, close: &'static str) -> Column<'_, Message> {
+        if let Some(document) = self.document { return self.document_view(document, close); }
         if self.options.chain.open && !self.pending { return self.options.chain.view(&self.note); }
         let send = |event| Some(Message::Convert(event));
         let mut body = column![
@@ -379,13 +408,37 @@ impl Form {
 }
 
 impl Dashboard {
+    pub(super) fn document_controls(&self) -> iced::Subscription<Message> {
+        use iced::keyboard::{key::Named, Event::KeyPressed, Key};
+        if !self.conversion.as_ref().is_some_and(|form| form.document.is_some()) {
+            return iced::Subscription::none();
+        }
+        // A focused text input may consume Escape just to relinquish focus.
+        // The ordinary window shortcut only receives ignored key events.
+        iced::event::listen_with(|event, status, _| match (event, status) {
+            (iced::Event::Keyboard(KeyPressed { key: Key::Named(Named::Escape), .. }),
+                iced::event::Status::Captured) => Some(Message::Convert(Event::Cancel)),
+            _ => None,
+        })
+    }
+
     pub(super) fn conversion_event(&mut self, event: Event) -> Task<Message> {
         match event {
-            Event::Open if self.can_choose_file() => {
+            Event::Open | Event::OpenTemplate | Event::OpenProfile if self.can_choose_file() => {
                 self.leave_sync();
                 self.feeds.leave();
                 self.health.reset();
-                self.conversion = Some(Form::default());
+                let document = match event {
+                    Event::OpenTemplate => Some(Document::Template),
+                    Event::OpenProfile => Some(Document::Profile { from: "clash", to: "clash" }),
+                    _ => None,
+                };
+                self.conversion = Some(Form { document, ..Form::default() });
+                hub::top()
+            }
+            Event::Cancel if self.conversion.as_ref().is_some_and(|form|
+                form.document.is_some() && !form.pending && form.review.is_none()) => {
+                self.conversion = None;
                 hub::top()
             }
             Event::Close => {

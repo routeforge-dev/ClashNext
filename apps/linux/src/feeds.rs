@@ -402,9 +402,11 @@ impl Dashboard {
             caption("自动更新仅窗口聚焦时每小时检查，首次可立即刷新。只校验候选，不自动应用。断开后可审阅、切换和回退。"),
             row![action("返回本地配置", Tone::Panel, send(!self.reading, Event::Close)),
                 action("节点转换", Tone::Panel, ready.then_some(Message::Convert(super::conversion::Event::Open))),
-                caption(self.feeds.note)]
+                action("模板产物", Tone::Panel, ready.then_some(Message::Convert(super::conversion::Event::OpenTemplate))),
+                action("完整配置转换", Tone::Panel, ready.then_some(Message::Convert(super::conversion::Event::OpenProfile)))]
                 .align_y(iced::Alignment::Center).spacing(10),
         ];
+        if !self.feeds.note.is_empty() { body = body.push(caption(self.feeds.note)); }
         for feed in &self.feeds.entries {
             let id = feed.id;
             let current = if feed.store.scope == self.pins.scope { " / 当前配置" } else { "" };
