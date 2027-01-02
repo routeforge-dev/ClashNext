@@ -995,6 +995,32 @@ def check_source_review(cn, root, subcmd):
         press(b'y', '已刷新并回读')
         previous = cache.read_bytes()
         assert b'nodes.test' in previous
+        exported = state / 'private-nodes.txt'
+        def review_export():
+            press(b'e', '导出缓存节点')
+            press(b'\x1b[C\x1b[C', '目标格式 │ URI 列表')
+            press(str(exported).encode() + b'\r', 'y 允许写出凭据')
+        review_export()
+        press(b'\x1b', 'Enter 审阅缓存')
+        press(b'\x1b', '已取消导出')
+        assert not exported.exists()
+        review_export()
+        cache.write_bytes(previous.replace(b'nodes.test', b'other.test'))
+        press(b'y', '审阅已失效')
+        assert not exported.exists()
+        cache.write_bytes(previous)
+        review_export()
+        exported.write_bytes(b'other writer')
+        press(b'y', '未确认导出')
+        assert exported.read_bytes() == b'other writer'
+        exported.unlink()
+        review_export()
+        press(b'y', '已导出到新文件，未联网')
+        assert b'nodes.test' in exported.read_bytes() and cache.read_bytes() == previous
+        if os.name != 'nt':
+            assert exported.stat().st_mode & 0o077 == 0
+        assert 'private-nodes.txt' not in panel.output_text()
+        print(f'PROVIDER_EXPORT {subcmd}: cancel, tampered cache, exclusive private file and reviewed URI passed', flush=True)
         feed.write_bytes(b'invalid')
         press(b'u', 'y 确认刷新')
         press(b'y', '刷新失败，保留上次副本')
