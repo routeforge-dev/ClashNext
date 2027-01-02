@@ -534,7 +534,9 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
         mouse(entry+42, button(frame, entry, '主动测试', required=True))
         form = capture(scratch / 'manual-blank', lambda im: selected(im, 496)
                        and button(im, left, '审阅测试', disabled=True) and button(im, left, '检查出口'))
-        mouse(left+55, button(form, left, '检查出口', required=True)-51)
+        exit_y = button(form, left, '检查出口', required=True)
+        review_y = button(form, left, '审阅测试', disabled=True, below=exit_y, required=True)
+        mouse(left+55, exit_y-51)
         url = f'http://127.0.0.1:{probe_sink.getsockname()[1]}/test'
         subprocess.run(['xdotool', 'type', '--delay', '25', '--file', '-'], input=url, text=True,
                        check=True, timeout=4)
@@ -544,7 +546,19 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
             while True:
                 png = subprocess.check_output(['import', '-window', window, 'png:-'], timeout=5)
                 with Image.open(io.BytesIO(png)) as shot:
-                    y = button(shot.convert('RGB'), left+offset, label, primary=primary)
+                    frame = shot.convert('RGB')
+                    # Review and the exit opt-in have the same width. Resolve
+                    # Review at the actual disabled row, below the exit switch.
+                    if label == '审阅测试':
+                        y = button(frame, left, label, below=review_y-2, above=review_y+2)
+                    elif label == '取消':
+                        confirm = button(frame, left+82, '确认测试', primary=True)
+                        y = confirm and button(frame, left, label, below=confirm-1, above=confirm+1)
+                    elif label == '清空结果':
+                        review = button(frame, left, '审阅测试', disabled=True)
+                        y = review and button(frame, left, label, below=review)
+                    else:
+                        y = button(frame, left+offset, label, primary=primary)
                 if y:
                     mouse(left+offset+38, y)
                     return
