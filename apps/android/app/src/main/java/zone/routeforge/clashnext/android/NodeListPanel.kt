@@ -53,7 +53,8 @@ internal object CreateLocalFile : ActivityResultContracts.CreateDocument("applic
     var open by remember { mutableStateOf(false) }
     Action("节点转换", Modifier.fillMaxWidth()) { open = true }
     if (!open) return
-    val lists = remember(activity) { NodeLists(activity.contentResolver) }
+    val lists = remember(activity) { NodeLists(activity.contentResolver, activity.noBackupFilesDir) }
+    var recipePage by remember { mutableStateOf<RecipePage?>(null) }
     val scope = rememberCoroutineScope()
     var choosing by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(OpenNodeFile) { uri ->
@@ -84,8 +85,19 @@ internal object CreateLocalFile : ActivityResultContracts.CreateDocument("applic
         lists.cancel("无法打开系统文件选择器。")
     }
     val review = lists.preview
+    val page = recipePage
+    fun navigate(next: RecipePage?) {
+        lists.cancel()
+        recipePage = next
+        if (next is RecipePage.Library) scope.launch { lists.listRecipes() }
+    }
     fun dismiss() {
-        if (review != null) lists.cancel() else close()
+        when {
+            review != null -> lists.cancel()
+            page == null || lists.busy -> close()
+            page == RecipePage.Steps -> navigate(null)
+            else -> navigate(RecipePage.Steps)
+        }
     }
     Dialog(onDismissRequest = ::dismiss, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
         // Do not restore form text or approval after leaving this dialog or recreating the Activity.
@@ -93,16 +105,21 @@ internal object CreateLocalFile : ActivityResultContracts.CreateDocument("applic
             val focus = LocalFocusManager.current
             val keyboard = LocalSoftwareKeyboardController.current
             fun finishInput() { keyboard?.hide(); focus.clearFocus(force = true) }
-            key(review) {
+            key(review, page) {
                 val scroll = rememberScrollState()
                 LaunchedEffect(lists.message) { if (lists.message.isNotEmpty()) scroll.scrollTo(0) }
                 Column(Modifier.fillMaxWidth().imePadding().verticalScroll(scroll)) {
-                    Panel(if (review == null) "节点转换" else "转换预览", "NODE CONVERSION", TitleInk.Subscriptions) {
+                    val title = page?.title ?: if (review == null) "节点转换" else "转换预览"
+                    Panel(title, if (page == null) "NODE CONVERSION" else "NODE RECIPE", TitleInk.Subscriptions) {
                         when {
                             lists.busy || choosing || lists.saving -> Text("正在处理本地文件…",
                                 Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                             review != null -> {
                                 Text(review.summary, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                                for (step in review.steps) {
+                                    HorizontalDivider()
+                                    Reading(step.summary)
+                                }
                                 HorizontalDivider()
                                 Text("导出的文件含明文凭据。请只保存到可信的本地位置，不要分享或同步。",
                                     fontWeight = FontWeight.Bold)
@@ -124,15 +141,22 @@ internal object CreateLocalFile : ActivityResultContracts.CreateDocument("applic
                                 if (lists.message.isNotEmpty()) {
                                     Text(lists.message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                                 }
-                                NodeForm(lists, add = {
-                                    finishInput()
-                                    choosing = true
-                                    launchPicker { picker.launch(arrayOf("*/*")) }
-                                }, prepare = {
-                                    finishInput()
-                                    scope.launch { lists.prepare() }
-                                })
-                                Action("关闭转换", Modifier.fillMaxWidth(), onClick = ::close)
+                                if (page != null) {
+                                    NodeRecipePanel(page, lists, scope, ::finishInput, ::navigate)
+                                } else {
+                                    NodeForm(lists, add = {
+                                        finishInput()
+                                        choosing = true
+                                        launchPicker { picker.launch(arrayOf("*/*")) }
+                                    }, recipe = {
+                                        finishInput()
+                                        navigate(RecipePage.Steps)
+                                    }, prepare = {
+                                        finishInput()
+                                        scope.launch { lists.prepare() }
+                                    })
+                                    Action("关闭转换", Modifier.fillMaxWidth(), onClick = ::close)
+                                }
                             }
                         }
                     }
@@ -142,7 +166,7 @@ internal object CreateLocalFile : ActivityResultContracts.CreateDocument("applic
     }
 }
 
-@Composable private fun NodeForm(lists: NodeLists, add: () -> Unit, prepare: () -> Unit) {
+@Composable private fun NodeForm(lists: NodeLists, add: () -> Unit, recipe: () -> Unit, prepare: () -> Unit) {
     val options = lists.options
     Reading("仅在本机合并和转换节点，不联网、不启动连接。关闭后清除本次输入。")
     Text("来源格式", Modifier.semantics { heading() }, fontWeight = FontWeight.Bold)
@@ -176,8 +200,13 @@ internal object CreateLocalFile : ActivityResultContracts.CreateDocument("applic
         singleLine = true, label = { Text("包含正则表达式") }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
     OutlinedTextField(options.exclude, { lists.configure(lists.options.copy(exclude = it)) }, Modifier.fillMaxWidth(),
         singleLine = true, label = { Text("排除正则表达式") }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
-    NodeOption("按名称排序", options.sort) { lists.configure(lists.options.copy(sort = it)) }
+    if (!lists.recipeEnabled) {
+        NodeOption("按名称排序", options.sort) { lists.configure(lists.options.copy(sort = it)) }
+    }
     NodeOption("去除完全相同的节点", options.deduplicate) { lists.configure(lists.options.copy(deduplicate = it)) }
+    Action("处理链", Modifier.fillMaxWidth(), onClick = recipe)
+    if (lists.recipeEnabled) Reading("已启用 ${lists.steps.size} 步 / 仅按处理链排序。")
+    else if (lists.steps.isNotEmpty()) Reading("处理链已停用 / 保留 ${lists.steps.size} 步。")
     Action("预览转换", Modifier.fillMaxWidth(), enabled = lists.count > 0, primary = true, onClick = prepare)
 }
 

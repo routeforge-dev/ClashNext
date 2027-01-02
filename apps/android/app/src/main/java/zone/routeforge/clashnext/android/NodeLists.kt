@@ -7,6 +7,7 @@ import android.util.JsonWriter
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -30,15 +31,24 @@ internal data class NodeOptions(
     override fun toString() = "NodeOptions"
 }
 
-internal data class NodeCounts(val sources: Int, val nodes: Int, val filtered: Int, val duplicates: Int, val bytes: Int) {
+internal data class NodeStepCounts(val number: Int, val op: NodeOperation, val before: Int, val removed: Int,
+                                   val changed: Int, val after: Int) {
+    val summary get() = "第 $number 步 / ${op.title} / $before → $after\n新增 ${after - before + removed} / 移除 $removed / 改动 $changed"
+}
+
+internal data class NodeCounts(val sources: Int, val nodes: Int, val filtered: Int, val duplicates: Int, val bytes: Int,
+                               val steps: List<NodeStepCounts> = emptyList()) {
     val summary get() = "来源 $sources / 节点 $nodes\n已过滤 $filtered / 已去重 $duplicates\n输出 $bytes 字节"
 }
 
 private class NodeInput(val uri: Uri, val text: String, val size: Int)
-private class NodeFailure(val reason: String) : Exception()
+internal class NodeFailure(val reason: String) : Exception()
 
-private fun JSONObject.failure(): NodeFailure {
+private fun JSONObject.failure(operations: List<NodeOperation>): NodeFailure {
+    val number = optInt("step")
+    val op = operations.getOrNull(number - 1)
     val location = buildString {
+        if (op != null) append("第 $number 步 / ${op.title} / ")
         optInt("input").takeIf { it > 0 }?.let { append("列表 $it / ") }
         optInt("line").takeIf { it > 0 }?.let { append("第 $it 行 / ") }
         optInt("node").takeIf { it > 0 }?.let { append("节点 $it / ") }
@@ -50,6 +60,7 @@ private fun JSONObject.failure(): NodeFailure {
         "input" -> "列表无效，请检查来源格式。"
         "duplicate" -> "节点重名。仅完全相同的节点可去重。"
         "empty" -> "未选中节点，请调整筛选条件。"
+        "recipe" -> op?.failure ?: "处理链无效，请检查步骤和数量。"
         "unsupported" -> "目标格式不支持此节点。"
         "lossy_conversion" -> "转换会改变节点或依赖关系，请更换目标格式。"
         else -> "无法转换，请检查格式和输入。"
@@ -57,24 +68,41 @@ private fun JSONObject.failure(): NodeFailure {
     return NodeFailure(location + reason)
 }
 
-private fun nodeReply(request: ByteArray, revision: ByteArray?): JSONObject {
+private fun nodeReply(request: ByteArray, revision: ByteArray?, operations: List<NodeOperation>): JSONObject {
     val bytes = checkNotNull(NativeProfile.nodeList(request, revision))
     return try {
         val reply = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
         val expected = if (revision == null) "preview" else "rendered"
-        if (reply.opt("status") != expected) throw reply.failure()
+        if (reply.opt("status") != expected) throw reply.failure(operations)
         reply
     } finally { bytes.fill(0) }
 }
 
-private fun JSONObject.counts() = NodeCounts(getInt("sources"), getInt("nodes"), getInt("filtered"),
-    getInt("duplicates"), getInt("bytes"))
+private fun JSONObject.counts(operations: List<NodeOperation>): NodeCounts {
+    val nodes = getInt("nodes")
+    val receipts = optJSONArray("steps")
+    check((receipts?.length() ?: 0) == operations.size)
+    var previous: Int? = null
+    val steps = operations.mapIndexed { index, op ->
+        val item = checkNotNull(receipts).getJSONObject(index)
+        val receipt = NodeStepCounts(item.getInt("step"), op, item.getInt("before"), item.getInt("removed"),
+            item.getInt("changed"), item.getInt("after"))
+        check(receipt.number == index + 1 && (previous == null || previous == receipt.before))
+        check(receipt.after in 1..receipt.before && receipt.removed == receipt.before - receipt.after &&
+            receipt.changed in 0..receipt.after)
+        previous = receipt.after
+        receipt
+    }
+    check(previous == null || previous == nodes)
+    return NodeCounts(getInt("sources"), nodes, getInt("filtered"), getInt("duplicates"), getInt("bytes"), steps)
+}
 
 // Keep the exact UTF-8 request, not a recipe for rebuilding it from mutable form fields or files.
 private class PreparedNodes(val request: ByteArray, val revision: ByteArray, val counts: NodeCounts) {
     fun render(): ByteArray {
-        val reply = nodeReply(request, revision)
-        check(reply.getString("revision") == revision.decodeToString() && reply.counts() == counts)
+        val operations = counts.steps.map { it.op }
+        val reply = nodeReply(request, revision, operations)
+        check(reply.getString("revision") == revision.decodeToString() && reply.counts(operations) == counts)
         return (reply.get("document") as String).encodeToByteArray(throwOnInvalidSequence = true).also {
             check(it.size == counts.bytes)
         }
@@ -83,7 +111,7 @@ private class PreparedNodes(val request: ByteArray, val revision: ByteArray, val
     fun clear() { request.fill(0); revision.fill(0) }
 }
 
-private fun prepareNodes(inputs: List<NodeInput>, options: NodeOptions): PreparedNodes {
+private fun prepareNodes(inputs: List<NodeInput>, options: NodeOptions, steps: List<NodeStep>): PreparedNodes {
     if (options.from == NodeFormat.Links && inputs.any { it.size > LIMIT / 2 }) {
         throw NodeFailure("每份 URI 列表不能超过 4 MiB。")
     }
@@ -102,20 +130,32 @@ private fun prepareNodes(inputs: List<NodeInput>, options: NodeOptions): Prepare
         json.endArray()
         if (options.filter.isNotEmpty()) json.name("filter").value(options.filter)
         if (options.exclude.isNotEmpty()) json.name("exclude").value(options.exclude)
-        json.name("sort").value(options.sort).name("deduplicate").value(options.deduplicate).endObject()
+        if (steps.isNotEmpty()) json.name("recipe").recipe(steps)
+        json.name("sort").value(steps.isEmpty() && options.sort).name("deduplicate").value(options.deduplicate).endObject()
     }
     val request = buffer.readByteArray()
-    val reply = nodeReply(request, null)
-    val revision = reply.getString("revision")
-    check(revision.length == 64 && revision.all { it in '0'..'9' || it in 'a'..'f' })
-    val counts = reply.counts()
-    check(counts.sources == inputs.size && counts.nodes > 0 && counts.filtered >= 0 && counts.duplicates >= 0 &&
-        counts.bytes in 1..LIMIT && !reply.has("document"))
-    return PreparedNodes(request, revision.encodeToByteArray(), counts)
+    var retained = false
+    try {
+        val operations = steps.map { it.op }
+        val reply = nodeReply(request, null, operations)
+        val revision = reply.getString("revision")
+        check(revision.length == 64 && revision.all { it in '0'..'9' || it in 'a'..'f' })
+        val counts = reply.counts(operations)
+        check(counts.sources == inputs.size && counts.nodes > 0 && counts.filtered >= 0 && counts.duplicates >= 0 &&
+            counts.bytes in 1..LIMIT && !reply.has("document"))
+        return PreparedNodes(request, revision.encodeToByteArray(), counts).also { retained = true }
+    } finally { if (!retained) request.fill(0) }
 }
 
-/** One secure dialog owns this state. Only the five counts cross into the preview UI. */
-internal class NodeLists(private val resolver: ContentResolver) {
+/** One secure dialog owns this state. Only counts and built-in operation labels cross into the preview UI. */
+internal class NodeLists(private val resolver: ContentResolver, root: File) {
+    private val recipes = NodeRecipeFiles(root)
+    var steps by mutableStateOf(emptyList<NodeStep>())
+        private set
+    var recipeEnabled by mutableStateOf(false)
+        private set
+    var savedNames by mutableStateOf(emptyList<String>())
+        private set
     private var inputs by mutableStateOf(emptyList<NodeInput>())
     val count get() = inputs.size
     fun sizeAt(index: Int) = inputs[index].size
@@ -144,6 +184,86 @@ internal class NodeLists(private val resolver: ContentResolver) {
         cancel()
         inputs = emptyList()
         options = NodeOptions()
+        steps = emptyList()
+        recipeEnabled = false
+        savedNames = emptyList()
+    }
+
+    fun enableRecipe(enabled: Boolean) {
+        if (busy || closed || steps.isEmpty()) return
+        cancel()
+        recipeEnabled = enabled
+    }
+
+    fun putStep(index: Int, step: NodeStep): Boolean {
+        if (busy || closed || index !in 0..steps.size) return false
+        cancel()
+        step.problem()?.let { message = "第 ${index + 1} 步 / $it"; return false }
+        val next = steps.toMutableList()
+        if (index == next.size) next.add(step) else next[index] = step
+        try { recipeBytes(next).fill(0) }
+        catch (e: NodeFailure) { message = e.reason; return false }
+        if (steps.isEmpty()) recipeEnabled = true
+        steps = next
+        return true
+    }
+
+    fun moveStep(from: Int, to: Int) {
+        if (busy || closed || from !in steps.indices || to !in steps.indices) return
+        cancel()
+        steps = steps.toMutableList().apply { add(to, removeAt(from)) }
+    }
+
+    fun removeStep(index: Int) {
+        if (busy || closed || index !in steps.indices) return
+        cancel()
+        steps = steps.toMutableList().apply { removeAt(index) }
+        if (steps.isEmpty()) recipeEnabled = false
+    }
+
+    fun clearRecipe() {
+        if (busy || closed) return
+        cancel()
+        steps = emptyList()
+        recipeEnabled = false
+    }
+
+    suspend fun listRecipes() {
+        if (busy || closed) return
+        operate("无法读取本机处理链列表。") {
+            val names = withContext(Dispatchers.IO) { recipes.names() }
+            if (!closed) savedNames = names
+        }
+    }
+
+    suspend fun saveRecipe(name: String) {
+        if (busy || closed || steps.isEmpty()) return
+        val snapshot = steps
+        operate("无法确认保存，请检查本机存储空间。") {
+            withContext(Dispatchers.IO) {
+                val context = coroutineContext
+                recipes.create(name, snapshot) { context.ensureActive(); check(!closed) }
+            }
+            if (!closed) {
+                savedNames = (savedNames + name).sorted()
+                message = "已新建并回读本机处理链。"
+            }
+        }
+    }
+
+    suspend fun loadRecipe(name: String): Boolean {
+        if (busy || closed) return false
+        cancel()
+        var loaded = false
+        operate("无法读取本机处理链，请检查版本和内容。") {
+            val next = withContext(Dispatchers.IO) { recipes.load(name) }
+            if (!closed) {
+                steps = next
+                recipeEnabled = true
+                loaded = true
+            }
+        }
+        return loaded
     }
 
     fun configure(next: NodeOptions) {
@@ -179,6 +299,7 @@ internal class NodeLists(private val resolver: ContentResolver) {
         catch (_: LinkageError) { message = "本机转换库不可用。" }
         catch (_: IOException) { message = failure }
         catch (_: ErrnoException) { message = failure }
+        catch (_: SelectionFailure) { message = failure }
         catch (_: JSONException) { message = failure }
         catch (_: SecurityException) { message = failure }
         catch (_: IllegalArgumentException) { message = failure }
@@ -207,8 +328,9 @@ internal class NodeLists(private val resolver: ContentResolver) {
         cancel()
         val sources = inputs
         val configuration = options
+        val active = if (recipeEnabled) steps else emptyList()
         operate("无法预览，请检查列表内容和格式。") {
-            val result = withContext(Dispatchers.Default) { prepareNodes(sources, configuration) }
+            val result = withContext(Dispatchers.Default) { prepareNodes(sources, configuration, active) }
             if (closed) result.clear() else prepared = result
         }
     }
