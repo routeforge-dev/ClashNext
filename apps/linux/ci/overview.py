@@ -50,7 +50,8 @@ def verify_caption(title, paper, label, size):
         strokes = image.point(lambda p: 255 if p > threshold else 0)
         bounds = strokes.getbbox()
         assert bounds, f'missing caption: {label}'
-        assert abs(bounds[2] - bounds[0] - len(label) * size) < size, f'clipped caption: {label}'
+        advance = font.getlength(label) if label.isascii() else len(label) * size
+        assert abs(bounds[2] - bounds[0] - advance) < size, f'clipped caption: {label}'
         # Downsample tiny captions before comparing: the two rasterizers
         # can snap the same stem to opposite sides of a pixel boundary.
         scale = size // 2 if size < 20 else 32
@@ -368,8 +369,13 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
     def exercise_converter(subscriptions):
         # The subscription bank uses the fresh, no-profile process. Never type
         # a path or a node into this window: all frames are public evidence.
-        left, right = 116 + 24 + 16, subscriptions.width - 24 - 16
-        dock = subscriptions.height - 60
+        narrow = subscriptions.width == 720
+        pad = (16 if narrow else 24) + 16
+        left, right = 116 + pad, subscriptions.width - pad
+        dock = subscriptions.height - (52 if narrow else 60)
+
+        def frame(name, ready):
+            return capture(name + ('-720' if narrow else ''), ready)
         bands, caption, button, chip, panel, quiet = tool_controls(subscriptions)
         entry = left + 6*14 + 46 + 10  # after 返回本地配置
         entry_y = button(subscriptions, entry, '节点转换', required=True)
@@ -377,7 +383,7 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
         mouse(entry+44, entry_y)
         back = right - (4*14 + 46)
         preview = left + 2*14 + 46 + 8  # after 清空
-        form = capture('node-conversion-empty', lambda im: button(im, preview, '预览转换', disabled=True) and button(im, back, '返回订阅'))
+        form = frame('node-conversion-empty', lambda im: button(im, preview, '预览转换', disabled=True) and button(im, back, '返回订阅'))
         top = button(form, back, '返回订阅', required=True)
         add = button(form, back, '添加列表', required=True, disabled=True)
         bottom = button(form, preview, '预览转换', required=True, disabled=True)
@@ -391,10 +397,21 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
         source, target = bands(form, left+9, body)
         assert top < source < add < target < bottom and 65 < target-add < 95, (
             f'expected empty source list: {top=}, {source=}, {add=}, {target=}, {bottom=}')
-        for y, count in ((source, 4), (target, 3)):
+        def choices(y):
             fill = tuple(bytes.fromhex(chip))
             runs = groupby(range(left, right), lambda x: form.getpixel((x, y-13)) == fill)
-            assert sum(1 for solid, run in runs if solid and len(list(run)) > 45) == count, 'format choices clipped'
+            for solid, run in runs:
+                if solid:
+                    xs = list(run)
+                    if len(xs) > 45:
+                        yield xs[0], xs[-1]+1, y
+
+        # On the minimum-width dashboard the source choices must reflow, not
+        # shrink, clip, or paint through the right edge of the panel.
+        wrapped = [y for y in bands(form, left+9, chip) if source < y < add]
+        assert wrapped == ([source+50] if narrow else []), 'unexpected source layout'
+        formats = [plate for y in [source, *wrapped] for plate in choices(y)]
+        assert len(formats) == 6 and len(list(choices(target))) == 3, 'format choices clipped'
         fields = [y for y in bands(form, left+5, paper) if source < y < bottom]
         assert len(fields) == 2 and abs(fields[0]-add) <= 1, 'expected source and filter fields only'
         caption(form.crop((left+8, add-11, left+102, add+11)), paper, '本地列表文件', 15)
@@ -410,19 +427,28 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
         assert not pixels(form, (left, top-22, right, dock), signal, 4), 'unexpected primary action'
         assert pixels(form, (left, bottom+38, right, dock), paper, 3) == (right-left)*(dock-bottom-38), 'unexpected export row'
 
-        # Use only the empty editor for public evidence. Require the same
-        # bundled face, complete controls and active/disabled inks in both themes.
+        # Select the real plates, checking the bundled label and selection ink
+        # independently; do not enter paths, credentials or node names here.
+        for (x, end, y), label, key in zip(formats[-2:], ('Quantumult X', 'Loon'), ('qx', 'loon')):
+            caption(form.crop((x+10, y-11, end-10, y+11)), chip, label, 14)
+            mouse((x+end)//2, y)
+            changed = frame('node-source-' + key, lambda im: y in bands(im, x+9, body)
+                            and source not in bands(im, left+9, body) and target in bands(im, left+9, body))
+            caption(changed.crop((x+10, y-11, end-10, y+11)), body, label, 14)
+            assert button(changed, preview, '预览转换', disabled=True) == bottom
+
+        # Require complete controls and active/disabled inks in both themes.
         chain = preview + 4*14 + 46 + 8
         assert button(form, chain, '处理链', required=True) == bottom, 'misaligned recipe entry'
         mouse(chain+40, bottom)
-        editor = capture('node-recipe-empty', lambda im: button(im, back, '返回转换') and
+        editor = frame('node-recipe-empty', lambda im: button(im, back, '返回转换') and
                          button(im, left, '启用', disabled=True) and button(im, left, '保留'))
         assert button(editor, back, '返回转换', required=True) == top
         caption(editor.crop((left-2, top-2, left+62, top+21)), panel, '处理链', 20)
         assert button(editor, back, '载入启用', required=True, disabled=True) == button(
             editor, back-102-8, '新建保存', required=True, disabled=True)
         rows = []
-        for labels in (('保留', '移除', '前缀', '后缀'), ('替换', '优先级', '排序', '设置')):
+        for labels in (('保留', '移除', '前缀', '后缀'), ('替换', '优先级', '排序', '设置'), ('地区标记', '节点去重')):
             x = left
             centres = []
             for label in labels:
@@ -430,20 +456,44 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
                 x += 14*len(label) + 46 + 8
             assert len(set(centres)) == 1, 'misaligned recipe operations'
             rows.append(centres[0])
-        assert top < rows[0] < rows[1] < dock-22, 'clipped recipe operations'
+        assert top < rows[0] < rows[1] < rows[2] < dock-22, 'clipped recipe operations'
+
+        # Adding steps 9 and 10 must each open its own two-way editor. Change
+        # the choice before adding the next step so a stale frame cannot pass.
+        second = left + 4*14 + 28 + 8
+        for x, key, first_label, second_label in [(left, 'flag', '添加前缀', '移除前缀'),
+                                                  (left+102+8, 'deduplicate', '保留首个', '保留末个')]:
+            mouse(x+44, rows[2])
+            def choice_y(im):
+                return next((y for y in bands(im, left+9, body) if rows[2]+44 < y < dock-22
+                             and y in bands(im, second+9, chip)), None)
+
+            opened = frame('node-recipe-' + key, choice_y)
+            y = choice_y(opened)
+            caption(opened.crop((left+12, y-11, left+72, y+11)), body, first_label, 14)
+            caption(opened.crop((second+12, y-11, second+72, y+11)), chip, second_label, 14)
+            mouse(second+42, y)
+            switched = frame('node-recipe-' + key + '-changed', lambda im: y in bands(im, left+9, chip)
+                             and y in bands(im, second+9, body))
+            caption(switched.crop((second+12, y-11, second+72, y+11)), body, second_label, 14)
+        clear_x = left + 2*14 + 46 + 8
+        mouse(clear_x+44, button(switched, clear_x, '清空步骤', required=True, above=rows[0]))
+        frame('node-recipe-cleared', lambda im: button(im, left, '启用', disabled=True) and
+              button(im, clear_x, '清空步骤', disabled=True))
         mouse(back+44, top)
-        capture('node-recipe-return', lambda im: button(im, chain, '处理链') == bottom and
-                button(im, preview, '预览转换', disabled=True) == bottom and button(im, back, '返回订阅') == top)
-        print(f'NODE_RECIPE_LINUX_X11 theme={theme} empty=private operations=8 return=converter')
+        frame('node-recipe-return', lambda im: button(im, chain, '处理链') == bottom and
+              button(im, preview, '预览转换', disabled=True) == bottom and button(im, back, '返回订阅') == top)
+        print(f'NODE_RECIPE_LINUX_X11 theme={theme} empty=private operations=10 return=converter')
+        print(f'NODE_FILTERS_LINUX_X11 theme={theme} width={form.width} sources=qx,loon flag=remove deduplicate=last')
 
         subprocess.run(['xdotool', 'key', 'Escape'], check=True, timeout=4)
-        cancelled = capture('node-conversion-cancelled', lambda im: (button(im, preview, '预览转换', disabled=True) or 0) > bottom)
+        cancelled = frame('node-conversion-cancelled', lambda im: (button(im, preview, '预览转换', disabled=True) or 0) > bottom)
         # Cancellation inserts a notice below the unchanged privacy caption.
         shift = button(cancelled, preview, '预览转换', required=True, disabled=True) - bottom
         caption(cancelled.crop((left-2, top+54, left+105, top+54+shift)), panel, '已取消，未导出', 15)
         assert button(cancelled, back, '返回订阅') == top, 'missing return after cancellation'
         mouse(back+44, top)
-        capture('node-conversion-return', lambda im: selected(im, 398) and button(im, entry, '节点转换') == entry_y
+        frame('node-conversion-return', lambda im: selected(im, 398) and button(im, entry, '节点转换') == entry_y
                 and button(im, left, '返回本地配置') == entry_y)
         print(f'{theme}: X11 node conversion {form.size}, empty list, add/preview disabled, no export, Escape and return to subscriptions')
 
@@ -939,6 +989,11 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
                     page.save(directory / f'guard-{width}-{theme}.png')
                     verify_guard(page, light)
                     print(f'{theme}: X11 {width} guard off confirmed on diagnostics')
+            if width == 720:
+                mouse(55, 398)
+                subscriptions = capture(Path(scratch) / 'subscriptions', lambda im: selected(im, 398)
+                                        and pixels(im, (128, 16, 360, 68), BANKS[5][2 if light else 3], 25) > 60)
+                exercise_converter(subscriptions)
             mouse(55, 100)
             capture(Path(scratch) / 'home', lambda im: selected(im, 100) and sampled_rates(im))
             print(f'{theme}: X11 {frame.size}, reached trace, speed, diagnostics and DNS')
