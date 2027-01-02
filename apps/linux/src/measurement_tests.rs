@@ -19,7 +19,7 @@ async fn linux_measurements_group_cancel_closes_peer_and_stale_revision_cannot_r
     timeout(Duration::from_secs(5), async {
         let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let yaml = format!("proxies:\n  - {{name: a, type: socks5, server: 127.0.0.1, port: {}}}\n  - {{name: b, type: socks5, server: 127.0.0.1, port: {}}}\nrules: ['MATCH,REJECT']",
+        let yaml = format!("proxies:\n  - {{name: a, type: socks5, server: 127.0.0.1, port: {}}}\n  - {{name: b, type: socks5, server: 127.0.0.1, port: {}}}\nproxy-groups: [{{name: selected, type: select, proxies: [b, a]}}]\nrules: ['MATCH,selected']",
             second.local_addr().unwrap().port(), first.local_addr().unwrap().port());
         let ir = crate::profile::parse("clash", yaml.as_bytes()).unwrap();
         let runtime = ProxyRuntime::from_profile(&ir).unwrap();
