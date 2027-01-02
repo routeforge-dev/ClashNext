@@ -1177,6 +1177,14 @@ public sealed partial class MainWindow
         await StartVerified(true);
         if (DnsQueryButton.IsEnabled || ClearUpstreamCache.IsEnabled || !DnsAnswer.Text.Contains("DNS 不可用") || !DnsStatus.Text.Contains("未启用 DNS"))
             throw new InvalidDataException("Missing resolver confused with stopped runtime");
+        var mixedSession = runtime.SessionId;
+        await ActivateReading(destinations["capture"]);
+        AssertNoTunCapture();
+        await RunTunCapture("status");
+        AssertNoTunCapture();
+        if (!runtime.Running || runtime.SessionId != mixedSession) throw new InvalidDataException("Capture changed Mixed session");
+        await ActivateReading(destinations["advanced"]);
+        Console.WriteLine($"tun-capture/{theme}: Mixed refused, isolated sample separate, no session change");
         await StopConnection();
         if (!DnsListen.IsEnabled) throw new InvalidDataException("Cannot opt into DNS while disconnected");
         DnsListen.IsChecked = true;

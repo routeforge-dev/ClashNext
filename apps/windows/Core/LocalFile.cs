@@ -1,3 +1,6 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
+
 namespace ClashNext.Windows;
 
 internal static class LocalFile
@@ -13,6 +16,15 @@ internal static class LocalFile
         return null;
     }
 
-    internal static FileStream CreateNew(string path) => new(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+    internal static FileStream CreateNew(string path, bool ownerOnly = false)
+    {
+        if (!ownerOnly) return new(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User ?? throw new UnauthorizedAccessException();
+        var acl = new FileSecurity();
+        acl.SetAccessRuleProtection(true, false);
+        acl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
+        return new FileInfo(path).Create(FileMode.CreateNew, FileSystemRights.Write, FileShare.None, 4096, FileOptions.None, acl);
+    }
     internal static bool AlreadyExists(IOException error) => (error.HResult & 0xffff) is 80 or 183;
 }

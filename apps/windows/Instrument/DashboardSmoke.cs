@@ -1052,6 +1052,10 @@ public sealed partial class MainWindow
             var pages = (Expander)tray.Root.FindName("PageExpander");
             pages.IsExpanded = true;
             var sections = (StackPanel)pages.Content;
+            var tools = sections.Children.OfType<Grid>().Single(g => g.Children.OfType<TextBlock>().Any(t => t.Text == "工具"));
+            foreach (var tool in new[] { "测试", "抓包", "诊断" })
+                if (!tools.Children.OfType<Button>().Any(button => button.Visibility == Visibility.Visible && button.IsEnabled &&
+                    AutomationProperties.GetName(button) == tool)) throw new InvalidDataException("Missing independent tray tool");
             var overview = sections.Children.OfType<Grid>().SelectMany(g => g.Children.OfType<Button>())
                 .Single(b => AutomationProperties.GetAutomationId(b) == "tray-overview");
             await ActivateReading(overview);

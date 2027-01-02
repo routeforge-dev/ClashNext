@@ -134,6 +134,7 @@ await VerifyDnsLab.Run();
 using var runtime = new Runtime();
 await runtime.Start(profile, sandbox: true);
 using var child = Process.GetProcessById(runtime.Pid);
+await VerifyTunCapture.Run(runtime);
 var snapshot = await runtime.Snapshot(); Require((string?)snapshot["mode"] == "rule", "rule mode");
 Require((await runtime.QueryDns("cached.example", "A")).status == "dns_unavailable",
     "running without attached DNS must not resolve through Windows");

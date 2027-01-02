@@ -26,7 +26,7 @@ public sealed class DnsLabResult
     public static Task<DnsLabResult> TestAsync(bool fakeIp, bool capture, CancellationToken cancellation) => Task.Run(async () =>
     {
         string mode = fakeIp ? "fake-ip" : "redir-host";
-        string[] arguments = capture ? ["dns", "test", "--mode", mode, "--capture-hex"] : ["dns", "test", "--mode", mode];
+        string[] arguments = capture ? ["capture", "sample", "--mode", mode, "--capture-hex"] : ["test", "dns", "--mode", mode];
         var reply = await CnTool.ToolInput(null, arguments, cancellation);
         cancellation.ThrowIfCancellationRequested();
         if ((string?)reply["status"] != "ok" || (string?)reply["mode"] != mode ||

@@ -330,6 +330,10 @@ public sealed partial class MainWindow
                     var section = new Grid { ColumnSpacing = 6, RowSpacing = 4 };
                     section.ColumnDefinitions.Add(new ColumnDefinition());
                     section.ColumnDefinitions.Add(new ColumnDefinition());
+                    var heading = new TextBlock { Text = PageGroups[group], Style = ConsoleStyle("Caption") };
+                    Grid.SetColumnSpan(heading, 2);
+                    section.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                    section.Children.Add(heading);
                     host.Children.Add(section);
                     lastGroup = group;
                 }
@@ -352,8 +356,9 @@ public sealed partial class MainWindow
         foreach (Grid section in host.Children)
         {
             int index = 0;
-            foreach (Button item in section.Children)
+            foreach (var child in section.Children)
             {
+                if (child is not Button item) continue;
                 string id = (string)item.Tag;
                 item.Visibility = destinations[id].Visibility;
                 if (item.Visibility == Visibility.Collapsed) continue;
@@ -365,12 +370,12 @@ public sealed partial class MainWindow
                     item.Style = style;
                     AutomationProperties.SetItemStatus(item, id == currentPage ? "当前页面" : "");
                 }
-                if (index / 2 == section.RowDefinitions.Count) section.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                Grid.SetRow(item, index / 2);
+                if (1 + index / 2 == section.RowDefinitions.Count) section.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetRow(item, 1 + index / 2);
                 Grid.SetColumn(item, index % 2);
                 index++;
             }
-            while (section.RowDefinitions.Count > (index + 1) / 2) section.RowDefinitions.RemoveAt(section.RowDefinitions.Count - 1);
+            while (section.RowDefinitions.Count > 1 + (index + 1) / 2) section.RowDefinitions.RemoveAt(section.RowDefinitions.Count - 1);
             section.Visibility = Show(index > 0);
         }
     }
