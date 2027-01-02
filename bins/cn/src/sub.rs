@@ -31,6 +31,12 @@ pub(crate) enum Action {
     Convert {
         #[command(flatten)]
         list: ListJob,
+        /// Local JavaScript producing a bounded recipe. Preview first for its exact SHA-256.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["recipe", "sort"])]
+        processor: Option<PathBuf>,
+        /// Authorize that exact local script for this invocation. No network or storage access.
+        #[arg(long, value_name = "SHA256", requires = "processor")]
+        allow_processor: Option<String>,
         #[arg(long, conflicts_with = "output", required_unless_present = "output")]
         preview: bool,
         /// Contains node credentials. Never replaces an existing file.
@@ -146,10 +152,11 @@ impl ListTarget {
 
 impl ListJob {
     pub fn render(&self, inline: Option<&cn_ir::node_list::recipe::Recipe>) -> Result<cn_ir::node_list::Converted, String> {
-        self.render_reviewed(None, inline)
+        self.render_reviewed(None, inline, None)
     }
 
-    fn render_reviewed(&self, mut review: Option<&mut Context>, inline: Option<&cn_ir::node_list::recipe::Recipe>) -> Result<cn_ir::node_list::Converted, String> {
+    fn render_reviewed(&self, mut review: Option<&mut Context>, inline: Option<&cn_ir::node_list::recipe::Recipe>,
+                       processor: Option<&[u8]>) -> Result<cn_ir::node_list::Converted, String> {
         // Length-prefix variable fields, including filtered-out input and file
         // boundaries. Hash the buffers used below, not a second read of the paths.
         fn field(ctx: &mut Context, bytes: &[u8]) {
@@ -186,7 +193,21 @@ impl ListJob {
             if let Some(ctx) = review.as_deref_mut() { field(ctx, &bytes); }
             conversion = conversion.add_source(from, text).map_err(|e| e.to_string())?;
         }
-        let recipe = if let Some(path) = &self.recipe {
+        let recipe = if let Some(script) = processor {
+            let source = std::str::from_utf8(script).map_err(|_| "invalid local processor")?;
+            let input = conversion.processor_input().map_err(|_| "local processors accept at most 256 nodes")?;
+            let output = cn_script::execute(source, &input).map_err(|_| "local processor failed")?;
+            if !output["writes"].as_object().is_some_and(|v| v.is_empty()) || !output["notifications"].as_array().is_some_and(|v| v.is_empty()) {
+                return Err("processor store writes and notifications are not allowed".into());
+            }
+            let bytes = serde_json::to_vec(&output["result"]).map_err(|_| "invalid processor result")?;
+            if let Some(ctx) = review.as_deref_mut() {
+                field(ctx, b"cn-local-processor-v1");
+                field(ctx, script);
+                field(ctx, &bytes);
+            }
+            Some(cn_ir::node_list::recipe::Recipe::parse(&bytes).map_err(|_| "processor must return a local recipe")?)
+        } else if let Some(path) = &self.recipe {
             let bytes = crate::sync_cli::read_document(path, 65536)?;
             if let Some(ctx) = review.as_deref_mut() {
                 field(ctx, b"cn-recipe-v1");
@@ -333,9 +354,23 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
         }
         #[cfg(not(target_os = "ios"))]
         Action::Recipe { recipe } => crate::cui::edit_recipe(recipe.as_deref()),
-        Action::Convert { list, output, preview, expect_revision } => {
+        Action::Convert { list, output, preview, expect_revision, processor, allow_processor } => {
+            let script = if let Some(path) = processor {
+                if !preview && expect_revision.is_none() { return Err("preview the processor result before export".into()); }
+                let name = path.to_string_lossy();
+                if name.contains("://") || name.starts_with("//") || name.starts_with(r"\\") {
+                    return Err("choose a local processor file".into());
+                }
+                let bytes = crate::sync_cli::read_document(&path, 256 * 1024)?;
+                let sha = hex::encode(ring::digest::digest(&SHA256, &bytes));
+                if preview && allow_processor.is_none() {
+                    return Ok(json!({"status":"permission_required","processor_sha256":sha,"bytes":bytes.len()}));
+                }
+                if allow_processor.as_deref() != Some(sha.as_str()) { return Err("processor not approved or changed".into()); }
+                Some(bytes)
+            } else { None };
             let mut review = (preview || expect_revision.is_some()).then(|| Context::new(&SHA256));
-            let result = list.render_reviewed(review.as_mut(), None)?;
+            let result = list.render_reviewed(review.as_mut(), None, script.as_ref().map(|s| s.as_slice()))?;
             let revision = review.map(|ctx| hex::encode(ctx.finish()));
             if expect_revision.is_some() && expect_revision != revision {
                 return Err("node list review changed; preview again".into());

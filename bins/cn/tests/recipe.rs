@@ -98,6 +98,53 @@ fn alias_dedup_updates_dialers_but_does_not_merge_different_secrets() {
 }
 
 #[test]
+fn local_processor_has_separate_code_and_document_approval_and_no_credential_access() {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("input");
+    let file = root.path().join("local.js");
+    let output = root.path().join("approved");
+    fs::write(&input, "http://reader:fixture@proxy.test:8080#HK-private\nsocks5://other.test:1080#JP-private").unwrap();
+    let script = r#"const nodes = $argument.nodes;
+        if (nodes.length !== 2 || nodes[0].region !== 'HK' || /fixture|reader|private|\.test/.test(JSON.stringify(nodes))) throw Error();
+        $done({version:1,steps:[{op:'keep',when:{protocols:[nodes[1].protocol]}},{op:'prefix',text:'approved-'}]});"#;
+    fs::write(&file, script).unwrap();
+    let run = |approval: Option<&str>, revision: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cn"));
+        command.args(["sub","convert","--from","uri-list","--to","uri-list","--input"]).arg(&input).arg("--processor").arg(&file);
+        if let Some(sha) = approval { command.args(["--allow-processor",sha]); }
+        if let Some(rev) = revision { command.args(["--expect-revision",rev,"--output"]).arg(&output); }
+        else { command.arg("--preview"); }
+        let result = command.output().unwrap();
+        for data in [&result.stdout, &result.stderr] {
+            let text = String::from_utf8_lossy(data);
+            assert!(!text.contains("fixture") && !text.contains("proxy.test") && !text.contains("HK-private"));
+        }
+        result.status.success().then(|| serde_json::from_slice::<Value>(&result.stdout).unwrap())
+    };
+    let request = run(None, None).unwrap();
+    assert_eq!(request["status"], "permission_required");
+    assert!(request.get("nodes").is_none() && !output.exists());
+    let digest = request["processor_sha256"].as_str();
+    let preview = run(digest, None).unwrap();
+    assert_eq!(preview["nodes"], 1);
+    assert_eq!(preview["steps"][0]["removed"], 1);
+    let rev = preview["revision"].as_str();
+    assert!(run(None, rev).is_none());
+    fs::write(&file, format!("{script}\n// edited")).unwrap();
+    assert!(run(digest, rev).is_none());
+    let updated = run(None, None).unwrap();
+    assert!(run(updated["processor_sha256"].as_str(), rev).is_none() && !output.exists());
+    for bad in ["$done({version:1,steps:[{op:'script'}]});", "$persistentStore.write('value','key');$done({version:1,steps:[{op:'prefix',text:'x'}]});", "throw Error('fixture');"] {
+        fs::write(&file,bad).unwrap();
+        let grant = run(None, None).unwrap();
+        assert!(run(grant["processor_sha256"].as_str(), None).is_none() && !output.exists());
+    }
+    fs::write(&file, script).unwrap();
+    assert_eq!(run(digest, rev).unwrap()["status"], "saved");
+    assert!(fs::read_to_string(output).unwrap().ends_with("#approved-JP-private\n"));
+}
+
+#[test]
 fn recipe_file_edits_invalidate_approval_even_if_the_final_nodes_are_identical() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("input.txt");

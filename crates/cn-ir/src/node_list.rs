@@ -210,6 +210,21 @@ impl Conversion {
         Ok(self)
     }
 
+    /// The local script host sees classification data only. No labels, server
+    /// addresses, credentials, protocol settings or original input strings.
+    pub fn processor_input(&self) -> Result<String, Error> {
+        if self.nodes.len() > 256 { return Err(Error::Size); }
+        let nodes = self.nodes.iter().map(|entry| {
+            let node = &entry.node;
+            serde_json::json!({"source":entry.input,"ordinal":entry.ordinal,
+                "protocol":node.kind().display_badge(),"port":node.port,
+                "region":recipe::region_hint(&node.name),"udp":node.udp,
+                "tls":node.tls.as_ref().is_some_and(|tls| tls.enabled),
+                "ipv6":node.server.parse::<std::net::Ipv6Addr>().is_ok()})
+        }).collect::<Vec<_>>();
+        Ok(serde_json::json!({"argument":{"nodes":nodes,"sources":self.sources}}).to_string())
+    }
+
     /// Explicit recipes run after the merge. Refuse an implicit final sort
     /// that could override the reviewed priority order.
     pub fn render(mut self, target: Target, sort: bool, recipe: Option<&recipe::Recipe>) -> Result<Converted, Error> {
