@@ -12,7 +12,9 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy)]
-pub enum Target { Clash, SingBox }
+pub enum Target { Clash, SingBox, UriList, SurgeList }
+
+mod surge;
 
 // Detection belongs to offline conversion, never to persisted provider formats.
 #[derive(Clone, Copy, Deserialize)]
@@ -61,10 +63,33 @@ pub enum Error {
     Duplicate { input: usize, node: usize },
     #[error("no nodes selected")]
     Empty,
-    #[error("target cannot represent selected node {0}")]
-    Unsupported(usize),
+    #[error("target cannot represent input {input}, node {node}{location}")]
+    Unsupported { input: usize, node: usize, location: SourceLine },
     #[error("the exported list cannot be read back without changing nodes or their dependencies")]
     Lossy,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SourceLine(pub Option<usize>);
+
+impl std::fmt::Display for SourceLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(line) = self.0 { write!(f, ", line {line}")?; }
+        Ok(())
+    }
+}
+
+struct Selected {
+    node: OutboundNode,
+    input: usize,
+    ordinal: usize,
+    location: SourceLine,
+}
+
+impl Selected {
+    fn unsupported(&self) -> Error {
+        Error::Unsupported { input: self.input, node: self.ordinal, location: self.location }
+    }
 }
 
 pub struct Conversion {
@@ -73,7 +98,7 @@ pub struct Conversion {
     deduplicate: bool,
     remaining: usize,
     sources: usize,
-    nodes: Vec<OutboundNode>,
+    nodes: Vec<Selected>,
     filtered: usize,
     duplicates: usize,
     names: HashMap<String, usize>,
@@ -110,7 +135,14 @@ impl Conversion {
             }
         })?;
         if nodes.is_empty() { return Err(Error::Invalid(input)); }
+        let line_based = matches!(format, ProxyProviderFormat::UriList) && text.contains("://")
+            || matches!(format, ProxyProviderFormat::SurgeList);
+        let mut lines = text.lines().enumerate().filter(|(_, line)| {
+            let line = line.trim_start();
+            !line.is_empty() && !line.starts_with([';', '#']) && !line.starts_with("//")
+        });
         for (index, node) in nodes.into_iter().enumerate() {
+            let location = SourceLine(if line_based { lines.next().map(|(i, _)| i + 1) } else { None });
             if matches!(node.settings, OutboundSettings::Direct | OutboundSettings::Reject { .. }) {
                 return Err(Error::Invalid(input));
             }
@@ -121,14 +153,14 @@ impl Conversion {
                 continue;
             }
             if let Some(&previous) = self.names.get(&node.name) {
-                if !self.deduplicate || self.nodes[previous] != node {
+                if !self.deduplicate || self.nodes[previous].node != node {
                     return Err(Error::Duplicate { input, node: index + 1 });
                 }
                 self.duplicates += 1;
                 continue;
             }
             self.names.insert(node.name.clone(), self.nodes.len());
-            self.nodes.push(node);
+            self.nodes.push(Selected { node, input, ordinal: index + 1, location });
         }
         Ok(self)
     }
@@ -136,21 +168,35 @@ impl Conversion {
     pub fn finish(mut self, target: Target, sort: bool) -> Result<Converted, Error> {
         if self.nodes.is_empty() { return Err(Error::Empty); }
         drop(self.names);
-        if sort { self.nodes.sort_unstable_by(|a, b| a.name.cmp(&b.name)); }
+        if sort { self.nodes.sort_unstable_by(|a, b| a.node.name.cmp(&b.node.name)); }
         #[derive(Serialize)]
         struct Clash { proxies: Vec<serde_yaml::Mapping> }
         #[derive(Serialize)]
         struct SingBox { outbounds: Vec<serde_json::Value> }
         let (format, rendered) = match target {
+            Target::UriList | Target::SurgeList => {
+                let mut links = Zeroizing::new(String::new());
+                let uri = matches!(target, Target::UriList);
+                let format = if uri { ProxyProviderFormat::UriList } else { ProxyProviderFormat::SurgeList };
+                for entry in &self.nodes {
+                    let start = links.len();
+                    if uri { crate::subscription::share::write_link(&entry.node, &mut links) }
+                    else { surge::write_node(&entry.node, &mut links) }.ok_or_else(|| entry.unsupported())?;
+                    if uri && links.len() - start > 16384 { return Err(entry.unsupported()); }
+                    links.push('\n');
+                    if links.len() > LIMIT || (uri && links.len() > LIMIT / 2) { return Err(Error::Size); }
+                }
+                (format, std::mem::take(&mut *links))
+            }
             Target::Clash => {
                 let proxies = self.nodes.iter().enumerate().map(|(i, n)| {
-                    export_clash_node(n, i).map_err(|_| Error::Unsupported(i + 1))
+                    export_clash_node(&n.node, i).map_err(|_| n.unsupported())
                 }).collect::<Result<_, _>>()?;
                 (ProxyProviderFormat::Clash, serde_yaml::to_string(&Clash { proxies }).map_err(|_| Error::Lossy)?)
             }
             Target::SingBox => {
                 let outbounds = self.nodes.iter().enumerate().map(|(i, n)| {
-                    export_singbox_node(n, i).map_err(|_| Error::Unsupported(i + 1))
+                    export_singbox_node(&n.node, i).map_err(|_| n.unsupported())
                 }).collect::<Result<_, _>>()?;
                 (ProxyProviderFormat::SingBox, serde_json::to_string_pretty(&SingBox { outbounds }).map_err(|_| Error::Lossy)?)
             }
@@ -158,7 +204,10 @@ impl Conversion {
         let document = Zeroizing::new(rendered);
         if document.len() > LIMIT { return Err(Error::Size); }
         let readback = parse_nodes(format, &document, true).map_err(|_| Error::Lossy)?;
-        if readback != self.nodes { return Err(Error::Lossy); }
+        if readback.len() != self.nodes.len() { return Err(Error::Lossy); }
+        for (observed, entry) in readback.iter().zip(&self.nodes) {
+            if observed != &entry.node { return Err(entry.unsupported()); }
+        }
         Ok(Converted { nodes: self.nodes.len(), filtered: self.filtered, duplicates: self.duplicates, document })
     }
 }

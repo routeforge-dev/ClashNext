@@ -347,7 +347,7 @@
               </Grid.ColumnDefinitions>
               <TextBox x:Name="Search" PlaceholderText="搜索节点别名、地区或协议" AutomationProperties.Name="搜索节点别名、地区或协议" TextChanged="FilterNodes"/>
               <ToggleButton Grid.Column="1" x:Name="Sort" Content="延迟排序" Style="{StaticResource CutToggle}" Click="SortNodes"/>
-              <Button Grid.Column="2" x:Name="Probe" Content="测试组内节点" Style="{StaticResource CutButton}" Click="ProbeNodes"/>
+              <Button Grid.Column="2" x:Name="Probe" Content="选择测速节点" Style="{StaticResource CutButton}" Click="ProbeNodes"/>
             </Grid>
             <Grid Grid.Row="1" ColumnSpacing="6">
               <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -654,12 +654,62 @@
               <StackPanel Spacing="8">
                 <TextBlock Text="// SESSION TESTS" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource DiagnosticsInk}"/>
                 <TextBlock Text="当前连接" Style="{StaticResource Section}"/>
-                <TextBlock Text="连接后可实测组内节点，或输入目标检查匹配的规则与出口路径。进入页面不会自动发起测速。" Style="{StaticResource Reading}"/>
+                <TextBlock Text="下方可主动测速。也可打开节点读数，或输入目标检查命中的规则和出口路径。进入页面不会发起测速。" Style="{StaticResource Reading}"/>
                 <StackPanel Orientation="Horizontal" Spacing="6">
                   <Button x:Name="TestSpeedEntry" Content="节点测速" Tag="speed" Click="Jump" Style="{StaticResource CutButton}"/>
                   <Button x:Name="TestTraceEntry" Content="路由与路径" Tag="trace" Click="Jump" Style="{StaticResource CutButton}"/>
                 </StackPanel>
-                <Button Content="检查策略组" Tag="policies" Click="Jump" Style="{StaticResource CutButton}"/>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button Content="主动连通性" Click="OpenTraceMeasurement" Style="{StaticResource CutButton}"/>
+                  <Button Content="检查策略组" Tag="policies" Click="Jump" Style="{StaticResource CutButton}"/>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+            <Border x:Name="MeasurementPanel" Style="{StaticResource Module}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// CONNECTIVITY" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource DiagnosticsInk}"/>
+                <TextBlock Text="主动连通性测试" Style="{StaticResource Section}"/>
+                <TextBlock Text="仅本次连接。按节点逐一访问你填写的地址，超时 5 秒。切换页面不会停止测试。" Style="{StaticResource Caption}"/>
+                <StackPanel Spacing="8" MaxWidth="620" HorizontalAlignment="Stretch">
+                  <ComboBox x:Name="MeasurementTarget" Header="测试对象" CornerRadius="0" HorizontalAlignment="Stretch"/>
+                  <PasswordBox x:Name="MeasurementUrl" Header="测试地址 / HTTP 或 HTTPS" PasswordRevealMode="Peek" CornerRadius="0"/>
+                  <CheckBox x:Name="MeasurementExit" Content="同时请求出口 IP（另需授权）" Checked="ChangeMeasurementExit" Unchecked="ChangeMeasurementExit"/>
+                  <PasswordBox x:Name="MeasurementExitUrl" Header="出口检查地址 / 返回纯文本 IP" PasswordRevealMode="Peek" CornerRadius="0" Visibility="Collapsed"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button x:Name="MeasurementBegin" Content="开始测试…" Tag="begin" Click="MeasurementClick" Style="{StaticResource PrimaryButton}"/>
+                  <Button x:Name="MeasurementCancel" Content="停止测试" Tag="cancel" Click="MeasurementClick" Style="{StaticResource PrimaryButton}" Visibility="Collapsed"/>
+                  <Button x:Name="MeasurementRefresh" Content="刷新状态" Tag="status" Click="MeasurementClick" Style="{StaticResource CutButton}"/>
+                </StackPanel>
+                <TextBlock x:Name="MeasurementReceipt" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
+                <Border Style="{StaticResource Record}">
+                  <StackPanel Spacing="8">
+                    <TextBlock x:Name="MeasurementProgress" Style="{StaticResource Reading}" FontFamily="{StaticResource HubFont}" AutomationProperties.LiveSetting="Polite"/>
+                    <ProgressBar x:Name="MeasurementMeter" AutomationProperties.Name="已测节点数" Foreground="{ThemeResource DiagnosticsInk}" Background="{ThemeResource ChipBrush}"/>
+                    <CheckBox x:Name="MeasurementReveal" Content="本页显示私有出口 IP" Visibility="Collapsed" Checked="ShowMeasurementRows" Unchecked="ShowMeasurementRows"/>
+                    <TextBlock x:Name="MeasurementRows" FontFamily="{StaticResource HubFont}" LineHeight="24" Style="{StaticResource Reading}"/>
+                    <StackPanel x:Name="MeasurementPager" Visibility="Collapsed" Orientation="Horizontal" Spacing="6">
+                      <Button x:Name="MeasurementPrev" Content="上一页" Tag="prev" Click="MeasurementClick" Style="{StaticResource CutButton}"/>
+                      <Button x:Name="MeasurementNext" Content="下一页" Tag="next" Click="MeasurementClick" Style="{StaticResource CutButton}"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                      <Button x:Name="MeasurementExport" Content="查看脱敏报告…" Tag="report" Click="MeasurementClick" Style="{StaticResource CutButton}"/>
+                      <Button x:Name="MeasurementClear" Content="清空" Tag="clear" Click="MeasurementClick" Style="{StaticResource CutButton}"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+            </Border>
+            <Border x:Name="PeriodicPanel" Style="{StaticResource Module}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// SESSION HEALTH" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource NodesInk}"/>
+                <TextBlock Text="自动组定期测速" Style="{StaticResource Section}" Foreground="{ThemeResource NodesInk}"/>
+                <TextBlock x:Name="PeriodicScope" Style="{StaticResource Caption}" Text="仅本次连接。URL-Test、Fallback、LoadBalance、Smart 自动组会立即访问配置指定的测速地址，每轮结束 300 秒后再测。可能访问第三方或局域网，请仅授权信任的配置。断开或成功重载配置即停止，新连接不会继承授权。"/>
+                <TextBlock x:Name="PeriodicStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                <Button x:Name="PeriodicStart" Content="授权测速并连接…" Style="{StaticResource CutButton}" Click="PeriodicStartClick"/>
+                <Button x:Name="PeriodicChange" Style="{StaticResource PrimaryButton}" Click="NetworkClick" Visibility="Collapsed"/>
+                <Button x:Name="PeriodicStop" Content="断开并停止测速" Style="{StaticResource CutButton}" Click="PeriodicStopClick" Visibility="Collapsed"/>
+                <TextBlock x:Name="PeriodicReceipt" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
             </Border>
           </StackPanel>
@@ -717,6 +767,8 @@
                 <Button x:Name="TraceButton" Content="查询路由" Style="{StaticResource PrimaryButton}" Click="TraceTarget"/>
                 <TextBlock x:Name="Route" Text="等待查询" Style="{StaticResource CodeReading}"/>
                 <TextBlock Text="网络路径" Style="{StaticResource Section}" Foreground="{ThemeResource TraceInk}"/>
+                <TextBlock x:Name="TraceScope" Style="{StaticResource Caption}"/>
+                <Button Content="改用主动连通性测试" Style="{StaticResource CutButton}" Click="OpenTraceMeasurement"/>
                 <TextBlock x:Name="TracePath" Text="未探测" Style="{StaticResource Caption}"/>
                 <Grid x:Name="TraceStrip" ColumnSpacing="3"/>
                 <TextBlock Text="{Binding Text, ElementName=LineCounts}" Style="{StaticResource Caption}"/>
@@ -751,6 +803,9 @@
                 </Grid>
                 <TextBlock x:Name="DnsAnswer" Style="{StaticResource CodeReading}" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
                     <TextBlock Text="解析设置"/>
+                    <TextBlock Text="{Binding Text, ElementName=NetworkDnsReading}" Style="{StaticResource Reading}"/>
+                    <TextBlock Text="{Binding Text, ElementName=NetworkDnsSaved}" Style="{StaticResource Caption}"/>
+                    <Button Content="网络增强" Tag="network" Click="Jump" Style="{StaticResource CutButton}"/>
                     <TextBlock x:Name="Diagnostics" Style="{StaticResource CodeReading}"/>
                   </StackPanel>
                   <StackPanel x:Name="DnsResults" Grid.Row="1" Spacing="8">
@@ -774,6 +829,7 @@
                 <TextBlock x:Name="KernelBlockReading" Style="{StaticResource Reading}" AutomationProperties.LiveSetting="Polite"/>
                 <TextBlock x:Name="KernelBlockScope" Style="{StaticResource Caption}"
                            Text="仅限经过本内核的流量，含直连。本应用不提供系统级断网保护，增强模式和严格路由也不例外。退出应用或隧道断开后，系统可能直连。"/>
+                <Button Content="网络增强 / 管理故障阻断" Tag="network" Click="Jump" Style="{StaticResource CutButton}"/>
                 <Button x:Name="Doctor" Content="运行 cn doctor" Style="{StaticResource CutButton}" Click="CheckProfile"/>
                 <TextBlock x:Name="DoctorResult" Text="等待检查" Style="{StaticResource Reading}"/>
                 <TextBlock Text="检查结果" Style="{StaticResource Section}" Foreground="{ThemeResource DiagnosticsInk}"/>
@@ -855,7 +911,10 @@
                     <Button Content="增强 DNS" Tag="local" Click="SettingsSection" Style="{StaticResource CutButton}"/>
                     <Button Content="TUN 与嗅探" Tag="overrides" Click="SettingsSection" Style="{StaticResource CutButton}"/>
                   </StackPanel>
-                  <Button x:Name="DnsStatusEntry" Content="DNS 状态与查询" Tag="dns" Click="Jump" Style="{StaticResource CutButton}"/>
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button Content="网络增强" Tag="network" Click="Jump" Style="{StaticResource CutButton}"/>
+                    <Button x:Name="DnsStatusEntry" Content="DNS 状态与查询" Tag="dns" Click="Jump" Style="{StaticResource CutButton}"/>
+                  </StackPanel>
                 </StackPanel>
               </Border>
             </Grid>
@@ -885,6 +944,61 @@
                 <TextBlock x:Name="CertificateNote" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
               </StackPanel>
             </Border>
+            <Button x:Name="PeriodicEntry" Content="自动组定期测速" Tag="periodic" Click="SettingsSection" Style="{StaticResource CutButton}"/>
+          </StackPanel>
+          <Grid x:Name="NetworkPage" Visibility="Collapsed" ColumnSpacing="16" RowSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Border x:Name="NetworkAccess" Style="{StaticResource Record}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// TAKEOVER" Style="{StaticResource Eyebrow}"/>
+                <TextBlock Text="网络接管" Style="{StaticResource Section}"/>
+                <TextBlock Text="{Binding Text, ElementName=TakeoverReading}" Style="{StaticResource Reading}"/>
+                <Button Content="{Binding Content, ElementName=QuickTakeover}" Visibility="{Binding Visibility, ElementName=QuickTakeover}"
+                        IsEnabled="{Binding IsEnabled, ElementName=QuickTakeover}" Click="ToggleSystem" Style="{StaticResource CutButton}"/>
+                <Button x:Name="NetworkTun" Content="{Binding Content, ElementName=QuickTun}" IsEnabled="{Binding IsEnabled, ElementName=QuickTun}"
+                        Click="ToggleTun" Style="{StaticResource CutButton}"/>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button Content="接管偏好" Tag="takeover" Click="SettingsSection" Style="{StaticResource CutButton}"/>
+                  <Button Content="TUN 覆写" Tag="tun.mtu" Click="SettingsSection" Style="{StaticResource CutButton}"/>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+            <Border x:Name="NetworkBlock" Style="{StaticResource Record}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// KERNEL GUARD" Style="{StaticResource Eyebrow}"/>
+                <TextBlock Text="内核故障阻断" Style="{StaticResource Section}"/>
+                <TextBlock x:Name="NetworkBlockReading" Style="{StaticResource Reading}" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock Text="{Binding Text, ElementName=KernelBlockScope}" Style="{StaticResource Caption}"/>
+                <Button x:Name="BlockChange" Click="NetworkClick" Style="{StaticResource PrimaryButton}" IsEnabled="False"/>
+                <TextBlock x:Name="BlockReceipt" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
+              </StackPanel>
+            </Border>
+            <Border x:Name="NetworkDns" Style="{StaticResource Record}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// DNS" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource DnsInk}"/>
+                <TextBlock x:Name="NetworkDnsReading" Style="{StaticResource Section}" TextWrapping="Wrap"/>
+                <TextBlock x:Name="NetworkDnsSaved" Style="{StaticResource Caption}"/>
+                <TextBlock Text="仅本地端口或系统代理需另选回环监听。TUN 使用内置解析器。" Style="{StaticResource Caption}"/>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button Content="DNS 设置" Tag="local" Click="SettingsSection" Style="{StaticResource CutButton}"/>
+                  <Button x:Name="NetworkDnsEntry" Content="监听与查询" Tag="dns" Click="Jump" Style="{StaticResource CutButton}"/>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+            <Border x:Name="NetworkSniff" Style="{StaticResource Record}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// SNIFFING" Style="{StaticResource Eyebrow}"/>
+                <TextBlock x:Name="NetworkSniffReading" Style="{StaticResource Section}" TextWrapping="Wrap"/>
+                <TextBlock x:Name="NetworkSniffSaved" Style="{StaticResource Caption}"/>
+                <TextBlock Text="可覆写嗅探开关、协议与跳过的域名。断开后可修改。" Style="{StaticResource Caption}"/>
+                <Button x:Name="NetworkSniffEntry" Content="嗅探与本机覆写" Tag="sniffer.enable" Click="SettingsSection" Style="{StaticResource CutButton}"/>
+              </StackPanel>
+            </Border>
+          </Grid>
+          <StackPanel x:Name="NetworkSettings" Visibility="Collapsed" Spacing="12">
             <Border Style="{StaticResource Module}">
               <StackPanel Spacing="8">
                 <TextBlock x:Name="TakeoverHeader" Text="// TAKEOVER" Style="{StaticResource Eyebrow}"/>
@@ -899,20 +1013,12 @@
                 <TextBlock x:Name="TunAvailability" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
-            <Border x:Name="PeriodicPanel" Style="{StaticResource Module}">
-              <StackPanel Spacing="8">
-                <TextBlock Text="// SESSION HEALTH" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource NodesInk}"/>
-                <TextBlock Text="自动组定期测速" Style="{StaticResource Section}" Foreground="{ThemeResource NodesInk}"/>
-                <TextBlock x:Name="PeriodicScope" Style="{StaticResource Caption}" Text="仅本次本地端口连接。仅测试 URL-Test、Fallback、LoadBalance、Smart 自动组，立即一次，之后每 300 秒访问配置指定的测速地址，可能访问第三方或局域网。请仅授权信任的配置。"/>
-                <TextBlock x:Name="PeriodicStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                <Button x:Name="PeriodicStart" Content="授权测速并连接…" Style="{StaticResource CutButton}" Click="PeriodicStartClick"/>
-                <Button x:Name="PeriodicStop" Content="断开并停止测速" Style="{StaticResource CutButton}" Click="PeriodicStopClick" Visibility="Collapsed"/>
-              </StackPanel>
-            </Border>
             <Border Style="{StaticResource Module}">
               <StackPanel Spacing="8">
                 <TextBlock x:Name="LocalHeader" Text="// DNS OVERRIDES" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource DnsInk}"/>
                 <TextBlock Text="应用级 DNS 覆写" Style="{StaticResource Section}" Foreground="{ThemeResource DnsInk}"/>
+                <TextBlock Text="{Binding Text, ElementName=NetworkDnsReading}" Style="{StaticResource Reading}"/>
+                <TextBlock Text="{Binding Text, ElementName=NetworkDnsSaved}" Style="{StaticResource Caption}"/>
                 <StackPanel Orientation="Horizontal" Spacing="12">
                   <ComboBox x:Name="DnsEnable" Tag="dns.enable" Header="启用 DNS" MinHeight="44" CornerRadius="0" SelectionChanged="DnsChoiceChanged">
                     <ComboBoxItem Content="跟随订阅"/><ComboBoxItem Content="开启"/><ComboBoxItem Content="关闭"/>
@@ -979,7 +1085,7 @@
                 <TextBlock x:Name="DnsNote" Style="{StaticResource Caption}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
             </Border>
-            <Border Style="{StaticResource Module}">
+            <Border Visibility="{Binding Visibility, ElementName=SettingsPage}" Style="{StaticResource Module}">
               <StackPanel Spacing="8">
                 <TextBlock Text="// LISTENER / EDITION" Style="{StaticResource Eyebrow}"/>
                 <TextBlock Text="监听与发行版" Style="{StaticResource Section}" Foreground="{ThemeResource DiagnosticsInk}"/>

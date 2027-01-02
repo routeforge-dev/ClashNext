@@ -18,6 +18,9 @@ pub(crate) struct TuiArgs {
     pub capture: bool,
     #[command(flatten)]
     pub controller: ControllerArgs,
+    #[cfg(not(target_os = "ios"))]
+    #[command(flatten)]
+    pub network_files: crate::settings::NetworkFiles,
     /// Poll interval for live runtime snapshots in milliseconds.
     #[arg(long, default_value_t = 500)]
     pub refresh_ms: u64,
@@ -77,9 +80,10 @@ pub(crate) mod terminal_ui {
         Test(Option<&'a crate::live_cli::LiveClient>),
         Capture(Option<&'a crate::live_cli::LiveClient>),
         Diagnostics(&'a RuntimeSnapshotV2),
+        Network(&'a crate::live_cli::LiveClient, &'a crate::settings::NetworkFiles),
     }
 
-    pub(crate) enum Link { Back, Probe, Rules }
+    pub(crate) enum Link { Back, Probe, Rules, Refresh, DnsCache }
 
     impl<'a> Tool<'a> {
         pub(crate) fn offline(convert: bool, test: bool, capture: bool) -> Option<Self> {
@@ -91,6 +95,7 @@ pub(crate) mod terminal_ui {
 
         pub(crate) fn shortcut(
             key: crossterm::event::KeyEvent, client: Option<&'a crate::live_cli::LiveClient>, snapshot: &'a RuntimeSnapshotV2,
+            files: &'a crate::settings::NetworkFiles,
         ) -> Option<Self> {
             use crossterm::event::{KeyCode, KeyModifiers};
             match key.code {
@@ -98,6 +103,7 @@ pub(crate) mod terminal_ui {
                 KeyCode::F(9) => Some(Self::Convert(client)),
                 KeyCode::F(11) => Some(Self::Test(client)),
                 KeyCode::Char('d' | 'D') if key.modifiers == KeyModifiers::CONTROL => Some(Self::Diagnostics(snapshot)),
+                KeyCode::Char('e' | 'E') if key.modifiers == KeyModifiers::CONTROL => Some(Self::Network(client?, files)),
                 _ => None,
             }
         }
@@ -108,6 +114,7 @@ pub(crate) mod terminal_ui {
                 Self::Test(client) => return crate::dns_lab_ui::run(client, draw),
                 Self::Convert(client) => crate::conversion_ui::run(client, draw)?,
                 Self::Diagnostics(snapshot) => diagnostics(snapshot, draw)?,
+                Self::Network(client, files) => return crate::network_ui::run(client, Some(files), draw),
             }
             Ok(Link::Back)
         }
@@ -171,10 +178,11 @@ pub(crate) mod terminal_ui {
 
     pub fn feature_keys(cols: usize) -> &'static str {
         match cols {
-            90.. if cfg!(target_os = "linux") => " 普通功能 F6 路由 │ 增强功能 F5 TUN / F10 DNS 缓存 │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断",
-            80.. => " 普通功能 F6 路由 │ 增强功能 F10 DNS 缓存 │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断",
-            62.. => " 普通 F6 路由 │ 增强 F10 DNS │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断",
-            34.. => " F11 测试 │ F1 抓包 │ Ctrl+D 诊断",
+            108.. if cfg!(target_os = "linux") => " 普通功能 F6 路由 │ 增强功能 Ctrl+E 网络增强 / F5 TUN / F10 DNS 缓存 │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断",
+            96.. => " 普通功能 F6 路由 │ 增强功能 Ctrl+E 网络增强 / F10 DNS 缓存 │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断",
+            68.. => " 普通 F6 路由 │ Ctrl+E 网络增强 │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断",
+            46.. => " Ctrl+E 网络增强 F11 测试 F1 抓包 Ctrl+D 诊断",
+            34.. => " Ctrl+E 增强  F11 测试  F1 抓包",
             _ => " F11 测试 │ F1 抓包",
         }
     }
@@ -1909,14 +1917,18 @@ mod imp {
                 let dns = state.theme.title(TitleInk::Dns);
                 let mut rows = vec![
                     Line::styled(if cfg!(target_os = "linux") {
-                        " 普通功能 F6 路由 │ 增强功能 F5 TUN / F10 DNS 缓存"
+                        " 普通功能 F6 路由 │ 增强功能 Ctrl+E 网络增强 / F5 TUN / F10 DNS 缓存"
                     } else {
-                        " 普通功能 F6 路由 │ 增强功能 F10 DNS 缓存"
+                        " 普通功能 F6 路由 │ 增强功能 Ctrl+E 网络增强 / F10 DNS 缓存"
                     }, state.theme.bar(TitleInk::Trace)),
                     Line::from(vec![
                         Span::styled(format!("DNS enabled: {}", snap.takeover.dns_enabled), dns),
-                        Span::raw(format!("   Sniffing: {}", snap.takeover.sniff_enabled)),
+                        Span::raw(format!("   {} DNS │ {}   嗅探 │ {}",
+                            if state.connected { "当前" } else { "上次快照" },
+                            crate::live_cli::dns_mode_label(Some(snap.takeover.dns_enabled), snap.takeover.dns_mode.as_deref()),
+                            crate::live_cli::enabled_label(Some(snap.takeover.sniff_enabled)))),
                     ]),
+                    Line::from(" Ctrl+E 接管、DNS 设置、嗅探覆写与故障阻断"),
                 ];
                 if let Some(pool) = &snap.takeover.fake_ip_pool {
                     rows.push(Line::from(format!("Fake-IP usage: IPv4 {}/{}   IPv6 {}/{}",
@@ -2296,7 +2308,7 @@ mod imp {
                 TuiPane::Home if state.snapshot.capabilities.traffic_history => " v 流量  b 策略/节点/出口  PgUp/PgDn 翻页  Home 首屏",
                 TuiPane::Home => " b 策略/节点/出口  PgUp/PgDn 翻页  Home 首屏",
                 TuiPane::Traffic => " w 今日/近7天  b 策略/节点/出口  PgUp/PgDn 翻页  Esc 返回",
-                TuiPane::Advanced => " F10 DNS 缓存  PgUp/PgDn 翻页  Home 首屏",
+                TuiPane::Advanced => " Ctrl+E 网络增强  F10 DNS 缓存  PgUp/PgDn 翻页  Home 首屏",
                 TuiPane::Requests => " r 清除规则  PgUp/PgDn 翻页  Home 首屏  Esc 返回",
                 TuiPane::Config if state.snapshot.capabilities.requests => " F9 节点转换  j/k 规则  p 查看请求  Enter 活动连接  Home/End 首尾",
                 TuiPane::Config => " F9 节点转换  j/k 选择规则  Enter 查看活动连接  Home/End 首尾",
@@ -2309,12 +2321,14 @@ mod imp {
             let takeover = (cfg!(target_os = "linux") && rect.width >= 90)
                 .then(|| takeover_keys(usize::from(rect.width)));
             let available = usize::from(rect.width).saturating_sub(takeover.map_or(0, |s| Span::raw(s).width() + 3));
-            let global = if available >= 78 {
-                " 1-6/Tab 换页  m/F6 临时  F7 保存 │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断  q 退出"
+            let global = if available >= 92 {
+                " 1-6/Tab 换页  m/F6 临时  F7 保存 │ Ctrl+E 网络增强 │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断  q 退出"
+            } else if available >= 72 {
+                " Tab 换页 F6-7 │ Ctrl+E 网络增强 │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断  q 退出"
             } else if available >= 55 {
-                " Tab 换页 F6-7 │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断  q 退出"
+                " Ctrl+E 网络增强 │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断  q 退出"
             } else {
-                " F11 测试 │ F1 抓包 │ Ctrl+D 诊断  q 退出"
+                super::terminal_ui::feature_keys(available)
             };
             if rect.height >= 3 {
                 let mut nav = Line::from(global);
@@ -2407,8 +2421,14 @@ mod imp {
         terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, theme: &Theme,
         panel: Tool<'_>,
     ) -> Result<Link, String> {
+        panel.run(tool_draw(terminal, theme))
+    }
+
+    fn tool_draw<'a>(
+        terminal: &'a mut Terminal<CrosstermBackend<io::Stdout>>, theme: &'a Theme,
+    ) -> impl FnMut(&[(crate::conversion_ui::Ink, String)], usize) -> Result<(), String> + 'a {
         use crate::conversion_ui::Ink;
-        let draw = |lines: &[(Ink, String)], _: usize| {
+        move |lines: &[(Ink, String)], _: usize| {
             terminal.draw(|frame| {
                 let rows: Vec<_> = lines.iter().map(|(ink, text)| Line::styled(text.as_str(), match ink {
                     Ink::Title(title) => theme.bar(*title),
@@ -2419,8 +2439,7 @@ mod imp {
                 })).collect();
                 frame.render_widget(Paragraph::new(rows).style(theme.panel), frame.area());
             }).map(|_| ()).map_err(|e| e.to_string())
-        };
-        panel.run(draw)
+        }
     }
 
     pub(crate) fn run(args: TuiArgs) -> Result<Option<Value>, String> {
@@ -2487,9 +2506,21 @@ mod imp {
                             continue;
                         }
                         if !state.filter_editing && pending.is_none() && review.is_none() {
-                            if let Some(panel) = Tool::shortcut(key, state.connected.then_some(&client), &state.snapshot) {
+                            if let Some(panel) = Tool::shortcut(key, state.connected.then_some(&client), &state.snapshot, &args.network_files) {
                                 match tool(&mut terminal, &state.theme, panel)? {
                                     Link::Back => continue,
+                                    Link::Refresh => {
+                                        match snapshot() {
+                                            Ok(sample) => state.update_snapshot(sample),
+                                            Err(_) => state.mark_disconnected("无法读取运行快照".into()),
+                                        }
+                                        next_tick = Instant::now() + refresh;
+                                        continue;
+                                    }
+                                    Link::DnsCache => {
+                                        review = ControllerPreview::dns(&client, &mut state.status_note);
+                                        continue;
+                                    }
                                     Link::Rules => { state.pane = TuiPane::Config; continue; }
                                     Link::Probe => {
                                         if state.pane.page() != 1 { state.pane = TuiPane::Groups; }
@@ -2552,6 +2583,11 @@ mod imp {
                             }
                         }
                         TuiAction::ProbeTarget(target) => {
+                            if !crate::live_cli::batch::ui::quick(&client, &target, &args.probe_url, args.exit_url.as_deref(),
+                                args.timeout_ms, tool_draw(&mut terminal, &state.theme))? {
+                                if let Ok(sample) = snapshot() { state.update_snapshot(sample); }
+                                continue;
+                            }
                             let res = exec_cli(client.probe(
                                 Some(&target),
                                 &args.probe_url,
@@ -2700,6 +2736,7 @@ mod imp {
                     tun_active: false,
                     network_scope: "standard".to_owned(),
                     dns_enabled: true,
+                    dns_mode: None,
                     sniff_enabled: true,
                     fake_ip_pool: None,
                     kill_switch: Some(false),

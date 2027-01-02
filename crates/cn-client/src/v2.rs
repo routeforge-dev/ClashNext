@@ -149,12 +149,21 @@ pub struct TakeoverSnapshotV2 {
     pub tun_active: bool,
     pub network_scope: String,
     pub dns_enabled: bool,
+    #[serde(default, deserialize_with = "observed_dns_mode", skip_serializing_if = "Option::is_none")]
+    pub dns_mode: Option<String>,
     pub sniff_enabled: bool,
     pub fake_ip_pool: Option<FakeIpPoolSnapshotV2>,
     #[serde(default, deserialize_with = "guard_flag", skip_serializing_if = "Option::is_none")]
     pub kill_switch: Option<bool>,
     #[serde(default, deserialize_with = "guard_flag", skip_serializing_if = "Option::is_none")]
     pub kill_switch_tripped: Option<bool>,
+}
+
+fn observed_dns_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) if matches!(s.as_str(), "fake-ip" | "redir-host") => Some(s),
+        _ => None,
+    })
 }
 
 // A controller without these observations must not look like an explicit
@@ -1487,6 +1496,7 @@ mod tests {
             assert_eq!(snap.takeover.mode, mode);
             assert!(snap.takeover.available.is_empty());
             assert_eq!(snap.takeover.guard(), RuntimeGuard::Unknown);
+            assert_eq!(snap.takeover.dns_mode, None);
             assert!(json!(snap)["takeover"].get("kill_switch").is_none());
             assert!(snap.requests.is_empty());
             snap.schema_version = 3;
@@ -1494,6 +1504,12 @@ mod tests {
                 serde_json::from_value::<RuntimeSnapshotV2>(json!(snap)).unwrap(),
                 snap
             );
+        }
+        doc["takeover"]["dns_enabled"] = json!(true);
+        for value in [json!(false), json!("unknown"), Value::Null, json!({})] {
+            doc["takeover"]["dns_mode"] = value;
+            let live: RuntimeSnapshotV2 = serde_json::from_value(doc.clone()).unwrap();
+            assert!(live.takeover.dns_enabled && live.takeover.dns_mode.is_none());
         }
         for version in [1, 4] {
             doc["schema_version"] = json!(version);

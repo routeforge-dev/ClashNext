@@ -238,6 +238,39 @@ internal fun Instrumentation.exerciseSubscriptions() {
     }
 }
 
+// Drive the same foreground controls as the installed app. The test thread owns this
+// native handle, so drain the production queue here; never write the UI's state.
+private fun Instrumentation.exerciseProbeUi(session: Session, sample: () -> org.json.JSONObject) {
+    fun consume(enabled: Boolean) {
+        val command = session.commands.poll(5, java.util.concurrent.TimeUnit.SECONDS) as Command.Probes
+        check(command.enabled == enabled)
+        val note = session.applyNetwork(command)
+        val live = sample()
+        check(note.isEmpty() && live.capabilities.healthProbes == enabled)
+        Tunnel.publish(session, live, null, note, command)
+        check(Tunnel.state.value.probes?.enabled == enabled && Tunnel.state.value.probes?.failed == false)
+    }
+    InspectorWindow(this).use { window ->
+        window.click("工具")
+        window.click("测试")
+        window.click("开启定期测速")
+        window.await { it.text?.contains("每轮结束后等待 300 秒") == true }
+        window.click("取消测速")
+        check(session.commands.isEmpty() && sample().capabilities.healthProbes == false)
+        window.click("开启定期测速")
+        window.click("授权本次测速")
+        consume(true)
+        window.await { it.text?.startsWith("本次定期测速已开启") == true }
+        window.click("策略")
+        window.await { it.contentDescription?.toString() == "路由策略" }
+        window.click("自动组测速")
+        window.click("停止定期测速")
+        consume(false)
+        window.await { it.text?.startsWith("本次定期测速未开启") == true }
+    }
+    Log.i("ClashNextVPN", "automatic groups UI: test consent, cancellation, live readback and policy stop verified")
+}
+
 internal fun Instrumentation.exerciseSessionProbes() {
     val dir = File(targetContext.cacheDir, UUID.randomUUID().toString())
     check(dir.mkdir())
@@ -245,8 +278,10 @@ internal fun Instrumentation.exerciseSessionProbes() {
         var previous: Session? = null
         for (local in listOf(true, false)) for (automatic in listOf(true, false)) {
             val kind = if (automatic) "url-test, url: 'http://127.0.0.1:9/check', interval: 60" else "select"
+            val mode = if (automatic) "redir-host" else "fake-ip"
             val profile = Profile(0, """
-                dns: {enable: true, nameserver: ['127.0.0.1'], direct-nameserver: ['127.0.0.1']}
+                dns: {enable: true, enhanced-mode: $mode, nameserver: ['127.0.0.1'], direct-nameserver: ['127.0.0.1']}
+                sniffer: {enable: $automatic}
                 proxies: [{name: edge, type: socks5, server: 127.0.0.1, port: 9}]
                 proxy-groups: [{name: Test, type: $kind, proxies: [edge]}]
                 rules: ['MATCH,Test']
@@ -268,12 +303,41 @@ internal fun Instrumentation.exerciseSessionProbes() {
                 Tunnel.publish(session, readback(), null, "")
                 check(!state().enabled && state().pending == null)
                 previous?.let { check(!Tunnel.changeProbes(it, true)) }
+                val saved = RuntimePreferences(dir).snapshot().value
+                val reading = NetworkReadings(Tunnel.state.value, saved, session.startupNetwork)
+                check(reading.currentDns == if (automatic) "Redir-Host" else "Fake-IP")
+                check(reading.currentSniff == if (automatic) "开启" else "关闭")
+                check(!reading.dnsPending && !reading.sniffPending && reading.nextSniff == "跟随订阅")
+                val controls = checkNotNull(Tunnel.state.value.network)
+                check(controls.guard == KernelGuard.Off && !controls.probes)
+                // Another authorized client wins the race after review. The queued command
+                // must be refused even though the desired end state now appears in the snapshot.
+                check(Tunnel.changeGuard(session, controls))
+                check(!Tunnel.changeProbes(session, true) && !Tunnel.changeCapture(session, true))
+                val stale = session.commands.remove() as Command.Guard
+                val armed = checkNotNull(NetworkControls.read(handle, local, Command.Guard(controls)))
+                check(armed.guard == KernelGuard.Armed)
+                val refused = session.applyNetwork(stale)
+                check(refused.isNotEmpty())
+                Tunnel.publish(session, readback(), null, refused, stale)
+                val conflict = Tunnel.state.value
+                check(conflict.guardFailed && connectionStatus(conflict).guard == KernelGuard.Armed)
+                check(!Tunnel.changeGuard(session, controls) && !Tunnel.changeProbes(session, true, controls))
+                check(Tunnel.changeGuard(session, checkNotNull(conflict.network)))
+                val disarm = session.commands.remove() as Command.Guard
+                val note = session.applyNetwork(disarm)
+                check(note.isEmpty())
+                Tunnel.publish(session, readback(), null, note, disarm)
+                check(!Tunnel.state.value.guardFailed && connectionStatus(Tunnel.state.value).guard == KernelGuard.Off)
+                check(NetworkControls.read(handle, local, Command.Probes(controls, true)) == null)
+                check(!state().enabled && readback().capabilities.healthProbes == false)
+                if (automatic && !local) exerciseProbeUi(session, ::readback)
                 fun change(enabled: Boolean) {
                     val stale = readback()
                     check(Tunnel.changeProbes(session, enabled))
                     check(!Tunnel.changeProbes(session, enabled) && !Tunnel.changeCapture(session, true))
                     val command = session.commands.remove() as Command.Probes
-                    val note = session.applyProbes(command)
+                    val note = session.applyNetwork(command)
                     Tunnel.publish(session, stale, null, "")
                     check(state().pending === command)
                     val actual = readback()
@@ -290,6 +354,7 @@ internal fun Instrumentation.exerciseSessionProbes() {
             } finally { session.closeHandle(); Tunnel.finish(session, "") }
         }
         Log.i("ClashNextVPN", "session probes: loopback and TUN opt-in, refusal, readback, stop and new session verified")
+        Log.i("ClashNextVPN", "network controls JNI: DNS modes, sniffing, guard conflict, disarm and stale probe rejection verified")
     } finally { dir.deleteRecursively() }
 }
 // Only the disposable emulator receives these synthetic candidates. No implicit grant,

@@ -3,6 +3,7 @@ import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import { KeyCode } from '@kit.InputKit';
 import bundleManager from '@ohos.bundle.bundleManager';
 import picker from '@ohos.file.picker';
+import pasteboard from '@ohos.pasteboard';
 import util from '@ohos.util';
 import { availability, classifiedTotal, COMMAND, Command, ConnectionRow, Group, homePolicyGroup, LIVE, matchingMembers,
   matchingNodes, Member, memberGrid, memberWidth, Snapshot, TUN_V4, TUN_V6, View } from '../Live';
@@ -23,7 +24,7 @@ import { DraftUndo, editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSessio
 import { decodeText, DNS_SETTINGS, encodeText, hashText, OBSERVATION, PROFILE, readImport,
   readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
 import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETTINGS_CONFLICT, settingsFailure,
-  PREFERENCE_FIELDS, PreferenceField, preferenceSelection, PreferenceState,
+  PREFERENCE_FIELDS, PreferenceField, preferenceSelection, PreferenceState, dnsSummary, sniffSummary,
   launchFailure, LOG_LEVELS, logLevelLabel, OVERRIDES, OverrideField, SettingsPreview, vpnBlockMessage, vpnObservation } from '../DnsSettings';
 import { DnsRequest } from '../DnsQuery';
 import { DnsLab, DnsLabView } from '../DnsLab';
@@ -34,12 +35,14 @@ import taskpool from '@ohos.taskpool';
 import systemDateTime from '@ohos.systemDateTime';
 import { backupWorker, certificateWorker, PrivateSyncFiles, readBackupWorker, remoteModuleWorker, rewriteWorker,
   PreferenceFile, preferenceSyncWorker, readPreferenceWorker, syncWorker, writeBackupWorker,
-  dnsLabWorker, nodeListWorker, readNodesWorker, tunCaptureWorker, writeNewFileWorker } from '../ProfileSync';
+  dnsLabWorker, measurementWorker, networkWorker, nodeListWorker, readNodesWorker, tunCaptureWorker, writeNewFileWorker } from '../ProfileSync';
+import { MEASUREMENT_PAGE, measurementLabel, MeasurementRow, Measurements, MeasurementView } from '../Measurements';
 import { CloudInput, CloudReview, PreferenceCloud, SyncTarget } from '../PreferenceCloud';
 import { BackupDocuments, BackupReview, BackupSource, PreferenceDocuments, PreferenceReview } from '../BackupDocuments';
 import { SyncCredentials, SyncOutcome, SyncSlot } from '../SyncSlot';
 import { CertificateView, LocalCertificate } from '../LocalCertificate';
 import { PROBE_NOTICE, ProbeConsent, START_PROBES, STOP_PROBES } from '../HealthProbes';
+import { guardAction, guardOperation, NetworkReview } from '../NetworkControls';
 import { SubscriptionRow, Subscriptions } from '../Subscriptions';
 import { PrivateSubscriptions, SubscriptionDownload } from '../SubscriptionIO';
 import { NodeInput, NodeLists, NodeOptions, NodeReply } from '../NodeLists';
@@ -420,6 +423,236 @@ function uptime(): number {
   return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
 }
 
+interface MeasurementTarget extends SelectOption { value: string; target: string }
+
+@Component
+struct MeasurementPanel {
+  @Prop @Watch('sessionChanged') session: string = '';
+  @Prop @Watch('inactive') hiddenEpoch: number = 0;
+  @StorageLink('backupBlur') @Watch('inactive') blurEpoch: number = 0;
+  @State result: MeasurementView = new MeasurementView();
+  @State targets: MeasurementTarget[] = [];
+  @State picked: number = 0;
+  @State url: string = '';
+  @State exitUrl: string = '';
+  @State timeoutMs: string = '5000';
+  @State checkExit: boolean = false;
+  @State reveal: boolean = false;
+  nodes: () => Member[] = (): Member[] => [];
+  current: (refresh: boolean) => string = (): string => '';
+  private closed: boolean = false;
+  private cache: string = '';
+  private timer: number = -1;
+  private tests: Measurements = new Measurements(async (session: string, request: string, expires: number): Promise<string> => {
+    const task = new taskpool.Task(measurementWorker, this.cache, session, request, uptime(), expires);
+    return await taskpool.execute(task) as string;
+  }, (view: MeasurementView) => {
+    if (!this.closed) this.result = view;
+  }, (refresh: boolean): string => this.closed ? '' : this.current(refresh), uptime);
+
+  aboutToAppear(): void {
+    this.cache = (getContext(this) as common.UIAbilityContext).cacheDir;
+    this.sessionChanged();
+    this.timer = setInterval(() => {
+      if (this.result.phase === 'running' && !this.result.busy) this.tests.refresh();
+      if (this.result.report) this.tests.expirePreview();
+    }, 750);
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true;
+    clearInterval(this.timer);
+    this.tests.attach('');
+  }
+
+  private clearInput(): void {
+    this.url = '';
+    this.exitUrl = '';
+    this.checkExit = false;
+    this.reveal = false;
+  }
+
+  private inactive(): void {
+    this.clearInput();
+    this.targets = [];
+    this.picked = 0;
+    this.tests.attach('');
+  }
+
+  private sessionChanged(): void {
+    this.clearInput();
+    const choices: MeasurementTarget[] = [];
+    if (this.session) {
+      choices.push({ value: '直连 / DIRECT', target: 'DIRECT' });
+      choices.push({ value: '全部代理节点', target: '' });
+      // API 12 Select has no protected label. Keep the menu anonymous and
+      // show the selected name only in a privacy-sensitive Text below.
+      for (const node of this.nodes()) choices.push({ value: `节点 ${choices.length - 1}`, target: node.name });
+    }
+    this.targets = choices;
+    this.picked = 0;
+    this.tests.attach(this.session);
+  }
+
+  private review(): void {
+    const all = this.picked === 1;
+    const target = this.targets[this.picked].target;
+    const token = this.tests.review(target, all, this.url, this.checkExit ? this.exitUrl : '', this.timeoutMs);
+    if (!token) return;
+    const scope = all ? '全部代理节点（不含直连）' : this.picked === 0 ? '直连' : '所选单个节点';
+    const extra = this.checkExit ? '另授权访问填写的出口检查地址，对方将看到出口 IP。' : '不额外检查出口。';
+    AlertDialog.show({
+      title: this.checkExit ? '授权测试并检查出口？' : '授权本次连通性测试？',
+      message: `仅本次 VPN，使用${scope}访问刚填写的地址。超时 ${this.timeoutMs} 毫秒。${extra}` +
+        '地址可指向第三方或局域网，HTTP 为明文。仅测试有权访问的目标。会替换上次结果，30 秒内确认。',
+      cancel: () => this.tests.dismiss(token),
+      primaryButton: { value: '取消', action: () => this.tests.dismiss(token) },
+      secondaryButton: { value: this.checkExit ? '授权两项并开始' : '确认并开始', action: () => {
+        if (this.closed) return;
+        this.tests.confirm(token);
+        this.clearInput();
+      } }
+    });
+  }
+
+  private copyReport(): void {
+    const token = this.tests.reviewCopy();
+    if (!token) return;
+    AlertDialog.show({
+      title: '复制预览中的脱敏报告？',
+      message: '复制到系统剪贴板，其他应用可能读取。仅含汇总和匿名测量值，不含节点名、地址或 IP。',
+      cancel: () => this.tests.dismiss(token),
+      primaryButton: { value: '取消', action: () => this.tests.dismiss(token) },
+      secondaryButton: { value: '确认复制', action: () => {
+        if (this.closed) return;
+        this.tests.copy(token, async (safe: string): Promise<void> => {
+          const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, safe);
+          await pasteboard.getSystemPasteboard().setData(data);
+        });
+      } }
+    });
+  }
+
+  @Builder
+  inputs() {
+    Select(this.targets).menuStyle().selected(this.picked).value(this.targets[this.picked].value)
+      .width('100%').height(48).borderRadius(0).backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
+      .accessibilityText('测试范围，' + this.targets[this.picked].value)
+      .enabled(!this.result.busy).onSelect((index: number) => { this.picked = index; })
+    if (this.picked > 1) {
+      Text(this.targets[this.picked].target).fontFamily(BODY).fontSize(14).fontColor($r('app.color.ink'))
+        .privacySensitive(true).wordBreak(WordBreak.BREAK_ALL)
+    }
+    Detail({ value: '输入可信 HTTP(S) 地址，无账号或片段。全部测试最多 256 个代理节点，不含直连。' })
+    TextInput({ text: this.url, placeholder: '测试地址（必填）' }).fieldStyle().type(InputType.Password)
+      .enableAutoFill(false).showPasswordIcon(false).copyOption(CopyOptions.None)
+      .enabled(!this.result.busy).accessibilityText('HTTP 或 HTTPS 测试地址，输入已隐藏')
+      .onChange((text: string) => { this.url = text; })
+    Row({ space: 10 }) {
+      Detail({ value: '超时 / 毫秒' }).layoutWeight(1)
+      TextInput({ text: this.timeoutMs, placeholder: '50–30000' }).fieldStyle().type(InputType.Number)
+        .enabled(!this.result.busy).accessibilityText('超时，50 到 30000 毫秒').layoutWeight(1)
+        .onChange((text: string) => { this.timeoutMs = text; })
+    }.width('100%')
+    EfAction({ label: this.checkExit ? '取消附加出口检查' : '另行检查出口 IP', selected: this.checkExit,
+      actionEnabled: !this.result.busy, onPress: () => { this.checkExit = !this.checkExit; this.exitUrl = ''; } })
+    if (this.checkExit) {
+      Detail({ value: '另发一次请求。请使用返回纯 IP 或含 ip 字段的 JSON 服务。' })
+      TextInput({ text: this.exitUrl, placeholder: '出口检查地址（必填）' }).fieldStyle().type(InputType.Password)
+        .enableAutoFill(false).showPasswordIcon(false).copyOption(CopyOptions.None)
+        .enabled(!this.result.busy).accessibilityText('HTTP 或 HTTPS 出口检查地址，输入已隐藏')
+        .onChange((text: string) => { this.exitUrl = text; })
+    }
+    EfAction({ label: '核对并开始测试…', primary: true, actionEnabled: !this.result.busy && !!this.url &&
+      (!this.checkExit || !!this.exitUrl), onPress: () => this.review() })
+  }
+
+  @Builder
+  sample(row: MeasurementRow) {
+    Column({ space: 4 }) {
+      Text(`#${row.index + 1} │ ${measurementLabel(row.result)}`).fontFamily(DISPLAY).fontSize(16)
+        .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      if (this.reveal) {
+        Text(row.name).fontFamily(BODY).fontColor($r('app.color.ink')).fontSize(14).privacySensitive(true)
+          .wordBreak(WordBreak.BREAK_ALL)
+      }
+      Detail({ value: '握手 ' + (row.handshake_ms === null ? '无读数' : `${row.handshake_ms} ms`) +
+        ' │ 端到端 ' + (row.delay_ms === null ? '无读数' : `${row.delay_ms} ms`) })
+      if (this.result.exitRequested && row.exit_ip && this.reveal) {
+        Text('出口 │ ' + row.exit_ip).fontFamily(CODE).fontSize(14).fontColor($r('app.color.ink'))
+          .privacySensitive(true).wordBreak(WordBreak.BREAK_ALL)
+      } else {
+        Detail({ value: !this.result.exitRequested ? '出口未测' : row.exit_observed ? '出口已观测（已隐藏）' : '未观测到出口' })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 8 })
+      .border({ width: { top: 1 }, color: $r('app.color.edge') }).accessibilityGroup(true)
+  }
+
+  @Builder
+  readings() {
+    Text((this.result.phase === 'running' ? '测试中' : this.result.phase === 'cancelled' ? '已取消' : '已完成') +
+      ` │ ${this.result.completed} / ${this.result.total}`).fontFamily(DISPLAY).fontSize(22)
+      .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+    Row() {
+      Row().height(5).width(`${this.result.completed * 100 / this.result.total}%`).backgroundColor($r('app.color.ink'))
+    }.width('100%').backgroundColor($r('app.color.tint')).accessibilityLevel('no')
+    if (this.result.phase === 'running') {
+      Detail({ value: `尚无结果 ${this.result.total - this.result.completed} 项。离开测试页或转入后台会请求取消。` })
+      EfAction({ label: '停止测试', primary: true, actionEnabled: !this.result.busy, onPress: () => { this.tests.stop(); } })
+    } else if (this.result.phase === 'cancelled') {
+      Detail({ value: `未测 ${this.result.total - this.result.completed} 项，不计为失败。` })
+    }
+    if (this.result.completed > 0) {
+      EfAction({ label: this.reveal ? '隐藏名称与出口' : '显示私有名称与出口', selected: this.reveal,
+        onPress: () => { this.reveal = !this.reveal; } })
+      ForEach(this.result.rows, (row: MeasurementRow) => { this.sample(row) },
+        (row: MeasurementRow): string => row.index.toString())
+      if (this.result.completed > MEASUREMENT_PAGE) {
+        Detail({ value: `第 ${this.result.offset + 1}–${this.result.offset + this.result.rows.length} 项 / ${this.result.completed}` })
+        Row({ space: 6 }) {
+          EfAction({ label: '上一页', actionEnabled: !this.result.busy && this.result.offset > 0,
+            onPress: () => { this.tests.refresh(this.result.offset - MEASUREMENT_PAGE); } }).layoutWeight(1)
+          EfAction({ label: '下一页', actionEnabled: !this.result.busy && this.result.offset + MEASUREMENT_PAGE < this.result.completed,
+            onPress: () => { this.tests.refresh(this.result.offset + MEASUREMENT_PAGE); } }).layoutWeight(1)
+        }.width('100%')
+      }
+      if (this.result.phase !== 'running') {
+        EfAction({ label: '预览脱敏报告', actionEnabled: !this.result.busy, onPress: () => { this.tests.previewReport(); } })
+        if (this.result.report) {
+          EfAction({ label: '复制报告到剪贴板…', actionEnabled: !this.result.busy, onPress: () => this.copyReport() })
+          Scroll() {
+            Text(this.result.report).fontFamily(CODE).fontSize(13).fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
+          }.width('100%').constraintSize({ maxHeight: 280 }).align(Alignment.TopStart)
+        }
+      }
+    }
+    EfAction({ label: this.result.phase === 'running' ? '停止并清空' : '清空结果', actionEnabled: !this.result.busy,
+      onPress: () => { this.reveal = false; this.tests.clear(); } })
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      SectionTitle({ title: '主动连通性测试', label: 'CONNECTIVITY', category: 'SPEED' })
+      if (this.result.message) { Detail({ value: this.result.message }) }
+      if (this.result.phase && this.result.phase !== 'idle') {
+        this.readings()
+      } else if (this.result.phase === 'idle') {
+        Detail({ value: '尚未测试。仅在确认后访问填写的地址。' })
+      }
+      if (this.result.phase && this.result.phase !== 'running' && this.targets.length) {
+        this.inputs()
+      }
+      if (this.session) {
+        EfAction({ label: '刷新测试状态', actionEnabled: !this.result.busy, onPress: () => {
+          if (this.result.phase) this.tests.refresh();
+          else this.sessionChanged();
+        } })
+      }
+    }.alignItems(HorizontalAlign.Start).width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .backgroundColor($r('app.color.surface')).border({ width: { top: 1 }, color: $r('app.color.edge') })
+  }
+}
+
 @Component
 struct TunCapturePanel {
   @Prop @Watch('sessionChanged') session: string = '';
@@ -695,7 +928,7 @@ const LIST_SOURCES: ListFormat[] = [
   { value: 'sing-box', code: 'singbox' },
   { value: '逐文件自动识别', code: 'auto' }
 ];
-const LIST_TARGETS: ListFormat[] = [LIST_SOURCES[1], LIST_SOURCES[3]];
+const LIST_TARGETS: ListFormat[] = [LIST_SOURCES[1], LIST_SOURCES[3], { value: 'URI 列表', code: 'uri-list' }, LIST_SOURCES[2]];
 
 @Component
 struct NodeConverter {
@@ -861,7 +1094,9 @@ struct NodeConverter {
         actionEnabled: !this.busy, onPress: () => { this.options.sort = !this.options.sort; } })
       EfAction({ label: this.options.deduplicate ? '相同节点去重：开' : '相同节点去重：关', selected: this.options.deduplicate,
         actionEnabled: !this.busy, onPress: () => { this.options.deduplicate = !this.options.deduplicate; } })
-      Detail({ value: this.options.to === 'clash' ? '新文件名（自动添加 .yaml）' : '新文件名（自动添加 .json）' })
+      Detail({ value: this.options.to === 'surge-list' ? '新文件名（自动添加 .list）' :
+        this.options.to === 'uri-list' ? '新文件名（自动添加 .txt）' :
+        this.options.to === 'clash' ? '新文件名（自动添加 .yaml）' : '新文件名（自动添加 .json）' })
       TextInput({ text: this.options.name, placeholder: '不含路径和扩展名' }).fieldStyle().maxLength(60)
         .enableAutoFill(false).accessibilityText('新文件名，不含路径和扩展名')
         .enabled(!this.busy).onChange((value: string) => { this.options.name = value; })
@@ -923,6 +1158,8 @@ interface DnsField extends SelectOption {
 }
 
 const OVERRIDE_OPTIONS = OVERRIDES.map((field: OverrideField): SelectOption => { return { value: field.value }; });
+const SNIFFER = OVERRIDES.findIndex((field: OverrideField): boolean => field.key === 'sniffer.enable');
+const GUARD_SCOPE = '仅对本次连接经过内核的流量生效，含直连。不是系统防火墙，VPN 断开或进程退出后系统可能直连。';
 const LEVEL_OPTIONS = LOG_LEVELS.map((level: string): SelectOption => { return { value: logLevelLabel(level) }; });
 
 const DNS_FIELDS: DnsField[] = [
@@ -1008,7 +1245,7 @@ struct Index {
   @State nextRouting: string = '';
   @State routingMessage: string = '';
   @State routingSaved: boolean = false;
-  private titles: string[] = ['首页', '路由策略', '连接与观测', '网络增强', '配置与订阅'];
+  private titles: string[] = ['首页', '路由策略', '连接与观测', '增强功能', '配置与订阅'];
   private sections: string[] = ['HOME', 'POLICY', 'REQUESTS', 'ENHANCE', 'PROFILE'];
   @State imported: boolean = false;
   @State sampleOnly: boolean = false;
@@ -1102,6 +1339,10 @@ struct Index {
   @State view: View | null = null;
   @State requests: RequestInspector = new RequestInspector();
   @State probes: ProbeConsent = new ProbeConsent();
+  private network?: NetworkReview;
+  private controlReadAt: number = 0;
+  @State networkBusy: boolean = false;
+  @State guardMessage: string = '';
   @State query: string = '';
   @State searchFocused: boolean = false;
   @State sortRtt: boolean = false;
@@ -1209,7 +1450,7 @@ struct Index {
   }
 
   private hideSubscriptions(): void {
-    this.probes.cancel();
+    this.cancelNetwork();
     this.subscriptionEpoch++;
     this.subscriptionInput = '';
     this.subscriptionMessage = '';
@@ -1801,12 +2042,14 @@ struct Index {
     this.refresh();
     this.toolPage = page;
     this.showTools = true;
+    if (page === '网络增强') this.overrideIndex = SNIFFER;
     if (page === '网络增强' || page === '测试') this.loadPreferences(true);
   }
 
   private captureSession(): string {
     const view = this.view;
-    if (this.vpnAction || !view || !view.startedAt || view.startedAt > view.sampled ||
+    if (this.vpnAction || !view || !view.startedAt || !Number.isSafeInteger(view.startedAt) ||
+      view.startedAt < 0 || view.startedAt > view.sampled ||
       publicationPhase(view, Date.now()) !== '已连接') return '';
     return view.session;
   }
@@ -2438,6 +2681,7 @@ struct Index {
   }
 
   private blurPreferences(): void {
+    this.cancelNetwork();
     if (!this.preferenceContext) return;
     this.cancelPreferences();
   }
@@ -2941,7 +3185,6 @@ struct Index {
   }
 
   private resetCommands(): void {
-    this.probes.completed(false);
     this.pending = '';
     this.reply = '';
     this.inspecting = 0;
@@ -2985,26 +3228,98 @@ struct Index {
     }
   }
 
-  private changeProbes(): void {
-    const shown = this.view;
+  private cancelNetwork(review?: NetworkReview): void {
+    if (!this.network || (review && this.network !== review)) return;
+    this.network.cancel();
+    this.network = undefined;
+    this.networkBusy = false;
+    this.probes.cancel();
+    this.probes.completed(false);
+  }
+
+  private controlReady(): boolean {
+    return !this.networkBusy && !this.busy && !this.pending && this.view?.controlsAvailable === true && !!this.captureSession();
+  }
+
+  private currentReview(review: NetworkReview): boolean {
+    if (this.network !== review) return false;
     this.refresh();
-    if (!shown || this.view?.session !== shown.session || this.pending || this.vpnAction || this.busy) return;
-    if (shown.healthProbes === true && this.probes.enabled === true) {
-      this.submit(shown.session, STOP_PROBES);
+    if (this.network !== review) return false;
+    if (this.captureSession() === review.session && this.view?.controlsAvailable === true) return true;
+    this.cancelNetwork(review);
+    return false;
+  }
+
+  private controlReadback(review: NetworkReview): void {
+    if (!this.view || this.view.session !== review.session || review.guard === undefined || review.probes === undefined) return;
+    if (this.view.sampled > review.readStarted) return;
+    this.controlReadAt = review.readStarted;
+    this.view.guard = review.guard;
+    this.view.healthProbes = review.probes;
+    this.probes.observe(review.session, review.probes, this.probes.eligible);
+  }
+
+  private changeProbes(): void {
+    if (this.probes.enabled === true) this.reviewNetwork(STOP_PROBES);
+    else if (this.probes.enabled === false && this.probes.eligible) this.reviewNetwork(START_PROBES);
+  }
+
+  private async reviewNetwork(op: string): Promise<void> {
+    const session = this.captureSession();
+    this.refresh();
+    if (!op || !session || session !== this.captureSession() || !this.controlReady()) return;
+    const probe = op === START_PROBES || op === STOP_PROBES;
+    if (probe) this.probes.message = '';
+    else this.guardMessage = '';
+    const review = new NetworkReview(session, op, async (id: string, request: string): Promise<string> => {
+      const task = new taskpool.Task(networkWorker, this.context.cacheDir, id, request, uptime());
+      return await taskpool.execute(task) as string;
+    }, uptime);
+    this.network = review;
+    this.networkBusy = true;
+    const ready = await review.begin();
+    if (!this.currentReview(review)) return;
+    this.controlReadback(review);
+    const grant = op === START_PROBES && ready ? this.probes.begin() : null;
+    if (!ready || (op === START_PROBES && !grant)) {
+      const message = '状态已变化或未能确认，请核对本次连接后再试。';
+      if (probe) this.probes.message = message;
+      else this.guardMessage = message;
+      this.cancelNetwork(review);
       return;
     }
-    if (shown.healthProbes !== false) return;
-    const review = this.probes.begin();
-    if (!review) return;
+    if (op === STOP_PROBES) {
+      await this.confirmNetwork(review);
+      return;
+    }
+    const action = guardAction(review.guard);
+    const note = op === 'reset' ? '请先排除故障。解除后恢复流量，故障阻断仍待命，不会恢复测速授权。' :
+      op === 'arm' ? '内核检测到故障时将阻断流量，需手动解除。' : '关闭后，本次连接不再因内核故障阻断流量。';
     AlertDialog.show({
-      title: '仅本次 VPN 连接开启定期测速？', message: PROBE_NOTICE,
-      cancel: () => this.probes.cancel(),
-      primaryButton: { value: '取消', action: () => this.probes.cancel() },
-      secondaryButton: { value: '信任并仅本次开启', action: () => {
-        this.refresh();
-        if (this.probes.confirm(review) && !this.pending && !this.vpnAction) this.submit(review.session, START_PROBES);
+      title: probe ? '仅本次 VPN 连接开启定期测速？' : action + '？',
+      message: probe ? PROBE_NOTICE : note + '\n' + GUARD_SCOPE,
+      cancel: () => this.cancelNetwork(review),
+      primaryButton: { value: '取消', action: () => this.cancelNetwork(review) },
+      secondaryButton: { value: probe ? '信任并仅本次开启' : action, action: () => {
+        if (!this.currentReview(review)) return;
+        if (grant && !this.probes.confirm(grant)) {
+          this.cancelNetwork(review);
+          return;
+        }
+        this.confirmNetwork(review);
       } }
     });
+  }
+
+  private async confirmNetwork(review: NetworkReview): Promise<void> {
+    const probe = review.op === START_PROBES || review.op === STOP_PROBES;
+    if (probe) this.probes.submitted(review.op);
+    const accepted = await review.confirm(this.captureSession());
+    if (!this.currentReview(review)) return;
+    this.controlReadback(review);
+    if (probe) this.probes.completed(accepted);
+    else this.guardMessage = accepted ? '' : '操作未确认。请核对当前阻断状态后再试。';
+    this.cancelNetwork(review);
   }
 
   private reviewCapture(): void {
@@ -3072,6 +3387,9 @@ struct Index {
       const today = localDate(now.getTime());
       if (localDate(view.sampled) !== today) view.dns_today = undefined;
       if (this.view?.session !== view.session) {
+        this.cancelNetwork();
+        this.guardMessage = '';
+        this.controlReadAt = 0;
         this.ruleFilter = -1;
         this.hitOffset = 0;
         this.query = '';
@@ -3084,6 +3402,12 @@ struct Index {
         this.requestQuery = '';
         this.requestRoute = '';
       }
+      // A periodic file sample taken before the private readback must not
+      // undo that result while waiting for the next heartbeat.
+      if (this.view && view.sampled <= this.controlReadAt) {
+        view.guard = this.view.guard;
+        view.healthProbes = this.view.healthProbes;
+      }
       const revoke = this.requests.observe(view.session, view.requestCapture);
       this.probes.observe(view.session, view.healthProbes, view.groups.some((g: Group): boolean =>
         g.kind === 'url-test' || g.kind === 'fallback' || g.kind === 'load-balance' || g.kind === 'smart-ewma'));
@@ -3092,7 +3416,6 @@ struct Index {
       if (this.pending && (view.replyId === this.pending || expired)) {
         const message = view.replyId === this.pending ? view.reply : '请求超时，请重试。';
         if (this.requests.pending) this.requests.completed(view.replyId === this.pending && view.reply === '');
-        else if (this.probes.pending) this.probes.completed(view.replyId === this.pending && view.reply === '');
         else if (this.dnsPending) this.dnsReply = message;
         else this.reply = message;
         this.dnsPending = '';
@@ -3118,6 +3441,8 @@ struct Index {
     } else if (this.view) {
       this.clearRequests();
       this.requests.observe('');
+      this.cancelNetwork();
+      this.guardMessage = '';
       this.probes.observe('');
       this.traffic = new TerminalTraffic();
       this.showTraffic = false;
@@ -3163,9 +3488,7 @@ struct Index {
   private submit(session: string, op: string, group: string = '', member: string = '', connection: number = 0,
     dns?: DnsRequest): void {
     const capture = op === START_CAPTURE || op === STOP_CAPTURE;
-    const probes = op === START_PROBES || op === STOP_PROBES;
     const dnsCommand = op === 'dns' || op === 'dns-clear';
-    if (probes) this.probes.submitted(op);
     if (capture) {
       if (this.pending) this.resetCommands();
       this.requests.submitted(op);
@@ -3180,10 +3503,9 @@ struct Index {
       this.issued = cmd.issued;
       this.dnsPending = dnsCommand ? op : '';
       if (dnsCommand) this.dnsReply = '';
-      else if (!capture && !probes) this.reply = '等待扩展响应…';
+      else if (!capture) this.reply = '等待扩展响应…';
     } catch (_) {
       if (capture) this.requests.completed(false);
-      else if (probes) this.probes.completed(false);
       else if (dnsCommand) this.dnsReply = '无法提交 DNS 操作。';
       else this.reply = '无法提交请求。';
     }
@@ -3443,7 +3765,8 @@ struct Index {
         Text(this.titles[this.active === this.profileTab ? 4 : this.active]).fontFamily(BODY)
           .fontSize(18).fontWeight(FontWeight.Bold).fontColor(labelInk(this.pageCategory()))
       }.alignItems(HorizontalAlign.Start).margin({ right: 12 })
-      if (this.active === 1 && this.probes.enabled !== undefined && (this.probes.enabled || this.probes.eligible)) {
+      if (this.active === 1 && this.controlReady() && this.probes.enabled !== undefined &&
+        (this.probes.enabled || (this.probes.eligible && this.view?.guard !== 'blocked'))) {
         this.smallAction(this.probes.enabled ? '停止本次测速' : '定期测速', () => this.changeProbes())
       } else if (this.active === 2) {
         Text(this.view?.active === undefined ? '活动连接 / 未采样' : `${quantity(this.view?.active)} 个活动连接`)
@@ -5435,6 +5758,7 @@ struct Index {
       this.modulePage()
     } else {
       Column({ space: 12 }) {
+        EfAction({ label: '网络增强', onPress: () => this.openTools('网络增强') })
         if (this.localModules()) {
           SectionTitle({ title: '模块 / 改写', label: 'MODULES / REWRITE', category: 'ENHANCE' })
           Detail({ value: `${this.profileLabel()} │ 查看与管理本地模块、检查改写规则或试匹配地址。` })
@@ -5563,14 +5887,19 @@ struct Index {
   probePanel() {
     Column({ space: 10 }) {
       SectionTitle({ title: '定期测速', label: 'VPN HEALTH', category: 'SPEED' })
-      if (this.probes.enabled === undefined) {
-        Detail({ value: this.view ? '当前版本不支持定期测速。' : '默认关闭。连接 VPN 后可为本次连接授权。' })
+      if (!this.captureSession() || this.probes.enabled === undefined) {
+        Detail({ value: this.view ? '本次测速状态未确认，请等待 VPN 采样。' : '默认关闭。连接 VPN 后可为本次连接授权。' })
+      } else if (!this.view?.controlsAvailable) {
+        Detail({ value: this.probes.enabled ? '本次已开启。控制不可用，请断开 VPN 停止测速。' : '未开启。本次连接无法授权。' })
+      } else if (this.view?.guard === 'blocked') {
+        Detail({ value: '内核已阻断，不能开启测速。排除故障后请到「网络增强」解除阻断。' })
       } else if (!this.probes.enabled && !this.probes.eligible) {
         Detail({ value: '未开启。当前连接没有可测自动组。' })
       } else {
+        Detail({ value: this.probes.enabled ? '本次连接：自动组测速已开启' : '本次连接：自动组测速未开启' })
         Detail({ value: PROBE_NOTICE })
         EfAction({ label: this.probes.enabled ? '停止本次测速' : '仅本次连接开启测速', selected: this.probes.enabled === true,
-          actionEnabled: !this.pending && !this.vpnAction && !this.busy, onPress: () => this.changeProbes() })
+          actionEnabled: this.controlReady(), onPress: () => this.changeProbes() })
       }
       if (this.probes.message) { Detail({ value: this.probes.message }) }
     }.alignItems(HorizontalAlign.Start).panel()
@@ -6001,9 +6330,21 @@ struct Index {
   }
 
   @Builder
+  dnsReadback() {
+    Detail({ value: '当前 DNS：' + (this.captureSession() ? (this.view?.currentDns ?? '未确认') :
+      this.observedPhase === '未连接' && !this.vpnAction ? '未连接' : '未确认') })
+    if (this.dnsReady) {
+      Detail({ value: dnsSummary(this.captureSession() ? this.view?.currentDns : undefined, this.dns, this.savedPreview) })
+    } else {
+      Detail({ value: '已保存的 DNS 设置未确认。' })
+    }
+  }
+
+  @Builder
   dnsPanel() {
     Column({ space: 12 }) {
       SectionTitle({ title: '本机 DNS', label: 'LOCAL DNS', category: 'DNS' })
+      this.dnsReadback()
       Detail({ value: '增强 DNS 只决定解析方式。Fake-IP 返回虚拟地址，Redir-Host 返回解析地址。设置保存在本机，适用于所有配置。' })
       if (this.dnsLocked || this.view || this.vpnAction) {
         Detail({ value: 'VPN 运行中或状态未确认，断开后才能修改 DNS。' })
@@ -6122,8 +6463,12 @@ struct Index {
   @Builder
   overridePanel() {
     Column({ space: 12 }) {
-      SectionTitle({ title: '本机覆写', label: 'LOCAL OVERRIDES', category: 'SETTINGS' })
+      SectionTitle({ title: '嗅探与本机覆写', label: 'SNIFFING & OVERRIDES', category: 'SETTINGS' })
+      Detail({ value: '当前域名嗅探：' + (!this.captureSession() ?
+        (this.observedPhase === '未连接' && !this.vpnAction ? '未连接' : '未确认') :
+        this.view?.sniffEnabled === undefined ? '未确认' : this.view?.sniffEnabled ? '开' : '关') })
       if (this.dnsReady) {
+        Detail({ value: sniffSummary(this.captureSession() ? this.view?.sniffEnabled : undefined, this.dns, this.savedPreview) })
         Select(OVERRIDE_OPTIONS).menuStyle().selected(this.overrideIndex).value(OVERRIDES[this.overrideIndex].value)
           .width('100%').height(48).borderRadius(0).backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
           .accessibilityText('本机覆写设置项，' + OVERRIDES[this.overrideIndex].value)
@@ -6220,6 +6565,24 @@ struct Index {
   }
 
   @Builder
+  guardPanel() {
+    SectionTitle({ title: '内核故障阻断', label: 'KILL SWITCH', category: 'SETTINGS' })
+    if (this.guardReading() === GUARD_BLOCKED) {
+      this.homeNotice('阻断', GUARD_NOTICE, $r('app.color.ink'))
+    } else {
+      Detail({ value: '本次连接：' + this.guardReading() })
+    }
+    Detail({ value: GUARD_SCOPE })
+    if (this.captureSession() && this.view?.controlsAvailable && guardAction(this.view?.guard)) {
+      EfAction({ label: guardAction(this.view?.guard), actionEnabled: this.controlReady(),
+        onPress: () => this.reviewNetwork(guardOperation(this.view?.guard)) })
+    } else if (this.view) {
+      Detail({ value: '本次连接暂不可操作，请检查 VPN 状态。' })
+    }
+    if (this.guardMessage) { Detail({ value: this.guardMessage }) }
+  }
+
+  @Builder
   networkPanel() {
     Column({ space: 12 }) {
       Detail({ value: '系统 VPN 负责接管流量。增强 DNS、嗅探和本机证书可分别设置，不会自动发起接管。' })
@@ -6232,15 +6595,24 @@ struct Index {
         Span('虚拟网卡地址　').fontFamily(BODY)
         Span(`${TUN_V4} / ${TUN_V6}`).fontFamily(CODE)
       }.fontSize(14).fontColor($r('app.color.secondary'))
-      Detail({ value: '范围：整台设备（本应用除外）' })
-      this.vpnReadback()
+      Detail({ value: '接管整台设备（本应用除外）。鸿蒙不提供系统代理或仅本地端口模式。' })
+      Detail({ value: this.vpnReading() })
       EfAction({ label: this.switchLabel() + ' / 系统 VPN', actionEnabled: this.switchEnabled(),
         onPress: () => this.reviewVpn() })
       if (this.vpnError) { Detail({ value: this.vpnError }) }
       if (!this.disconnecting() && (!this.imported || this.sampleOnly)) {
         Detail({ value: '接管需先导入有效配置。' })
       }
-      EfAction({ label: 'DNS 状态与配置', onPress: () => { this.showTools = false; this.openPolicy('dns'); } })
+      Divider().color($r('app.color.outline'))
+      this.guardPanel()
+      Divider().color($r('app.color.outline'))
+      SectionTitle({ title: 'DNS 设置', label: 'DNS SETTINGS', category: 'DNS' })
+      this.dnsReadback()
+      EfAction({ label: 'DNS 状态与配置', onPress: () => {
+        this.showTools = false;
+        if (this.dnsReady) this.readAdvanced(0);
+        this.openPolicy('dns');
+      } })
       this.overridePanel()
       this.certificatePanel()
     }.width('100%').alignItems(HorizontalAlign.Start)
@@ -6249,6 +6621,27 @@ struct Index {
   @Builder
   tests() {
     Column({ space: 16 }) {
+      if (this.view?.guard === 'blocked') {
+        Detail({ value: '内核已阻断，主动测试不可用。排除故障后请到「网络增强」解除阻断。' })
+      } else {
+        MeasurementPanel({ session: this.view?.controlsAvailable ? this.captureSession() : '', hiddenEpoch: this.hiddenEpoch,
+          nodes: (): Member[] => this.view ? matchingNodes(this.view, '', false, '', false) : [],
+          current: (refresh: boolean): string => {
+            if (!this.showTools || this.toolPage !== '测试') return '';
+            if (refresh) this.refresh();
+            if (!this.view?.controlsAvailable || this.view.guard === 'blocked') return '';
+            return this.captureSession();
+          } })
+      }
+      Column({ space: 10 }) {
+        SectionTitle({ title: '路径与规则命中', label: 'ROUTE TRACE', category: 'TRACE' })
+        Detail({ value: !this.view ? '连接 VPN 后可查实际连接。未连接时可使用下方离线模拟。' : !this.view.paths ?
+          '当前系统或内核未提供逐跳探测权限或能力。可查看连接建立时的规则与出站链，不等同于逐跳路径。' :
+          '在节点详情中查看已采样的网络路径。加密隧道内的中间跳不可见。' })
+        EfAction({ label: '节点路径与出口', onPress: () => { this.showTools = false; this.openPolicy('nodes'); } })
+        EfAction({ label: '查看规则命中统计', onPress: () => { this.showTools = false; this.openPolicy('rules'); } })
+        EfAction({ label: '查看实际连接与命中链', onPress: () => { this.showTools = false; this.drillRule(-1); } })
+      }.alignItems(HorizontalAlign.Start).panel()
       Column({ space: 12 }) {
         SectionTitle({ title: '离线 TCP 路由模拟', label: 'OFFLINE TCP ROUTE SIMULATION', category: 'TRACE' })
         Detail({ value: this.imported ? '使用配置默认成员模拟，不含临时和已保存的选择。' : '请先在「配置」导入文件。' })
@@ -6260,7 +6653,7 @@ struct Index {
         EfAction({ label: '模拟路由', actionEnabled: this.imported && this.host.trim().length > 0,
           primary: true, onPress: () => this.trace() })
         if (this.decision) {
-          Text(this.decision).fontFamily(CODE).fontSize(14).fontColor($r('app.color.ink')).width('100%')
+          Text(this.decision).fontFamily(CODE).fontSize(14).fontColor($r('app.color.ink')).width('100%').privacySensitive(true)
         }
       }.alignItems(HorizontalAlign.Start).panel()
       this.probePanel()
@@ -6406,7 +6799,7 @@ struct Index {
     }.width('100%').height('100%').backgroundColor($r('app.color.launch_bg'))
       .bindSheet($$this.showTools, this.settingsSheet(), {
         height: SheetSize.LARGE, showClose: false, dragBar: true, backgroundColor: $r('app.color.launch_bg'),
-        onDisappear: () => { this.resetCertificate(); this.showTools = false; }
+        onDisappear: () => { this.cancelNetwork(); this.resetCertificate(); this.showTools = false; }
       })
   }
 }

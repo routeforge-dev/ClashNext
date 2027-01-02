@@ -8,6 +8,8 @@ use url::{Host, Url};
 
 const LIMIT: usize = 4 * 1024 * 1024;
 
+pub(crate) mod share;
+
 fn decode64(s: &str) -> Option<String> {
     [
         &b64::STANDARD,
@@ -42,6 +44,16 @@ fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
             .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
     {
         return None;
+    }
+    if let Some(data) = line.strip_prefix("ssr://") { return share::ssr(data, index); }
+    // Legacy Shadowsocks encodes method:password@host:port as one field.
+    if let Some(data) = line.strip_prefix("ss://").filter(|s| !s.split('#').next().unwrap_or("").contains('@')) {
+        let (data, fragment) = data.split_once('#').map_or((data, ""), |(body, _)| (body, &data[body.len()..]));
+        let text = zeroize::Zeroizing::new(decode64(data)?);
+        let (login, host) = text.rsplit_once('@')?;
+        if !login.contains(':') || host.contains(['#', '?', '/']) { return None; }
+        let encoded = b64::URL_SAFE_NO_PAD.encode(login);
+        return link(&format!("ss://{encoded}@{host}{fragment}"), index, converting);
     }
     if let Some(data) = line.strip_prefix("vmess://").filter(|s| !s.contains('@')) {
         let v: serde_json::Value = serde_json::from_str(&decode64(data)?).ok()?;
@@ -113,7 +125,7 @@ fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
         return None;
     }
     let kind = match url.scheme() {
-        "ss" | "trojan" | "socks5" | "juicity" | "vless" | "vmess" | "hysteria2" | "tuic" => {
+        "ss" | "trojan" | "socks4" | "socks4a" | "socks5" | "juicity" | "vless" | "vmess" | "hysteria2" | "tuic" | "anytls" => {
             url.scheme()
         }
         "hy2" => "hysteria2",
@@ -131,35 +143,12 @@ fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
         None => format!("node-{}", index + 1),
     };
     let mut m = Mapping::new();
-    let mut put = |k: &str, v: Value| {
-        m.insert(Value::from(k), v);
-    };
-    put("name", name.into());
-    put("type", kind.into());
-    put("server", host.into());
-    put("port", port.into());
-    if kind != "juicity" {
-        let mut seen = std::collections::HashSet::new();
-        for (key, value) in url.query_pairs() {
-            if !seen.insert(key.clone()) {
-                return None;
-            }
-            match (key.as_ref(), value.as_ref()) {
-                ("security", "tls") => put("tls", true.into()),
-                ("security" | "encryption", "none")
-                | ("type", "tcp")
-                | ("allowInsecure" | "insecure", "0" | "false") => (),
-                ("sni" | "flow" | "obfs" | "obfs-password", s) => put(&key, s.into()),
-                ("congestion_control", s) => put("congestion-controller", s.into()),
-                ("udp_relay_mode", s) => put("udp-relay-mode", s.into()),
-                ("alpn", s) => put(
-                    "alpn",
-                    Value::Sequence(s.split(',').map(Value::from).collect()),
-                ),
-                _ => return None,
-            }
-        }
-    }
+    m.insert("name".into(), name.into());
+    m.insert("type".into(), kind.into());
+    m.insert("server".into(), host.into());
+    m.insert("port".into(), port.into());
+    if let Some(query) = url.query().filter(|s| !s.is_empty()) { share::query(kind, query, &mut m)?; }
+    let mut put = |k: &str, v: Value| { m.insert(Value::from(k), v); };
     let user = decoded(url.username())?;
     let pass = url.password().map(decoded);
     match kind {
@@ -186,7 +175,7 @@ fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
             }
             put("uuid", user.into());
         }
-        "trojan" | "hysteria2" => {
+        "trojan" | "hysteria2" | "anytls" => {
             if pass.is_some() || user.is_empty() {
                 return None;
             }
@@ -199,24 +188,6 @@ fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
             }
             put("uuid", user.into());
             put("password", password.into());
-            let mut seen = std::collections::HashSet::new();
-            if let Some(query) = url.query() {
-                for pair in query.split('&') {
-                    let (key, value) = pair.split_once('=')?;
-                    let key = decoded(key)?;
-                    let value = decoded(value)?;
-                    if value.is_empty() || !seen.insert(key.clone()) {
-                        return None;
-                    }
-                    match key.as_str() {
-                        "congestion_control" => put("congestion-controller", value.into()),
-                        "sni" => put("sni", value.into()),
-                        "pinned_certchain_sha256" => put("pinned-certchain-sha256", value.into()),
-                        "allow_insecure" if matches!(value.as_str(), "0" | "false") => (),
-                        _ => return None,
-                    }
-                }
-            }
         }
         _ => {
             if !user.is_empty() {
@@ -304,6 +275,42 @@ mod tests {
         );
         assert!(nodes[1].tls.as_ref().unwrap().enabled);
         assert_eq!(nodes[1].port, 443);
+    }
+
+    #[test]
+    fn share_links_round_trip_without_credential_or_transport_loss() {
+        use crate::node_list::{Conversion, Target};
+        let legacy = b64::STANDARD.encode("aes-128-gcm:test:@value@[2001:db8::1]:443");
+        let ssr = b64::URL_SAFE_NO_PAD.encode("ssr.test:8388:origin:aes-128-cfb:plain:dGVzdA/?remarks=c3Ny");
+        let list = format!("ss://{legacy}#East%20One\nssr://{ssr}\n\
+            socks4a://guest@s.test:1080#A\nsocks5://user:fixture%40%23%2F@s.test:1080#B\n\
+            https://user:pass@web.test#C\nanytls://fixture@tls.test:443?sni=cert.test#D\n\
+            vless://aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa@host.test:443?type=ws&host=ws.test&path=%2Fx%3Fa%3D1%2Bb&security=tls&sni=s.test&alpn=h2%2Chttp%2F1.1#E\n\
+            trojan://pass@secure.test:443?type=grpc&serviceName=fixture%2Bservice#F\n\
+            hysteria2://pass@hy.test:443?obfs=salamander&obfs-password=test%2Btest#G\n\
+            tuic://aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:pass@tuic.test:443?congestion_control=bbr&udp_relay_mode=native#H\n\
+            vmess://aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa@vm.test:443?type=ws&path=%2Fx&security=tls#I");
+        for (i, line) in list.lines().enumerate() {
+            let result = Conversion::new(None, None, false).unwrap()
+                .add(crate::model::ProxyProviderFormat::UriList, line)
+                .and_then(|job| job.finish(Target::UriList, false))
+                .unwrap_or_else(|e| panic!("case {i}: {e}"));
+            assert_eq!(result.nodes, 1);
+            assert!(import_subscription(&result.document).unwrap() == import_subscription(line).unwrap());
+        }
+        let nodes = import_subscription(&list).unwrap();
+        assert!(matches!(&nodes[6].settings, OutboundSettings::Vless {
+            transport: crate::model::TransportOpts::Ws { path, headers, .. }, ..
+        } if path == "/x?a=1+b" && headers.get("Host").is_some_and(|v| v == "ws.test")));
+        assert!(matches!(&nodes[0].settings, OutboundSettings::Shadowsocks { password, .. } if password == "test:@value"));
+    }
+
+    #[test]
+    fn rejects_duplicate_malformed_or_inapplicable_share_fields() {
+        for bad in ["type=ws&type=tcp", "type=ws&path=%ZZ", "type=ws&path=%FF", "type=tcp&path=%2Fx",
+                    "type=grpc&mode=multi", "security=none", "allowInsecure=1", "sni=a&%73ni=b"] {
+            assert!(import_subscription(&format!("trojan://private@invalid.test:443?{bad}#n")).is_err());
+        }
     }
 
     #[test]

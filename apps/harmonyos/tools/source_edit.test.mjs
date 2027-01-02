@@ -21,6 +21,7 @@ import { PreferenceCloud, SyncTarget } from '../entry/src/main/ets/PreferenceClo
 import { BackupDocuments, PreferenceDocuments } from '../entry/src/main/ets/BackupDocuments.ts';
 import { certificateCurrent, LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
 import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
+import { guardAction, guardOperation } from '../entry/src/main/ets/NetworkControls.ts';
 import { checkAddress, SubscriptionBody, SUBSCRIPTION_LIMIT, REFRESH_INTERVAL, Subscriptions } from '../entry/src/main/ets/Subscriptions.ts';
 import { captureState, RequestInspector, requestDetail, requestReply, requestStatus,
   START_CAPTURE, STOP_CAPTURE } from '../entry/src/main/ets/RequestCapture.ts';
@@ -426,6 +427,27 @@ function guardHeartbeat(fields, schema_version = 3) {
   view.startedAt = sampledAt - 1000;
   return JSON.parse(JSON.stringify(view));
 }
+
+test('CN55-56-76-HARMONYOS interaction: only a blocked guard offers reset; no pool inference or unsafe DNS text', () => {
+  assert.equal(guardOperation('blocked'), 'reset');
+  assert.equal(guardAction('blocked'), '解除阻断并保留待命');
+  assert.equal(guardOperation('armed'), 'disarm');
+  assert.equal(guardOperation('off'), 'arm');
+  assert.equal(guardOperation(undefined), '');
+  const fake_ip_pool = { used: 1, capacity: 16 };
+  for (const dns_mode of [null, undefined, 1, 'invalid-private-value', ['fake-ip']]) {
+    const view = guardHeartbeat({ dns_mode, fake_ip_pool, sniff_enabled: 'true' });
+    assert.equal(view.currentDns, undefined);
+    assert.equal(view.sniffEnabled, undefined);
+    assert.ok(!JSON.stringify(view).includes('invalid-private-value'));
+  }
+  assert.equal(guardHeartbeat({ dns_mode: 'redir-host', fake_ip_pool }).currentDns, 'Redir-Host');
+  assert.equal(guardHeartbeat({ dns_mode: 'fake-ip' }).currentDns, 'Fake-IP');
+  assert.equal(guardHeartbeat({ dns_enabled: false, dns_mode: 'fake-ip' }).currentDns, '未启用');
+  const detached = guardHeartbeat({ tun_active: false, dns_mode: 'fake-ip', sniff_enabled: true });
+  assert.equal(detached.currentDns, undefined);
+  assert.equal(detached.sniffEnabled, undefined);
+});
 
 test('CN26-37-39-HARMONYOS VPN projection: two strict booleans, DIRECT blocked despite a listening port', () => {
   for (const schema of [2, 3]) {

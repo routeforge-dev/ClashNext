@@ -55,12 +55,15 @@ pub(crate) enum Action {
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum ListSource { UriList, Clash, SurgeList, Singbox, Auto }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum ListTarget { Clash, Singbox, UriList, SurgeList }
+
 #[derive(clap::Args)]
 pub(crate) struct ListJob {
     #[arg(long, value_enum)]
     pub from: ListSource,
     #[arg(long, value_enum)]
-    pub to: super::OutputFormat,
+    pub to: ListTarget,
     /// Repeat in merge order. Use --from auto to detect each file independently.
     #[arg(long, required = true)]
     pub input: Vec<PathBuf>,
@@ -110,8 +113,10 @@ impl ListJob {
             ListSource::Auto => Source::Auto,
         };
         let target = match self.to {
-            super::OutputFormat::Clash => Target::Clash,
-            super::OutputFormat::Singbox => Target::SingBox,
+            ListTarget::Clash => Target::Clash,
+            ListTarget::Singbox => Target::SingBox,
+            ListTarget::UriList => Target::UriList,
+            ListTarget::SurgeList => Target::SurgeList,
         };
         let mut conversion = Conversion::new(self.filter.as_deref(), self.exclude.as_deref(), self.deduplicate)
             .map_err(|e| e.to_string())?;

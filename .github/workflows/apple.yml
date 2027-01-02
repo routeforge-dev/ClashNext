@@ -120,8 +120,8 @@ jobs:
             CN_RUST_LIB_DIR="$PWD/target/$APPLE_TARGET/debug" test || result=$?
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Menu.xcresult" --output-path "$RUNNER_TEMP/menu-frames"
           mkdir -p "$RUNNER_TEMP/macos-screens"
-          # The DNS lab is isolated: only retain these named test surfaces, never packet files.
-          for view in groups Redir-Host consent Fake-IP; do
+          # Only named isolated or disconnected test surfaces, never live targets or packet files.
+          for view in groups Redir-Host consent Fake-IP measure-offline; do
             png=$(jq -er --arg prefix "DNS-lab-${view}_" '
               [.[].attachments[] | select(.suggestedHumanReadableName | startswith($prefix)) | .exportedFileName]
               | if length == 1 then .[0] else "" end' "$RUNNER_TEMP/menu-frames/manifest.json")
