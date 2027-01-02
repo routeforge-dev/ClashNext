@@ -970,6 +970,12 @@ impl ProxyRuntime {
     pub fn on_memory_warning(&self) -> usize {
         self.revoke_measurements();
         self.revoke_packet_capture();
+        self.trim_runtime_caches()
+    }
+
+    // The TUN queue has already revoked grants synchronously. Its delayed
+    // cache trim must not revoke a new grant issued since that notification.
+    pub(crate) fn trim_runtime_caches(&self) -> usize {
         let dns_evicted = self
             .dns
             .read()
