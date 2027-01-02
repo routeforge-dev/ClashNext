@@ -888,7 +888,25 @@ expect_text SHA256 保留当前配置 CNRB
 click_label 保留当前配置 0 138 确认切换
 expect_text 当前配置 已确认切换
 click_label 移除订阅
-expect_text 私有副本
+# OCR can read 私 as 秘. Verify the complete question and both actions on
+# the real decision row, using the shipped face instead of fuzzy text.
+expect_text 移除此订阅
+/usr/bin/python3 - "$work/page.png" <<'PY'
+from PIL import Image, ImageChops
+from ci.overview import verify_caption
+import sys
+with Image.open(sys.argv[1]) as shot:
+    page = shot.convert('RGB')
+    body = page.crop((116, 0, page.width, page.height - 60))
+    mask = ImageChops.subtract(body.getchannel('G'), body.getchannel('B')).point(lambda d: 255 if d > 150 else 0)
+    left, top, right, bottom = mask.getbbox()
+    assert 95 <= right - left <= 104 and 36 <= bottom - top <= 44
+    y = (top + bottom) // 2
+    start = left - 110
+    verify_caption(body.crop((start-1, y-47, start+131, y-25)), 'ffffff', '移除此订阅和私有副本', 13)
+    verify_caption(body.crop((start+14, y-11, start+73, y+11)), 'eceae2', '取消移除', 14)
+    verify_caption(body.crop((left+14, y-11, left+73, y+11)), 'e5df19', '确认移除', 14)
+PY
 review_action 确认移除
 # OCR joins the start of the receipt to the adjacent navigation button.
 # Verify its session outcome, the missing row and the actual cache removal.
