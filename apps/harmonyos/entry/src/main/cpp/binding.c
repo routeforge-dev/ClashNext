@@ -561,6 +561,17 @@ static void dns_complete(napi_env env, napi_status status, void *data) {
     free(job);
 }
 
+// Taskpool only. The lab creates its own isolated engine, never a pump handle.
+static napi_value dns_lab(napi_env env, napi_callback_info info) {
+    napi_value args[3];
+    size_t count = 3;
+    bool fake_ip, capture;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 2 ||
+        napi_get_value_bool(env, args[0], &fake_ip) != napi_ok ||
+        napi_get_value_bool(env, args[1], &capture) != napi_ok) return error(env, "Invalid DNS lab request");
+    return owned_json(env, cn_dns_lab_json(fake_ip ? 1u : 0u, capture ? 1u : 0u));
+}
+
 static napi_value clear_dns_cache(napi_env env, napi_callback_info info) {
     (void)info;
     napi_value result;
@@ -634,6 +645,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "selectGroup", .method = select_group },
         { .utf8name = "traceConnection", .method = trace_connection },
         { .utf8name = "dnsQuery", .method = dns_query },
+        { .utf8name = "dnsLab", .method = dns_lab },
         { .utf8name = "clearDnsCache", .method = clear_dns_cache },
         { .utf8name = "stop", .method = stop },
     };

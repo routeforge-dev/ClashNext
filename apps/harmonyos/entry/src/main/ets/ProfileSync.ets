@@ -38,11 +38,18 @@ export function nodeListWorker(request: string, expected: string): NodeReply {
 }
 
 @Concurrent
-export function writeNodesWorker(uri: string, name: string, document: string, size: number): void {
+export function dnsLabWorker(fakeIp: boolean, capture: boolean): string {
+  if (taskpool.Task.isCanceled()) throw new Error('cancelled');
+  return core.dnsLab(fakeIp, capture);
+}
+
+// The same exclusive directory-relative publication works for text and binary documents.
+@Concurrent
+export function writeNewFileWorker(uri: string, name: string, document: string | ArrayBuffer, size: number): void {
   if (!uri.startsWith('file://')) throw new Error('invalid folder');
   const directory = fs.openSync(uri, fs.OpenMode.READ_ONLY);
   try {
-    const bytes = encodeText(document);
+    const bytes = typeof document === 'string' ? encodeText(document) : document;
     try {
       if (bytes.byteLength !== size || taskpool.Task.isCanceled()) throw new Error('invalid document');
       core.publishNodes(directory.fd, name, bytes);

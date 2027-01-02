@@ -26,13 +26,14 @@ import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETT
   PREFERENCE_FIELDS, PreferenceField, preferenceSelection, PreferenceState,
   launchFailure, LOG_LEVELS, logLevelLabel, OVERRIDES, OverrideField, SettingsPreview, vpnBlockMessage, vpnObservation } from '../DnsSettings';
 import { DnsRequest } from '../DnsQuery';
+import { DnsLab, DnsLabView } from '../DnsLab';
 import { READ_CAPTURE, REQUEST_REPLY, RequestInspector, RequestReply, RequestSample, START_CAPTURE, STOP_CAPTURE,
   requestDetail, requestStatus } from '../RequestCapture';
 import taskpool from '@ohos.taskpool';
 import systemDateTime from '@ohos.systemDateTime';
 import { backupWorker, certificateWorker, PrivateSyncFiles, readBackupWorker, remoteModuleWorker, rewriteWorker,
   PreferenceFile, preferenceSyncWorker, readPreferenceWorker, syncWorker, writeBackupWorker,
-  nodeListWorker, readNodesWorker, writeNodesWorker } from '../ProfileSync';
+  dnsLabWorker, nodeListWorker, readNodesWorker, writeNewFileWorker } from '../ProfileSync';
 import { CloudInput, CloudReview, PreferenceCloud, SyncTarget } from '../PreferenceCloud';
 import { BackupDocuments, BackupReview, BackupSource, PreferenceDocuments, PreferenceReview } from '../BackupDocuments';
 import { SyncCredentials, SyncOutcome, SyncSlot } from '../SyncSlot';
@@ -410,6 +411,102 @@ struct EfAction {
   }
 }
 
+@Component
+struct DnsLabPanel {
+  @Prop @Watch('inactive') hiddenEpoch: number = 0;
+  @StorageLink('backupBlur') @Watch('inactive') blurEpoch: number = 0;
+  @State result: DnsLabView = new DnsLabView();
+  private closed: boolean = false;
+  private lab: DnsLab = new DnsLab((view: DnsLabView) => { if (!this.closed) this.result = view; });
+  private task?: taskpool.Task;
+  private picking: boolean = false;
+
+  private inactive(): void {
+    // Presenting the system folder picker can itself hide the page.
+    if (!this.picking) this.clear();
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true;
+    this.clear();
+  }
+
+  private clear(): void {
+    this.lab.clear();
+    if (this.task) {
+      // The epoch also rejects replies from a native call already in flight.
+      try { taskpool.cancel(this.task); } catch { /* Already finished. */ }
+      this.task = undefined;
+    }
+  }
+
+  private async execute(task: taskpool.Task): Promise<Object> {
+    this.task = task;
+    try {
+      return await taskpool.execute(task);
+    } finally {
+      if (this.task === task) this.task = undefined;
+    }
+  }
+
+  private test(capture: boolean): void {
+    this.lab.run(capture, async (fakeIp: boolean, record: boolean): Promise<string> => {
+      return await this.execute(new taskpool.Task(dnsLabWorker, fakeIp, record)) as string;
+    });
+  }
+
+  private save(): void {
+    this.lab.save(async (): Promise<string> => {
+      this.picking = true;
+      try {
+        const chooser = new picker.DocumentViewPicker(getContext(this) as common.UIAbilityContext);
+        const selection = await chooser.select({ maxSelectNumber: 1, selectMode: picker.DocumentSelectMode.FOLDER });
+        return selection.length === 1 ? selection[0] : '';
+      } finally {
+        this.picking = false;
+      }
+    }, async (folder: string, name: string, bytes: ArrayBuffer): Promise<void> => {
+      await this.execute(new taskpool.Task(writeNewFileWorker, folder, name, bytes, bytes.byteLength));
+    });
+  }
+
+  @Builder
+  mode(label: string, fakeIp: boolean) {
+    EfAction({ label: label, selected: this.result.fakeIp === fakeIp,
+      actionEnabled: !this.result.testing && !this.result.saving,
+      onPress: () => { if (this.result.fakeIp !== fakeIp) this.lab.clear(fakeIp); } }).layoutWeight(1)
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      SectionTitle({ title: '测试与抓包', label: 'DNS TEST / CAPTURE', category: 'DNS' })
+      Detail({ value: '仅在应用内的隔离 TUN 中自测 dns-lab.test。无需连接 VPN，不读取或更改当前配置，不测试实际出口。' })
+      Row({ space: 6 }) {
+        this.mode('Redir-Host', false)
+        this.mode('Fake-IP', true)
+      }.width('100%')
+      Detail({ value: this.result.fakeIp ? 'Fake-IP 返回虚拟映射地址。' : 'Redir-Host 返回本地测试记录的地址。' })
+      EfAction({ label: this.result.testing ? '自测中…' : '开始测试（不抓包）', primary: true,
+        actionEnabled: !this.result.testing && !this.result.saving, onPress: () => this.test(false) })
+      EfAction({ label: '同意抓取本次 DNS 问答并测试', actionEnabled: !this.result.testing && !this.result.saving,
+        onPress: () => this.test(true) })
+      if (this.result.message) {
+        Detail({ value: this.result.message })
+      }
+      if (this.result.summary) {
+        Text(this.result.summary).fontFamily(DISPLAY).fontSize(16).fontColor($r('app.color.ink'))
+          .width('100%').padding(12).backgroundColor($r('app.color.tint'))
+      }
+      if (this.result.exportable) {
+        EfAction({ label: '另存 PCAP 到新文件…', onPress: () => this.save() })
+      }
+      if (!this.result.saving && this.result.message) {
+        EfAction({ label: this.result.testing ? '取消测试' : '清除结果与抓包', onPress: () => this.clear() })
+      }
+    }.alignItems(HorizontalAlign.Start).panel()
+  }
+}
+
 interface ListFormat extends SelectOption {
   value: string;
   code: string;
@@ -514,7 +611,7 @@ struct NodeConverter {
       const message = confirm ? await this.lists.confirm(this.options, (): Promise<string> => this.pick(true), convert,
         async (folder: string, name: string, document: string, bytes: number): Promise<void> => {
           this.notice = '正在写入新文件…';
-          const task = new taskpool.Task(writeNodesWorker, folder, name, document, bytes);
+          const task = new taskpool.Task(writeNewFileWorker, folder, name, document, bytes);
           this.writing = task;
           await taskpool.execute(task);
         }) : await this.lists.preview(this.options, convert);
@@ -653,6 +750,7 @@ const OVERRIDE_OPTIONS = OVERRIDES.map((field: OverrideField): SelectOption => {
 const LEVEL_OPTIONS = LOG_LEVELS.map((level: string): SelectOption => { return { value: logLevelLabel(level) }; });
 
 const DNS_FIELDS: DnsField[] = [
+  { value: 'DNS 解析模式', key: 'dns.enhanced-mode', hint: '' },
   { value: '主机映射', key: 'hosts', hint: '每行一组：example.org = 127.0.0.1' },
   { value: '直连上游', key: 'dns.direct-nameserver', hint: '每行一个上游地址' },
   { value: '引导上游', key: 'dns.default-nameserver', hint: '每行一个 IP 地址' },
@@ -662,8 +760,7 @@ const DNS_FIELDS: DnsField[] = [
   { value: 'Fake-IP 排除域名', key: 'dns.fake-ip-filter', hint: '每行一个域名或匹配规则' },
   { value: '本机监听', key: 'dns.listen', hint: '仅限回环，例如 127.0.0.1:1053' },
   { value: '排除单段主机名', key: 'dns.x-clashnext-exclude-simple-hostnames', hint: '' },
-  { value: '启用 DNS', key: 'dns.enable', hint: '' },
-  { value: 'DNS 解析模式', key: 'dns.enhanced-mode', hint: '' }
+  { value: '启用 DNS', key: 'dns.enable', hint: '' }
 ];
 
 @Entry
@@ -689,6 +786,7 @@ struct Index {
   private requestScroller: Scroller = new Scroller();
   @State today: string = dateLabel(new Date());
   @State toolTab: boolean = false;
+  @State traceFirst: boolean = false;
   @State policyPage: string = 'groups';
   @StorageProp('fontScale') fontScale: number = 1;
   @State preferredGrid: boolean | null = null;
@@ -847,7 +945,7 @@ struct Index {
   @State subscriptionInput: string = '';
   @State subscriptionMessage: string = '';
   @State converting: boolean = false;
-  @State nodeHidden: number = 0;
+  @State hiddenEpoch: number = 0;
 
   onBackPress(): boolean {
     if (!this.converting) return false;
@@ -914,7 +1012,7 @@ struct Index {
   }
 
   onPageHide(): void {
-    if (this.converting) this.nodeHidden++;
+    if (this.converting || this.showTools) this.hiddenEpoch++;
     this.hideSubscriptions();
     this.clearRequests();
     this.resetCertificate();
@@ -1523,12 +1621,13 @@ struct Index {
     return applyStatus(this.savedPreview, this.view, !!this.vpnError);
   }
 
-  private openTools(tools: boolean = false): void {
+  private openTools(tools: boolean = false, traceFirst: boolean = false): void {
     this.blurPreferences();
     this.refresh();
+    this.traceFirst = traceFirst;
     this.toolTab = tools;
     this.showTools = true;
-    this.loadPreferences();
+    this.loadPreferences(true);
   }
 
   private loadPreferences(preserveDraft: boolean = false): void {
@@ -3802,7 +3901,7 @@ struct Index {
         Row({ space: 8 }) {
           SectionTitle({ label: 'ROUTE EXPLAIN', category: 'TRACE', title: '这条请求怎么走' }).layoutWeight(1)
           Button('追踪其他地址', { type: ButtonType.Normal }).fontFamily(BODY).fontColor($r('app.color.trace_text')).fontSize(13)
-            .backgroundColor(Color.Transparent).constraintSize({ minHeight: 48 }).onClick(() => this.openTools(true))
+            .backgroundColor(Color.Transparent).constraintSize({ minHeight: 48 }).onClick(() => this.openTools(true, true))
         }.width('100%').border({ width: { bottom: 1 }, color: $r('app.color.ink') })
         if (this.view && this.view.connections.length) {
           this.routeSummary(this.view.connections[0])
@@ -4437,6 +4536,7 @@ struct Index {
   policyContents() {
     Column({ space: 8 }) {
       if (this.policyPage === 'dns') {
+        EfAction({ label: '测试与抓包 / 本地 DNS 自测', onPress: () => this.openTools(true) })
         ForEach([this.traffic.matrix], (matrix: DnsMatrix) => { this.dnsStats(matrix) })
         this.dnsLookup()
         this.dnsPanel()
@@ -5714,9 +5814,13 @@ struct Index {
   dnsPanel() {
     Column({ space: 12 }) {
       SectionTitle({ title: '本机 DNS', label: 'LOCAL DNS', category: 'DNS' })
-      Detail({ value: '适用于所有配置，仅保存在本机，不随订阅同步。' })
+      Detail({ value: '增强 DNS 只决定解析方式。Fake-IP 返回虚拟地址，Redir-Host 返回解析地址。设置保存在本机，适用于所有配置。' })
       if (this.dnsLocked || this.view || this.vpnAction) {
         Detail({ value: 'VPN 运行中或状态未确认，断开后才能修改 DNS。' })
+      }
+      if (this.dnsReady) {
+        this.advancedDns()
+        Divider().color($r('app.color.outline'))
       }
       Text('节点 IPv6').fontFamily(BODY).fontColor($r('app.color.nodes_text'))
       Row({ space: 6 }) {
@@ -5749,7 +5853,6 @@ struct Index {
         Detail({ value: (this.dns.upstreams ? '上游：本机自定义' : '上游：跟随配置') +
           (this.dns.upstreams && !this.dns.upstreamDraft() ? ' / 已隐藏地址，保存将替换所有上游' : '') +
           (this.dnsDraft !== this.dns.upstreamDraft() ? ' / 输入尚未保存' : '') })
-        this.advancedDns()
       }
       if (this.dnsMessage) { Detail({ value: this.dnsMessage }) }
       if (this.dnsMessage === SETTINGS_CONFLICT) {
@@ -5913,6 +6016,9 @@ struct Index {
   @Builder
   settingsPanel() {
     Column({ space: 12 }) {
+      SectionTitle({ title: '普通功能', label: 'BASIC FEATURES', category: 'POLICY' })
+      Detail({ value: '路由模式决定流量走哪条路径。切换规则、全局或直连不会开启或关闭 VPN。' })
+      this.routingPanel()
       SectionTitle({ title: '外观与版本', label: 'APPEARANCE', category: 'SETTINGS' })
       Row() {
         this.themeOption('浅色', 'light')
@@ -5923,6 +6029,14 @@ struct Index {
         Text('版本').fontFamily(BODY).fontSize(14).fontColor($r('app.color.ink')).layoutWeight(1)
         Text(this.version).fontSize(14).fontFamily(DISPLAY).fontColor($r('app.color.ink'))
       }.width('100%').padding(12).backgroundColor($r('app.color.tint'))
+      Divider().color($r('app.color.outline'))
+      SectionTitle({ title: '增强功能', label: 'ENHANCED FEATURES', category: 'ENHANCE' })
+      Detail({ value: '系统 VPN 负责接管流量。增强 DNS、嗅探和本机证书可分别设置，不会自动发起接管。' })
+      EfAction({ label: '测试与抓包 / 本地 DNS 自测', onPress: () => {
+        this.traceFirst = false;
+        this.toolTab = true;
+        this.settingsScroller.scrollEdge(Edge.Top);
+      } })
       SectionTitle({ title: '接管方式', label: 'TAKEOVER', category: 'SETTINGS' })
       Row() {
         Text('系统 VPN').fontFamily(BODY).fontColor($r('app.color.ink')).layoutWeight(1)
@@ -5934,7 +6048,12 @@ struct Index {
       }.fontSize(14).fontColor($r('app.color.secondary'))
       Detail({ value: '范围：整台设备（本应用除外）' })
       this.vpnReadback()
-      this.routingPanel()
+      EfAction({ label: this.switchLabel() + ' / 系统 VPN', actionEnabled: this.switchEnabled(),
+        onPress: () => this.reviewVpn() })
+      if (this.vpnError) { Detail({ value: this.vpnError }) }
+      if (!this.disconnecting() && (!this.imported || this.sampleOnly)) {
+        Detail({ value: '接管需先导入有效配置。本地 DNS 自测无需配置。' })
+      }
       this.dnsPanel()
       this.overridePanel()
       this.certificatePanel()
@@ -5944,6 +6063,7 @@ struct Index {
   @Builder
   tools() {
     Column({ space: 16 }) {
+      if (!this.traceFirst) { DnsLabPanel({ hiddenEpoch: this.hiddenEpoch }) }
       Column({ space: 12 }) {
         SectionTitle({ title: '离线 TCP 路由模拟', label: 'OFFLINE TCP ROUTE SIMULATION', category: 'TRACE' })
         Detail({ value: this.imported ? '使用配置默认成员模拟，不含临时和已保存的选择。' : '请先在「配置」导入文件。' })
@@ -5958,6 +6078,7 @@ struct Index {
           Text(this.decision).fontFamily(CODE).fontSize(14).fontColor($r('app.color.ink')).width('100%')
         }
       }.alignItems(HorizontalAlign.Start).panel()
+      if (this.traceFirst) { DnsLabPanel({ hiddenEpoch: this.hiddenEpoch }) }
       this.probePanel()
       this.dnsLookup()
       Column({ space: 8 }) {
@@ -6038,7 +6159,7 @@ struct Index {
         TabContent() {
           if (this.converting) {
             Scroll() {
-              NodeConverter({ hiddenEpoch: this.nodeHidden, close: () => { this.converting = false; } })
+              NodeConverter({ hiddenEpoch: this.hiddenEpoch, close: () => { this.converting = false; } })
             }.align(Alignment.Top)
           } else if (this.editing) {
             this.sourceEditor()

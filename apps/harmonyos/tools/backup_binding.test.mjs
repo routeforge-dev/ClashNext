@@ -9,6 +9,7 @@ import test from 'node:test';
 import { BackupDocuments, PreferenceDocuments } from '../entry/src/main/ets/BackupDocuments.ts';
 import { guardStatus, kernelGuard } from '../entry/src/main/ets/ConnectionState.ts';
 import { DnsSettings, preferenceSelection, PreferenceState } from '../entry/src/main/ets/DnsSettings.ts';
+import { DnsLab } from '../entry/src/main/ets/DnsLab.ts';
 import { ProfileSession } from '../entry/src/main/ets/SourceEdit.ts';
 import { NodeLists, NodeOptions } from '../entry/src/main/ets/NodeLists.ts';
 
@@ -184,6 +185,144 @@ test('CN37-C Harmony N-API: exclusive publication refuses the source, empty file
   assert.equal(lstatSync(join(dir, 'empty.yaml')).size, 0);
   assert.ok(lstatSync(join(dir, 'link.yaml')).isSymbolicLink());
 });
+
+// Decode the file read back from the chosen directory, independently of the app parser.
+// Compare bytes with predicates so assertion failures never print a frame or raw JSON.
+function checkLabPcap(file, address) {
+  assert.equal(file.readUInt32LE(0), 0xa1b2c3d4);
+  assert.equal(file.readUInt16LE(4), 2);
+  assert.equal(file.readUInt16LE(6), 4);
+  assert.equal(file.readUInt32LE(20), 101);
+  const question = Buffer.from('\x07dns-lab\x04test\0\0\x01\0\x01', 'latin1');
+  const client = 0xc0000202, resolver = 0xc0000235;
+  let offset = 24, transaction;
+  for (const response of [false, true]) {
+    const length = file.readUInt32LE(offset + 8);
+    assert.equal(file.readUInt32LE(offset + 12), length);
+    assert.ok(length <= file.readUInt32LE(16));
+    offset += 16;
+    const ip = file.subarray(offset, offset + length);
+    offset += length;
+    assert.equal(ip.length, length);
+    assert.equal(ip[0], 0x45);
+    assert.equal(ip.readUInt16BE(2), length);
+    assert.equal(ip[9], 17);
+    assert.equal(ip.readUInt32BE(12), response ? resolver : client);
+    assert.equal(ip.readUInt32BE(16), response ? client : resolver);
+    assert.equal(ip.readUInt16BE(20), response ? 53 : 50000);
+    assert.equal(ip.readUInt16BE(22), response ? 50000 : 53);
+    assert.equal(ip.readUInt16BE(24), length - 20);
+    const dns = ip.subarray(28);
+    if (!response) transaction = dns.readUInt16BE(0);
+    else assert.equal(dns.readUInt16BE(0), transaction);
+    assert.equal(dns.readUInt16BE(2) & 0x800f, response ? 0x8000 : 0);
+    assert.equal(dns.readUInt16BE(4), 1);
+    assert.equal(dns.readUInt16BE(6), response ? 1 : 0);
+    assert.ok(dns.subarray(12, 12 + question.length).equals(question));
+    if (!response) continue;
+    let answer = 12 + question.length;
+    if (dns.readUInt16BE(answer) === 0xc00c) answer += 2;
+    else {
+      const name = question.subarray(0, -4);
+      assert.ok(dns.subarray(answer, answer + name.length).equals(name));
+      answer += name.length;
+    }
+    assert.equal(dns.readUInt16BE(answer), 1);
+    assert.equal(dns.readUInt16BE(answer + 2), 1);
+    assert.equal(dns.readUInt16BE(answer + 8), 4);
+    assert.ok(dns.subarray(answer + 10, answer + 14).join('.') === address);
+  }
+  assert.equal(offset, file.length);
+}
+
+for (const [fakeIp, mode, address] of [[false, 'redir-host', '203.0.113.7'], [true, 'fake-ip', '198.18.0.1']]) {
+  test(`CN37-DEF-39-HARMONYOS host N-API ${mode}: isolated DNS, opt-in PCAP RAW/101 pair and exclusive readback`, async t => {
+    const { dir, fd } = nodeFolder(t);
+    let view, captured, picks = 0;
+    const lab = new DnsLab(value => { view = value; });
+    lab.clear(fakeIp);
+    const call = async (fake, capture) => {
+      const text = core.dnsLab(fake, capture);
+      captured = JSON.parse(text);
+      return text;
+    };
+    const pick = async () => { picks++; return 'file://' + dir; };
+    assert.throws(() => core.snapshot(), /Native result unavailable/);
+    await lab.run(false, call);
+    assert.equal(captured.status, 'ok');
+    assert.equal(captured.mode, mode);
+    assert.ok(captured.address === address);
+    assert.equal(captured.packets, 0);
+    assert.equal(Object.hasOwn(captured, 'pcap_hex'), false);
+    assert.ok(view.summary.includes(address) && view.summary.includes('抓取 0 个包'));
+    assert.equal(view.exportable, false);
+    await lab.save(pick, assert.fail);
+    assert.equal(picks, 0);
+    await lab.run(true, call);
+    assert.equal(captured.status, 'ok');
+    assert.equal(captured.mode, mode);
+    assert.ok(captured.address === address);
+    assert.equal(captured.packets, 2);
+    assert.ok(Number.isSafeInteger(captured.elapsed_us) && captured.elapsed_us >= 0);
+    assert.ok(view.summary.includes(fakeIp ? 'Fake-IP' : 'Redir-Host') && view.summary.includes(address));
+    assert.ok(view.summary.includes(`${captured.elapsed_us} µs`) && view.summary.includes('抓取 2 个包'));
+    assert.ok(view.exportable && !view.testing && !JSON.stringify(view).includes(captured.pcap_hex));
+    await lab.save(async () => '', assert.fail);
+    assert.match(view.message, /已取消/);
+    assert.deepEqual(readdirSync(dir), []);
+    await lab.save(pick, async (folder, name, data) => {
+      assert.ok(folder === 'file://' + dir && name.startsWith(`ClashNext-${mode}-`) && name.endsWith('.pcap'));
+      core.publishNodes(fd, name, data);
+    });
+    assert.equal(picks, 1);
+    assert.match(view.message, /已另存/);
+    assert.equal(view.exportable, false);
+    const [name] = readdirSync(dir);
+    const file = readFileSync(join(dir, name));
+    assert.ok(file.toString('hex') === captured.pcap_hex.toLowerCase());
+    checkLabPcap(file, address);
+    await lab.run(true, call);
+    await lab.save(pick, async (_, __, data) => core.publishNodes(fd, name, data));
+    assert.match(view.message, /未确认/);
+    assert.ok(readFileSync(join(dir, name)).equals(file));
+    lab.clear();
+    assert.equal(view.summary, '');
+    assert.throws(() => core.snapshot(), /Native result unavailable/);
+  });
+}
+
+test('CN37-DEF-39-HARMONYOS host: cancel, stale picker, bad capture and failure disclosure guards', async () => {
+  for (const args of [[false], [true, 1], ['false', false], [true, false, true]]) {
+    assert.throws(() => core.dnsLab(...args), /Invalid DNS lab request/);
+  }
+  const capture = core.dnsLab(false, true);
+  const raw = JSON.parse(capture);
+  let view, writes = 0;
+  const lab = new DnsLab(value => { view = value; });
+  const pending = lab.run(true, async () => capture);
+  assert.ok(view.testing);
+  lab.clear(true);
+  await lab.run(false, async (fake, record) => core.dnsLab(fake, record));
+  await pending;
+  assert.ok(view.summary.includes('Fake-IP') && !view.exportable);
+  lab.clear(false);
+  await lab.run(true, async () => capture);
+  const saving = lab.save(async () => 'file:///cancelled', async () => { writes++; });
+  assert.ok(view.saving);
+  lab.clear();
+  await saving;
+  assert.equal(writes, 0);
+  assert.ok(!view.summary && !view.exportable);
+  for (const invalid of [{ status: 'failed', reason: 'private-reason' }, { ...raw, mode: 'fake-ip' },
+    { ...raw, pcap_hex: raw.pcap_hex.slice(0, -2) }, { ...raw, packets: 1 }, { ...raw, address: 'private-reason' }]) {
+    await lab.run(true, async () => JSON.stringify(invalid));
+    assert.match(view.message, /失败/);
+    assert.ok(!view.summary && !view.exportable && !JSON.stringify(view).includes('private-reason'));
+  }
+  await lab.run(false, async () => capture);
+  assert.ok(!view.exportable && !view.summary);
+});
+
 // This host test owns only a prepared Rust TUN handle, never a system VPN or a packet descriptor.
 test('CN26-37-39-HARMONYOS host N-API: preview, prepared TUN guard readback and release without device takeover', () => {
   const profile = bytes("mode: rule\ndns: {enable: true, nameserver: ['192.0.2.53']}\nrules: ['MATCH,REJECT']\n");

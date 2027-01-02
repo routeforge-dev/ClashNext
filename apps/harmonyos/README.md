@@ -46,7 +46,11 @@ After seven seconds without a fresh heartbeat the card shows **采样已过期**
 
 **编辑源文本** rereads the saved profile before the editor opens. A copy that cannot be read or checked blocks editing. If the saved profile or the local settings change while a draft is open, saving is refused and the replacement stays untouched: discard the draft, reopen and review the new content. After a save the profile and routing panels show 已保存，待重连生效 until the running VPN session reports the same runtime revision, mode and submitted MTU. This confirms which configuration was loaded, not whether every candidate has a system consumer.
 
-**配置 → 工具与设置 → DNS 查询** uses the connected VPN’s DNS policy. Choose **A** or **AAAA** and enter a domain to see real addresses, source, elapsed time, TTL when supplied, and any existing Fake-IP. **Fake-IP 反查** accepts an IP address and only checks the current tunnel’s mapping pool. Neither action allocates a mapping. Disconnecting clears the result.
+**设置 → 普通功能** selects the routing policy; it does not connect or disconnect the VPN. **增强功能** separates the system VPN switch from **本机 DNS → 高级 DNS → DNS 解析模式** (Fake-IP or Redir-Host), local overrides and certificate management.
+
+**策略 → DNS → 测试与抓包** or **设置 → 工具 → 测试与抓包** works without a profile or VPN. Choose Redir-Host or Fake-IP for an isolated, in-app DNS test. It does not test the current configuration, system DNS, device traffic or an external destination. **开始测试** captures nothing. The separate capture action keeps just this test’s query and answer in memory. **另存 PCAP 到新文件** asks for a local folder and creates a new file without overwriting or sharing. Clear the result or leave the tool to discard the in-memory capture.
+
+**配置 → 工具与设置 → 工具 → DNS 查询** uses the connected VPN’s DNS policy. Choose **A** or **AAAA** and enter a domain to see real addresses, source, elapsed time, TTL when supplied, and any existing Fake-IP. **Fake-IP 反查** accepts an IP address and only checks the current tunnel’s mapping pool. Neither action allocates a mapping. Disconnecting clears the result.
 
 **编辑源文本 → 规则** lists up to 32 rules per page. Select a rule to replace it, insert before it, move it to a final position numbered from 1, or delete it. The last page also offers **在末尾添加规则**, including for `rules: []`. **撤销** restores the previous draft. Changes stay in the draft until **校验并比较** and confirmation. For aliases, multiline rules or nonempty inline lists, edit the source text instead.
 
