@@ -124,6 +124,8 @@ Pass a local file with `cn sub convert --recipe FILE --preview`, or include a `r
 
 After ordinary merge and filtering, one to 32 ordered steps can `keep`, `remove`, `set` UDP or TFO, `rename` with a regex and literal replacement, add `prefix`/`suffix` text, sort by `name`, `port`, `source` or `protocol`, or use `priority` with ordered regex `patterns`. `when` combines name regex, protocol badges, inclusive `min_port`/`max_port`, 1-based `source`, `tls`, `udp` and IPv6 literal `ipv6` conditions. `--sort` cannot override the recipe order. Renames update dialer references. Conflicting names, dangling dependencies and unsupported operations stop export. Counts describe each step without sharing its values. No script, URL, DNS lookup or file operation is executable from a recipe.
 
+`when.regions` accepts a list of two-letter hints (HK, TW, SG, JP, US, KR, GB, DE, CA, FR, AU, CN). Only one unambiguous region in the node label matches. `when.endpoint_valid` checks a literal unicast IP or ASCII hostname and a nonzero port, not reachability. `{"op":"flag","remove":false}` adds a flag once; `true` removes a leading flag. Neither feature queries location services. `{"op":"deduplicate","keep_last":false}` keeps the first otherwise identical node, including its credentials, TLS settings and dependencies. `true` keeps the last. References follow retained aliases. Removed aliases count as duplicates, not filtered nodes.
+
 ### Local CA authorization and revocation
 
 `cn mitm revoke --state-dir DIR --expect-fingerprint SHA256` now requires the
