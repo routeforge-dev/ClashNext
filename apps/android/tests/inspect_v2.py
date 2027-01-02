@@ -1089,7 +1089,21 @@ def exercise_node_conversion():
 def exercise_reviewed_documents():
     # Do not capture, save or print the private dialog, its tree, or picker contents.
     def action(label):
-        return fixture.wait(lambda n: conversion_button(n, label), 'reviewed document action', scroll=True)
+        return fixture.wait(lambda n: conversion_button(n, label), 'reviewed document action: ' + label, scroll=True)
+
+    # A selected Compose RadioButton has no click action. Check the active
+    # choice as a full-size, enabled radio, and tap only the alternate choice.
+    def selected(label):
+        def matches(n):
+            if n.get('package') != fixture.PACKAGE or n.get('enabled') != 'true':
+                return False
+            if n.get('checked') != 'true' and n.get('selected') != 'true':
+                return False
+            if not any(fixture.label(child) == label for child in n.iter('node')):
+                return False
+            left, top, right, bottom = map(int, re.findall(r'\d+', n.get('bounds')))
+            return min(right - left, bottom - top) >= 48 * 2.25
+        fixture.wait(matches, 'reviewed document selection: ' + label, scroll=True)
 
     def choose(label, sample):
         action(label)
@@ -1128,13 +1142,16 @@ def exercise_reviewed_documents():
     fixture.app('配置无效')
     inspect()
     fixture.tap(action('读取 Clash'))
-    action('输出 sing-box')
+    selected('读取 Clash')
+    selected('输出 sing-box')
     fixture.tap(action('输出 Clash'))
+    selected('输出 Clash')
     choose('选择并预览配置', 'whole.txt')
     fixture.app('导出预览')
     inspect('Clash → Clash', '策略组 1 / 规则 1')
     fixture.tap(action('取消并返回修改'))
     fixture.tap(action('输出 sing-box'))
+    selected('输出 sing-box')
     choose('选择并预览配置', 'whole.txt')
     fixture.app('导出预览')
     inspect('Clash → sing-box', '策略组 1 / 规则 1')
