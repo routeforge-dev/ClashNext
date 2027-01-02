@@ -19,6 +19,8 @@ use tokio::{
     time::timeout,
 };
 
+#[path = "batch.rs"]
+pub(crate) mod batch;
 const MAX_CTRL_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_CTRL_TIMEOUT: Duration = Duration::from_secs(6);
 

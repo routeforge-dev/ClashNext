@@ -26,7 +26,8 @@ NETWORK = b"\x05"  # Ctrl+E
 
 
 def serve_tagged_socks5(listener: socket.socket, tag: bytes, stop_event: threading.Event,
-                        session_probe: threading.Event) -> None:
+                        session_probe: threading.Event, batch_started: threading.Event,
+                        batch_closed: threading.Event) -> None:
     listener.settimeout(0.2)
     while not stop_event.is_set():
         try:
@@ -72,6 +73,19 @@ def serve_tagged_socks5(listener: socket.socket, tag: bytes, stop_event: threadi
                                 if line.startswith(b'GET /session-private '):
                                     session_probe.set()
                                     sock.sendall(b'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n')
+                                    return
+                                if line.startswith(b'GET /batch-hold '):
+                                    batch_started.set()
+                                    try:
+                                        if request.read(1) == b'':
+                                            batch_closed.set()
+                                    except ConnectionResetError:
+                                        batch_closed.set()
+                                    return
+                                if line.startswith(b'GET /batch-exit '):
+                                    ip = b'203.0.113.45'
+                                    sock.sendall(b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: '
+                                                 + str(len(ip)).encode() + b'\r\n\r\n' + ip)
                                     return
                                 if line.startswith(b'GET /ok '):
                                     sock.sendall(b'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n')
@@ -646,6 +660,168 @@ def check_network(cn, subcmd, endpoint, secret, source, settings, session_probe)
     print(f"{subcmd} Ctrl+E: live DNS, sniff overrides, stale review, guard reset, F10 and F11 session start/stop, reload revocation and ineligible group verified", flush=True)
 
 
+def check_batch(cn, args, denied_endpoint, source, port, started, closed):
+    """Private process pipes and real SOCKS sockets only. Never capture the session."""
+    endpoint, secret = args[1], args[3]
+    hold = f"http://{LOOPBACK}/batch-hold"
+    ok = f"http://{LOOPBACK}/ok"
+    exit_url = f"http://{LOOPBACK}/batch-exit"
+    target = source.parent / "batch-report.json"
+
+    def cli(*cmd, deny=False, address=endpoint):
+        try:
+            proc = subprocess.run([cn, "test", "batch", "--http-controller", address,
+                                   "--secret", secret, *cmd], stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise AssertionError("batch CLI timed out") from None
+        assert secret.encode() not in proc.stderr + proc.stdout
+        if deny:
+            assert proc.returncode != 0 and not proc.stdout
+            return
+        assert proc.returncode == 0, "batch CLI failed"
+        return json.loads(proc.stdout)
+
+    def reload(payload=None):
+        conn = http.client.HTTPConnection(LOOPBACK, int(endpoint.rsplit(":", 1)[1]), timeout=TIMEOUT)
+        try:
+            conn.request("PUT", "/configs", json.dumps({} if payload is None else {"payload": payload}),
+                         {"Authorization": "Bearer " + secret, "Content-Type": "application/json"})
+            assert conn.getresponse().status == 204, "batch fixture reload failed"
+        finally:
+            conn.close()
+
+    def check_file(count):
+        report = json.loads(target.read_bytes())
+        assert set(report) == {"schema_version", "kind", "phase", "completed", "total", "exit_requested", "samples"}
+        assert report["kind"] == "latency" and report["schema_version"] == 1 and report["phase"] == "complete"
+        assert report["total"] == report["completed"] == len(report["samples"]) == count
+        assert report["exit_requested"] is True
+        for i, row in enumerate(report["samples"]):
+            assert set(row) == {"result", "index", "exit_observed", "handshake_ms", "delay_ms"}
+            assert row["result"] == "ok" and row["index"] == i and row["exit_observed"] is True
+            assert 0 <= row["handshake_ms"] <= row["delay_ms"]
+        if os.name == "posix":
+            assert target.stat().st_mode & 0o077 == 0
+        return report
+
+    cli("status", deny=True, address=denied_endpoint)
+    idle = cli("status")
+    assert idle["phase"] == "idle"
+    begin = ["begin", "--revision", idle["revision"], "--url", hold, "--all", "--timeout-ms", "30000"]
+    cli(*begin, deny=True)
+    cli(*begin, "--confirm", "--exit-url", exit_url, deny=True)
+    assert not started.is_set() and cli("status")["revision"] == idle["revision"]
+    running = cli(*begin, "--confirm")
+    assert running["phase"] == "running" and running["total"] == 2 and started.wait(TIMEOUT)
+    cli("cancel", "--revision", idle["revision"], deny=True)
+    assert not closed.is_set()
+    stopped = cli("cancel", "--revision", running["revision"])
+    assert stopped["phase"] == "cancelled" and stopped["completed"] == 0 and closed.wait(3)
+    cli("report", "--revision", stopped["revision"], "--output", str(target), deny=True)
+    assert not target.exists()
+    cleared = cli("clear", "--revision", stopped["revision"])
+    assert cleared["phase"] == "idle" and cleared["revision"] != stopped["revision"]
+    run = cli("begin", "--revision", cleared["revision"], "--target", "s2-bravo", "--url", ok,
+              "--exit-url", exit_url, "--confirm-exit", "--confirm")
+    deadline = time.monotonic() + TIMEOUT
+    while run["phase"] == "running":
+        assert time.monotonic() < deadline, "manual test did not finish"
+        run = cli("status")
+    assert run["phase"] == "complete" and run["results"][0]["exit_ip"] == "203.0.113.45"
+    review = cli("report", "--revision", run["revision"])
+    assert cli("report", "--revision", run["revision"], "--output", str(target))["status"] == "saved"
+    assert review == {"status": "ok", "report": check_file(1)}
+    target.unlink()
+
+    # Nine referenced nodes force an actual second controller page, not client-side slicing.
+    names = [f"batch-{i}" for i in range(9)]
+    nodes = "".join(f"  - {{name: {name}, type: socks5, server: 127.0.0.1, port: {port}}}\n" for name in names)
+    dns = source.read_text(encoding="utf-8").split("mixed-port:", 1)[0]
+    expanded = (dns + "mixed-port: 0\nmode: rule\nproxies:\n" + nodes + "proxy-groups:\n"
+                + "  - {name: Main, type: select, proxies: [" + ", ".join(names) + "]}\nrules: ['MATCH,Main']\n")
+    reload(expanded)
+    try:
+        for subcmd in ("cui", "tui"):
+            started.clear()
+            closed.clear()
+            panel = spawn_pty([cn, subcmd, *args], cols=80, rows=24)
+
+            def see(marker):
+                return wait_screen(panel, marker, 80, 24, private=True)
+
+            def press(key, marker):
+                panel.send(key)
+                return see(marker)
+
+            try:
+                see("F11 测试")
+                press(F11, "b 主动连通性")
+                press(b"b", "n 指定节点")
+                panel_start = len(panel.output_text())
+                press(b"n", "节点名或 DIRECT")
+                press(b"batch-0\t" + hold.encode() + b"\t\t30000\r", "确认开始测试")
+                assert not started.is_set()
+                press(b"y", "c 停止测试")
+                assert started.wait(TIMEOUT)
+                press(b"c", "已取消 │ 0/1")
+                assert closed.wait(3) and cli("status")["phase"] == "cancelled"
+                press(b"a", "全部节点 │ HTTP(S)")
+                press(ok.encode() + b"\t" + exit_url.encode() + b"\r", "授权测试和出口查询")
+                assert cli("status")["phase"] == "cancelled"
+                press(b"y", "已完成 │ 9/9")
+                press(b"\x1b[C", "009  │ 成功")
+                page = cli("status", "--offset", "8")
+                assert len(page["results"]) == 1 and page["results"][0]["index"] == 8
+                assert page["results"][0]["exit_ip"] == "203.0.113.45"
+                press(b"r", "脱敏报告 │ 不含节点")
+                screen = see("s 另存报告  Esc 返回")
+                # Upload only validated redacted rows, never the PTY buffer (it also
+                # contains the underlying dashboard, file paths and any private views).
+                cells = ("".join(screen.buffer[y][x].data for x in range(screen.columns)) for y in range(screen.lines))
+                safe_rows = [line.rstrip() for line in cells if re.fullmatch(
+                    r"\s*(?:脱敏报告 │ 不含节点、地址或出口 IP|已完成 │ 9/9 │ 未测 0|"
+                    r"编号 │ 结果 │ 握手 / 延迟 \(ms\) │ 出口|009  │ 成功 │ \d+ / \d+ │ 已核验)\s*", line)]
+                if output := os.getenv("CN_TERMINAL_FRAMES"):
+                    assert len(safe_rows) == 4, "incomplete redacted result frame"
+                    (Path(output) / f"{subcmd}-batch-report.txt").write_text("\n".join(safe_rows) + "\n", encoding="utf-8")
+                press(b"s", "新文件 │")
+                press(str(target).encode() + b"\r", "确认新建")
+                press(b"y", "已新建脱敏报告")
+                safe = check_file(9)
+                target.unlink()
+                export = ["report", "--revision", page["revision"], "--output", str(target)]
+                assert cli(*export)["status"] == "saved" and check_file(9) == safe
+                original = target.read_bytes()
+                cli(*export, deny=True)
+                assert target.read_bytes() == original
+                target.unlink()
+                transcript = panel.output_text()[panel_start:]
+                assert all(text not in transcript for text in [secret, hold, exit_url, page["revision"], "203.0.113.45"])
+                detail = press(b"1", "私有结果，请勿分享")
+                assert any("203.0.113.45" in line for line in detail.display)
+                press(b"\x1b", "r 脱敏报告")
+                press(b"s", "新文件 │")
+                press(str(target).encode() + b"\r", "确认新建")
+                reload(expanded)
+                press(b"y", "连接或状态已变化")
+                cli(*export, deny=True)
+                assert not target.exists()
+                assert secret not in panel.output_text() and page["revision"] not in panel.output_text()
+                press(b"a", "全部节点 │ HTTP(S)")
+                press(ok.encode() + b"\r", "确认开始测试")
+                press(b"y", "已完成 │ 9/9")
+                press(b"x", "确认清空测试与报告")
+                press(b"y", "未测 │ 0/0")
+                assert cli("status")["phase"] == "idle"
+                press(b"\x1b", "隔离自测不抓包")
+            finally:
+                panel.close()
+            print(f"MEASURE_BATCH {subcmd}: real CLI and F11 consent, in-flight EOF, paging, private exit, redacted report and reload rejection passed", flush=True)
+    finally:
+        reload()
+
+
 def main() -> None:
     cn = os.environ["CLASHNEXT_TEST_CN"]
     stop_event = threading.Event()
@@ -661,8 +837,11 @@ def main() -> None:
         s1_port = s1_sock.getsockname()[1]
         s2_port = s2_sock.getsockname()[1]
         session_probe = threading.Event()
-        threading.Thread(target=serve_tagged_socks5, args=(s1_sock, b"S1:", stop_event, session_probe), daemon=True).start()
-        threading.Thread(target=serve_tagged_socks5, args=(s2_sock, b"S2:", stop_event, session_probe), daemon=True).start()
+        batch_started, batch_closed = threading.Event(), threading.Event()
+        for server, tag in [(s1_sock, b"S1:"), (s2_sock, b"S2:")]:
+            threading.Thread(target=serve_tagged_socks5,
+                             args=(server, tag, stop_event, session_probe, batch_started, batch_closed),
+                             daemon=True).start()
 
         # Exercise a mixed-width name on the same live proxy used for the switch.
         first_name = "s1-alpha-" + "节点" * 5
@@ -987,6 +1166,8 @@ rules:
                 endpoint_args = ["--http-controller", dns_ready["http_controller"], "--secret", secret]
                 for subcmd in ("cui", "tui"):
                     check_network(cn, subcmd, dns_ready["http_controller"], secret, dns_file, network_settings, session_probe)
+                check_batch(cn, endpoint_args, ready["http_controller"], dns_file, s2_port,
+                            batch_started, batch_closed)
                 # No controller grant vs. explicit grant on a Mixed-only host. Never
                 # record the authenticated session or include its transcript on failure.
                 for subcmd in ("cui", "tui"):
@@ -1580,6 +1761,8 @@ rules:
                     panel.send(F11)
                     wait_screen(panel, "测速当前节点或组")
                     panel.send(b"t")
+                    wait_screen(panel, "确认单次测速", private=True)
+                    panel.send(b"y")
                     screen = wait_screen(panel, "测速完成 │ HTTP")
                     assert re.search(r"测速完成 │ HTTP \d+ms │ 握手 \d+ms", "\n".join(screen.display))
                 finally:

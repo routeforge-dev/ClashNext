@@ -209,22 +209,23 @@ fn save(client: &LiveClient, view: &View, edit: NetworkEdit) -> Result<String, &
     edit.save()
 }
 
-// F11 passes no files: the test page can review the same session probes but
-// cannot edit a profile, switch takeover, record packets or change the guard.
-pub(crate) fn run(client: &LiveClient, files: Option<&NetworkFiles>, mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), String>) -> Result<Link, String> {
-    #[cfg(unix)]
+#[cfg(unix)]
+pub(crate) fn review_events() -> Result<impl Drop, String> {
     struct PasteGuard;
-    #[cfg(unix)]
     impl Drop for PasteGuard {
         fn drop(&mut self) {
             let _ = crossterm::execute!(std::io::stdout(), event::DisableBracketedPaste, event::DisableFocusChange);
         }
     }
+    crossterm::execute!(std::io::stdout(), event::EnableBracketedPaste, event::EnableFocusChange).map_err(|e| e.to_string())?;
+    Ok(PasteGuard)
+}
+
+// F11 passes no files: the test page can review the same session probes but
+// cannot edit a profile, switch takeover, record packets or change the guard.
+pub(crate) fn run(client: &LiveClient, files: Option<&NetworkFiles>, mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), String>) -> Result<Link, String> {
     #[cfg(unix)]
-    let _paste = {
-        crossterm::execute!(std::io::stdout(), event::EnableBracketedPaste, event::EnableFocusChange).map_err(|e| e.to_string())?;
-        PasteGuard
-    };
+    let _paste = review_events()?;
     let refresh = |verified| View::read(client, files.is_some(), verified);
     let mut view = refresh(None);
     let mut step = Step::Ready;

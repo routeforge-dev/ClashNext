@@ -2421,8 +2421,14 @@ mod imp {
         terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, theme: &Theme,
         panel: Tool<'_>,
     ) -> Result<Link, String> {
+        panel.run(tool_draw(terminal, theme))
+    }
+
+    fn tool_draw<'a>(
+        terminal: &'a mut Terminal<CrosstermBackend<io::Stdout>>, theme: &'a Theme,
+    ) -> impl FnMut(&[(crate::conversion_ui::Ink, String)], usize) -> Result<(), String> + 'a {
         use crate::conversion_ui::Ink;
-        let draw = |lines: &[(Ink, String)], _: usize| {
+        move |lines: &[(Ink, String)], _: usize| {
             terminal.draw(|frame| {
                 let rows: Vec<_> = lines.iter().map(|(ink, text)| Line::styled(text.as_str(), match ink {
                     Ink::Title(title) => theme.bar(*title),
@@ -2433,8 +2439,7 @@ mod imp {
                 })).collect();
                 frame.render_widget(Paragraph::new(rows).style(theme.panel), frame.area());
             }).map(|_| ()).map_err(|e| e.to_string())
-        };
-        panel.run(draw)
+        }
     }
 
     pub(crate) fn run(args: TuiArgs) -> Result<Option<Value>, String> {
@@ -2578,6 +2583,11 @@ mod imp {
                             }
                         }
                         TuiAction::ProbeTarget(target) => {
+                            if !crate::live_cli::batch::ui::quick(&client, &target, &args.probe_url, args.exit_url.as_deref(),
+                                args.timeout_ms, tool_draw(&mut terminal, &state.theme))? {
+                                if let Ok(sample) = snapshot() { state.update_snapshot(sample); }
+                                continue;
+                            }
                             let res = exec_cli(client.probe(
                                 Some(&target),
                                 &args.probe_url,

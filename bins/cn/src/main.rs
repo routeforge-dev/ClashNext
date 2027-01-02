@@ -299,6 +299,8 @@ enum TestAction {
     },
     /// Test an explicitly selected node or group, optionally checking its exit.
     Latency(live_cli::LatencyArgs),
+    /// Review, start, cancel or export one session's manual connectivity tests.
+    Batch(live_cli::batch::Args),
     /// Explain a route against an offline profile or the current controller.
     Trace(live_cli::TraceArgs),
     /// Probe a node entrance path and classify visible hops.
@@ -593,7 +595,7 @@ struct Proxy {
     /// Allow authenticated TUN header capture requests. Does not start recording.
     #[arg(long, requires_all = ["controller_secret", "http_controller"], conflicts_with = "control")]
     allow_tun_capture: bool,
-    /// Allow authenticated guard and automatic-group probe decisions for this session only.
+    /// Allow authenticated guard, manual test and automatic-group probe decisions for this session only.
     #[arg(long, requires_all = ["controller_secret", "http_controller"],
           conflicts_with_all = ["control", "health_check_interval_secs", "health_check_url"])]
     allow_network_control: bool,
@@ -1274,6 +1276,7 @@ fn run() -> Result<Option<Value>, String> {
             cn_ir::edit::clash_patch_json(&source, &field, &value)
                 .map(Some).map_err(|err| format!("cannot edit setting: {err:?}"))
         }
+        Command::Test(TestAction::Batch(args)) => live_cli::batch::run(args).map(Some),
         Command::Latency(args) | Command::Test(TestAction::Latency(args)) => live_cli::run_latency(args),
         Command::Trace(args) | Command::Test(TestAction::Trace(args)) => live_cli::run_trace(args),
         Command::Path(args) | Command::Test(TestAction::Path(args)) => path_cli::run_path(args),

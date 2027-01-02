@@ -1161,8 +1161,12 @@ mod imp {
         }
 
         fn tool(&mut self, panel: Tool<'_>) -> Result<Link, String> {
+            panel.run(self.tool_draw())
+        }
+
+        fn tool_draw(&mut self) -> impl FnMut(&[(crate::conversion_ui::Ink, String)], usize) -> Result<(), String> + '_ {
             use crate::conversion_ui::Ink;
-            let draw = |lines: &[(Ink, String)], w| {
+            move |lines: &[(Ink, String)], w| {
                 let rows: Vec<_> = lines.iter().map(|(ink, text)| row(match ink {
                     Ink::Title(title) => Tone::Heading(*title),
                     Ink::Focus => Tone::Current,
@@ -1171,8 +1175,7 @@ mod imp {
                     Ink::Text => Tone::Panel,
                 }, text, w)).collect();
                 self.draw(&rows)
-            };
-            panel.run(draw)
+            }
         }
 
         fn draw(&mut self, lines: &[Row]) -> Result<(), String> {
@@ -1398,9 +1401,14 @@ mod imp {
                     target,
                     url_override,
                 } => {
+                    let probe_url = url_override.as_deref().unwrap_or(&args.probe_url);
+                    if !crate::live_cli::batch::ui::quick(&client, &target, probe_url, args.exit_url.as_deref(), timeout_ms, guard.tool_draw())? {
+                        model.status_note.clear();
+                        if let Ok(sample) = block_on_cli(client.snapshot())?.and_then(decode) { model.update_snapshot(sample, None); }
+                        continue;
+                    }
                     let (cols, rows) = terminal::size().unwrap_or((100, 24));
                     guard.draw(&model.frame(cols, rows))?;
-                    let probe_url = url_override.as_deref().unwrap_or(&args.probe_url);
                     let probe_res = block_on_cli(async {
                         let res = client
                             .probe(

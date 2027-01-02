@@ -56,8 +56,18 @@ fn trace(client: &LiveClient, target: &str) -> String {
         Some("reject" | "reject_drop") => "拒绝",
         _ => return " 无法确定路径，请检查目标。".into(),
     };
-    if report.error.is_some() { return " 路由查询失败。".into(); }
-    let rule = report.rule_step.and_then(|r| r.rule_index).map_or_else(|| "未匹配".into(), |i| format!("索引 {i}"));
+    if report.error.is_some() || report.origin != "live_runtime" { return " 路由查询失败。".into(); }
+    let rule = match report.rule_step {
+        Some(r) if r.status == "bypassed_by_mode" => "由模式绕过".to_owned(),
+        Some(r) => match r.rule_index {
+            Some(index) => {
+                let kind = r.kind.as_deref().filter(|s| s.bytes().all(|b| b.is_ascii_uppercase() || b == b'-')).unwrap_or("");
+                format!("索引 {index} {kind}")
+            }
+            None => "未匹配".into(),
+        },
+        None => "未确认".into(),
+    };
     format!(" 规则{rule} │ 策略组 {} 跳 │ {action}", report.group_hops.len())
 }
 
@@ -79,6 +89,8 @@ fn panel(client: Option<&LiveClient>, sample: bool, mut draw: impl FnMut(&[(Ink,
         if let Some(target) = &mut route {
             lines.push((Ink::Text, " 路径测试 │ TCP 443 / 当前路由策略".into()));
             lines.push((Ink::Detail, " 仅查询策略，不发起实际连接。".into()));
+            lines.push((Ink::Detail, " 本页不探测系统跳点。逐跳需系统授权：".into()));
+            lines.push((Ink::Help, " cn test path NODE --profile FILE".into()));
             lines.push((Ink::Focus, format!(" 域名或 IP │ 已输入 {} 字符", target.chars().count())));
             if let Some(text) = &result { lines.push((Ink::Text, text.clone())); }
             lines.push((Ink::Help, " Enter 查询  Ctrl+U 清空  Esc 返回".into()));
@@ -98,6 +110,7 @@ fn panel(client: Option<&LiveClient>, sample: bool, mut draw: impl FnMut(&[(Ink,
             continue;
         }
         if client.is_some() {
+            lines.push((Ink::Help, " b 主动连通性 │ 批量测速、出口与报告".into()));
             lines.push((Ink::Help, " t 测速当前节点或组（发送探测请求）".into()));
             lines.push((Ink::Help, " a 自动组测速 │ 查看、授权或停止".into()));
             lines.push((Ink::Help, " p 路径测试  r 查看策略规则".into()));
@@ -201,6 +214,7 @@ fn panel(client: Option<&LiveClient>, sample: bool, mut draw: impl FnMut(&[(Ink,
         let approve = key.code == KeyCode::Char('y') && key.modifiers.is_empty();
         if let Some(client) = client.filter(|_| matches!(step, Step::Ready) && key.modifiers.is_empty()) {
             match key.code {
+                KeyCode::Char('b') => { crate::live_cli::batch::ui::run(client, &mut draw)?; continue; }
                 KeyCode::Char('a') => { crate::network_ui::run(client, None, &mut draw)?; continue; }
                 KeyCode::Char('t') => return Ok(Link::Probe),
                 KeyCode::Char('r') => return Ok(Link::Rules),
