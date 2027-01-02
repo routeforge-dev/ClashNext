@@ -14,7 +14,7 @@ async fn cancellation_closes_inflight_peer_and_never_starts_next_node() {
     let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let queued = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let profile = import_clash_yaml(&format!(
-        "proxies:\n  - {{name: a, type: socks5, server: 127.0.0.1, port: {}}}\n  - {{name: b, type: socks5, server: 127.0.0.1, port: {}}}\nrules: ['MATCH,REJECT']",
+        "proxies:\n  - {{name: a, type: socks5, server: 127.0.0.1, port: {}}}\n  - {{name: b, type: socks5, server: 127.0.0.1, port: {}}}\nrules: ['DOMAIN,a.test,a','DOMAIN,b.test,b','MATCH,REJECT']",
         first.local_addr().unwrap().port(), queued.local_addr().unwrap().port()
     )).unwrap();
     let rt = ProxyRuntime::from_profile(&profile).unwrap();
@@ -22,6 +22,10 @@ async fn cancellation_closes_inflight_peer_and_never_starts_next_node() {
     let _server = MixedServer::bind_runtime("127.0.0.1:0".parse().unwrap(), rt.clone(), Limits::default()).await.unwrap();
     let begin = |v: &Value| call(&rt, json!({"op":"begin","revision":v["revision"],"all":true,"url":"http://127.0.0.1/test"}));
     let idle = status(&rt);
+    for targets in [json!([]), json!(["a", "a"]), json!(["DIRECT"]), json!(["a", "missing"])] {
+        assert_eq!(call(&rt, json!({"op":"begin", "targets":targets, "url":"http://127.0.0.1/test",
+            "revision":idle["revision"]}))["status"], "invalid");
+    }
     let running = begin(&idle);
     assert_eq!(running["phase"], "running");
     assert_eq!(running["total"], 2);
@@ -36,7 +40,9 @@ async fn cancellation_closes_inflight_peer_and_never_starts_next_node() {
     assert_eq!(cancelled["completed"], 0);
     assert_eq!(timeout(deadline, socket.read(&mut greeting)).await.unwrap().unwrap(), 0);
     assert_eq!(begin(&running)["status"], "conflict");
-    let next = begin(&cancelled);
+    let next = call(&rt, json!({"op":"begin", "targets":["a"], "url":"http://127.0.0.1/test",
+        "revision":cancelled["revision"]}));
+    assert_eq!(next["total"], 1);
     tokio::select! {
         biased;
         _ = queued.accept() => panic!("cancelled test reached queued proxy"),

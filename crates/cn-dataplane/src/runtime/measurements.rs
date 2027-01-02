@@ -20,7 +20,7 @@ const PAGE: usize = 8;
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
     Status { #[serde(default)] offset: usize },
-    Begin { revision: Uuid, url: String, target: Option<String>, #[serde(default)] all: bool,
+    Begin { revision: Uuid, url: String, target: Option<String>, targets: Option<Vec<String>>, #[serde(default)] all: bool,
             exit_url: Option<String>, timeout_ms: Option<u64> },
     Cancel { revision: Uuid },
     Clear { revision: Uuid },
@@ -124,17 +124,23 @@ impl ProxyRuntime {
                     "phase":batch.phase(), "total":batch.total, "completed":samples.len(),
                     "exit_requested":batch.exit_requested, "samples":samples}});
             }
-            Request::Begin { url, target, all, exit_url, timeout_ms, .. } => {
+            Request::Begin { url, target, targets, all, exit_url, timeout_ms, .. } => {
                 if batch.worker.is_some() || self.kill_switch_tripped() { return conflict(); }
                 let ms = timeout_ms.unwrap_or(5000);
                 if !(50..=30000).contains(&ms) || !valid_url(&url) || exit_url.as_deref().is_some_and(|s| !valid_url(s)) {
                     return invalid();
                 }
                 let policy = self.policy_arc();
-                let names = match (target, all) {
-                    (Some(name), false) if !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
+                let names = match (target, targets, all) {
+                    (Some(name), None, false) if !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
                         && policy.outbounds.has_target(&name) => vec![name],
-                    (None, true) => {
+                    (None, Some(names), false) if (1..=LIMIT).contains(&names.len()) => {
+                        let mut seen = std::collections::HashSet::new();
+                        if names.iter().any(|n| n.len() > 256 || n.chars().any(char::is_control)
+                            || !seen.insert(n) || policy.outbounds.node_upstream_endpoint(n).is_none()) { return invalid(); }
+                        names
+                    }
+                    (None, None, true) => {
                         let mut names: Vec<_> = policy.outbounds.proxy_node_names().take(LIMIT + 1).map(str::to_owned).collect();
                         if names.is_empty() { return json!({"status":"empty"}); }
                         if names.len() > LIMIT || names.iter().any(|n| n.len() > 256 || n.chars().any(char::is_control)) {
