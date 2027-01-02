@@ -21,6 +21,7 @@ pub mod bridge;
 mod cli_test_support;
 pub mod controller;
 mod daily;
+pub mod dns_lab;
 mod grpc;
 mod http2;
 pub mod http_head;
