@@ -47,8 +47,10 @@ pub(crate) enum Action {
         #[arg(long, value_name = "FILE")]
         recipe: Option<PathBuf>,
     },
-    /// Private host protocol. Reads a node-list request from stdin. Confirmed output contains credentials.
+    /// Private host protocol. Read an offline request from stdin. Confirmed output may contain credentials.
     Render {
+        #[arg(long, value_enum, default_value = "nodes")]
+        kind: RenderKind,
         #[arg(long)]
         expect_revision: Option<String>,
     },
@@ -81,6 +83,9 @@ pub(crate) enum Action {
         state_dir: PathBuf,
     },
 }
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum RenderKind { Nodes, Artifact, Profile }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum ListSource { UriList, Clash, SurgeList, Singbox, Auto }
@@ -344,14 +349,20 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
             if preview { report["revision"] = json!(revision); }
             Ok(report)
         }
-        Action::Render { expect_revision } => {
-            use cn_client::node_list::{request, REQUEST_LIMIT};
+        Action::Render { kind, expect_revision } => {
+            use cn_client::node_list::REQUEST_LIMIT;
             let mut bytes = zeroize::Zeroizing::new(Vec::new());
             std::io::stdin().lock().take(REQUEST_LIMIT as u64 + 1).read_to_end(&mut bytes)
-                .map_err(|_| "cannot read private node-list request")?;
+                .map_err(|_| "cannot read private request")?;
+            if bytes.len() > REQUEST_LIMIT { return Err("private request too large".into()); }
+            let request = match kind {
+                RenderKind::Nodes => cn_client::node_list::request,
+                RenderKind::Artifact => cn_client::sub_artifact::request,
+                RenderKind::Profile => cn_client::profile_conversion::request,
+            };
             let reply = request(&bytes, expect_revision.as_deref());
             if reply["status"] == "rendered" && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-                return Err("confirmed node-list output requires a private pipe".into());
+                return Err("confirmed output requires a private pipe".into());
             }
             Ok(reply)
         }

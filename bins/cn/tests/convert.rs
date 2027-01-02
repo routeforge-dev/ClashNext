@@ -285,6 +285,31 @@ fn proxy_serves_singbox_json_profile_over_loopback() {
 }
 
 #[test]
+fn private_host_keeps_template_and_full_profile_reviews_separate() {
+    use std::process::Stdio;
+    let call = |kind: &str, body: &Value, revision: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cn"));
+        command.args(["sub", "render", "--kind", kind]);
+        if let Some(token) = revision { command.args(["--expect-revision", token]); }
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), body).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let template = json!({"version":1,"artifact":{"kind":"rule-set","behavior":"classical","format":"text","rules":["DOMAIN,private.test"]}});
+    let full = json!({"from":"clash","to":"clash","profile":"rules: ['DOMAIN,private.test,REJECT', 'MATCH,DIRECT']\n"});
+    for (kind, input, wrong) in [("profile", &full, &template), ("artifact", &template, &full)] {
+        let preview = call(kind, input, None);
+        assert_eq!(preview["status"], "preview");
+        assert!(!preview.to_string().contains("private.test"));
+        let token = preview["revision"].as_str().unwrap();
+        assert!(call(kind, wrong, Some(token)).get("document").is_none());
+        assert!(call(kind, input, Some(token))["document"].as_str().unwrap().contains("private.test"));
+    }
+}
+
+#[test]
 fn reviewed_profile_does_not_expose_secrets_follow_changes_or_replace_its_source() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("source.yaml");

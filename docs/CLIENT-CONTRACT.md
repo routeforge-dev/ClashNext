@@ -82,6 +82,8 @@ Success returns `status: ok`, `mode`, `address`, `elapsed_us`, `packets`. With e
 
 ### Reviewed full profiles
 
+Desktop hosts using redirected private pipes may pass `cn sub render --kind profile` or `--kind artifact` with the corresponding JSON on stdin; `nodes` remains the default. Only use `--expect-revision REV` after approval. Never mix the three request types or forward the pipe to a terminal or log.
+
 `cn profile convert --from clash --to singbox --profile FILE --preview` validates a standalone profile, including its groups, routing, DNS and non-node settings. Replace `--preview` with `--expect-revision REV --output NEW_FILE` to approve the exact bytes and formats. Review refuses unresolved providers, Surge warnings and changed semantics. A failed or stale review writes nothing. The legacy direct conversion continues to support cached profiles; file output also requires a new path. Raw stdout without either option is private.
 
 The equivalent `cn_profile_conversion_json` request is `{"from":"clash","to":"singbox","profile":"…"}`. Inputs: `clash`, `singbox`, `surge`. Outputs: `clash`, `singbox`. A preview returns `nodes`, `groups`, `rules`, `bytes` and `revision`. Only an exact approved request returns `document`. Never pass a complete profile to the node-list merger.
