@@ -482,6 +482,7 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface)
                             SubscriptionEntry(inspector, vpn, Modifier.fillMaxWidth(), showSubscriptions)
                             NodeListEntry()
+                            ReviewedDocumentEntries()
                             if (current != null && inspector.comparison == null) {
                                 TextButton(onClick = { section = PolicySection.Nodes; page = Page.Policy }) {
                                     Text("节点 / ${current.counts.field("nodes")}　›")
