@@ -7,6 +7,9 @@ mod cui;
 mod doctor;
 mod live_cli;
 mod module;
+mod network;
+#[cfg(not(target_os = "ios"))]
+mod network_ui;
 mod path_cli;
 mod rewrite_cli;
 mod script;
@@ -63,7 +66,7 @@ use tokio::{
     version,
     about = "Inspect and exercise ClashNext routing policies",
     before_help = "// CLASHNEXT   /   ROUTING CONSOLE",
-    after_help = "// MONITOR   cn status   |   cn connections   |   cn requests   |   cn traffic\n// ROUTING   cn mode   |   cn groups   |   cn nodes   |   cn rules\n// SOURCES   cn profile   |   cn sub   |   cn sync\n// NETWORK   cn proxy   |   cn dns\n// EXTEND    cn module   |   cn rewrite   |   cn script   |   cn mitm\n// TOOLS     cn test   |   cn capture   |   cn doctor\n// LIVE      cn tui   |   cn cui"
+    after_help = "// MONITOR   cn status   |   cn connections   |   cn requests   |   cn traffic\n// ROUTING   cn mode   |   cn groups   |   cn nodes   |   cn rules\n// SOURCES   cn profile   |   cn sub   |   cn sync\n// NETWORK   cn network   |   cn proxy   |   cn dns\n// EXTEND    cn module   |   cn rewrite   |   cn script   |   cn mitm\n// TOOLS     cn test   |   cn capture   |   cn doctor\n// LIVE      cn tui   |   cn cui"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -129,6 +132,8 @@ enum Command {
     Nodes(live_cli::NodesArgs),
     /// Inspect, filter, sort, or close active connections on a live runtime.
     Connections(live_cli::ConnectionsArgs),
+    /// Inspect active DNS and sniffing; manage runtime protection and automatic probes.
+    Network(network::Args),
     /// Run an explicit local test, a node measurement, or a route or path check. Never captures packets.
     #[command(subcommand)]
     Test(TestAction),
@@ -1274,6 +1279,7 @@ fn run() -> Result<Option<Value>, String> {
         Command::Path(args) | Command::Test(TestAction::Path(args)) => path_cli::run_path(args),
         Command::Asn(action) => path_cli::run_asn(action),
         Command::Status(args) => live_cli::run_status(args),
+        Command::Network(args) => network::run(args).map(Some),
         #[cfg(target_os = "linux")]
         Command::Takeover { method } => {
             let note = takeover::request(method)?;

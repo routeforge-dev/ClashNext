@@ -99,6 +99,7 @@ fn panel(client: Option<&LiveClient>, sample: bool, mut draw: impl FnMut(&[(Ink,
         }
         if client.is_some() {
             lines.push((Ink::Help, " t 测速当前节点或组（发送探测请求）".into()));
+            lines.push((Ink::Help, " a 自动组测速 │ 查看、授权或停止".into()));
             lines.push((Ink::Help, " p 路径测试  r 查看策略规则".into()));
         } else if !sample {
             lines.push((Ink::Detail, " 连接后还可测速、查询路径和策略。".into()));
@@ -198,8 +199,9 @@ fn panel(client: Option<&LiveClient>, sample: bool, mut draw: impl FnMut(&[(Ink,
         }
         if !fits { continue; }
         let approve = key.code == KeyCode::Char('y') && key.modifiers.is_empty();
-        if client.is_some() && matches!(step, Step::Ready) && key.modifiers.is_empty() {
+        if let Some(client) = client.filter(|_| matches!(step, Step::Ready) && key.modifiers.is_empty()) {
             match key.code {
+                KeyCode::Char('a') => { crate::network_ui::run(client, None, &mut draw)?; continue; }
                 KeyCode::Char('t') => return Ok(Link::Probe),
                 KeyCode::Char('r') => return Ok(Link::Rules),
                 KeyCode::Char('p') => { route = Some(String::new()); continue; }
