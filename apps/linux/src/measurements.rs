@@ -529,7 +529,7 @@ impl Form {
                 action(if self.exit.is_some() { "确认并查出口" } else { "确认测试" }, Tone::Primary, send(Event::Confirm(self.token())))].spacing(8))
     }
 
-    fn readings(&self, s: &Status) -> Column<'_, Message> {
+    fn readings<'a>(&self, s: &'a Status) -> Column<'a, Message> {
         let free = self.pending.is_none();
         let mut controls = row![].spacing(8).align_y(Center);
         if self.running() {
