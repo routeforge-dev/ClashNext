@@ -826,6 +826,41 @@ def check_batch(cn, args, denied_endpoint, source, port, started, closed):
         reload()
 
 
+def check_source_review(cn, root, subcmd):
+    state = root / ('source-' + subcmd)
+    state.mkdir(mode=0o700)
+    saved = state / 'profile.yaml'
+    checkpoint = state / 'last-applied.yaml'
+    original = b'# local-marker\r\nmode: rule\r\nsecret: private-value\r\n'
+    pending = original.replace(b'mode: rule', b'mode: direct')
+    checkpoint.write_bytes(original)
+    saved.write_bytes(pending)
+    panel = spawn_pty([cn, subcmd, '--review-profile', str(state)], cols=80, rows=24)
+    try:
+        def press(keys, marker):
+            if keys:
+                panel.send(keys)
+            return wait_screen(panel, marker, 80, 24, private=True)
+        press(None, '原文从第 2 行起不同')
+        press(b'u', '撤销本次保存？')
+        press(b'\x1b', 'r 重新读取')
+        assert saved.read_bytes() == pending
+        press(b'u', '撤销本次保存？')
+        changed = b'# changed\n' + pending
+        saved.write_bytes(changed)
+        press(b'y', '版本已变化，未覆盖')
+        assert saved.read_bytes() == changed and checkpoint.read_bytes() == original
+        press(b'u', '撤销本次保存？')
+        press(b'y', '已撤销本次保存，当前会话未变')
+        assert saved.read_bytes() == original == checkpoint.read_bytes()
+        assert not any(v in panel.output_text() for v in ['local-marker', 'private-value', str(state)])
+        panel.send(b'\x1b')
+        assert panel.wait_exit() == 0
+    finally:
+        panel.close()
+    print(f'SOURCE_REVIEW {subcmd}: exact ranges, redaction, cancel, conflict and byte-exact rollback passed', flush=True)
+
+
 def check_recipe(cn, root, ctrl_addr):
     """Private PTYs only. Never upload a frame containing paths or field values."""
     source = root / "r.in"
@@ -1211,6 +1246,7 @@ rules:
             check_recipe(cn, Path(tmp), ctrl_addr)
             for subcmd in ("cui", "tui"):
                 check_document_tools(cn, Path(tmp), subcmd)
+                check_source_review(cn, Path(tmp), subcmd)
 
             # No controller: review only counts and file paths. A cancelled review
             # must not publish anything; changing the source cannot swap approved bytes.

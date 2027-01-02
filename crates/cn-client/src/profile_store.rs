@@ -69,6 +69,30 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     Ok(Some(bytes))
 }
 
+/// The ranges enclose all changed lines, including comments and line endings.
+/// No raw line or profile-controlled label crosses the comparison boundary.
+#[derive(serde::Serialize)]
+pub struct SourceReview {
+    pub saved: String,
+    pub last_applied: String,
+    pub saved_lines: usize,
+    pub applied_lines: usize,
+    pub first_line: Option<usize>,
+    pub saved_span: usize,
+    pub applied_span: usize,
+    pub saved_nodes: usize,
+    pub applied_nodes: usize,
+    pub saved_groups: usize,
+    pub applied_groups: usize,
+    pub saved_rules: usize,
+    pub applied_rules: usize,
+    pub settings_changed: bool,
+    pub nodes_changed: bool,
+    pub groups_changed: bool,
+    pub rules_changed: bool,
+    pub providers_changed: bool,
+}
+
 pub struct ProfileStore(PathBuf);
 
 struct ProfileLock(File);
@@ -109,6 +133,38 @@ impl ProfileStore {
 
     pub fn last_applied(&self) -> Result<Option<Snapshot>, Error> {
         read(&self.0.join(APPLIED))?.map(Snapshot::parse).transpose()
+    }
+
+    pub fn review_sources(&self) -> Result<SourceReview, Error> {
+        let (pending, checkpoint) = {
+            let _lock = self.lock()?;
+            (read(&self.0.join(SAVED))?.ok_or(Error::Invalid)?,
+             read(&self.0.join(APPLIED))?.ok_or(Error::MissingCheckpoint)?)
+        };
+        let mut a = validate(&pending)?;
+        let mut b = validate(&checkpoint)?;
+        let left = pending.split_inclusive(|c| *c == b'\n');
+        let right = checkpoint.split_inclusive(|c| *c == b'\n');
+        let saved_lines = left.clone().count();
+        let applied_lines = right.clone().count();
+        let prefix = left.clone().zip(right.clone()).take_while(|(a,b)| a == b).count();
+        let suffix = left.rev().zip(right.rev()).take(saved_lines.min(applied_lines) - prefix)
+            .take_while(|(a,b)| a == b).count();
+        let review = SourceReview {
+            saved: revision(&pending), last_applied: revision(&checkpoint), saved_lines, applied_lines,
+            first_line: (saved_lines != prefix || applied_lines != prefix).then_some(prefix + 1),
+            saved_span: saved_lines - prefix - suffix, applied_span: applied_lines - prefix - suffix,
+            saved_nodes: a.nodes.len(), applied_nodes: b.nodes.len(),
+            saved_groups: a.groups.len(), applied_groups: b.groups.len(),
+            saved_rules: a.rules.len(), applied_rules: b.rules.len(),
+            nodes_changed: std::mem::take(&mut a.nodes) != std::mem::take(&mut b.nodes),
+            groups_changed: std::mem::take(&mut a.groups) != std::mem::take(&mut b.groups),
+            rules_changed: std::mem::take(&mut a.rules) != std::mem::take(&mut b.rules),
+            providers_changed: (std::mem::take(&mut a.rule_providers), std::mem::take(&mut a.proxy_providers))
+                != (std::mem::take(&mut b.rule_providers), std::mem::take(&mut b.proxy_providers)),
+            settings_changed: a != b,
+        };
+        Ok(review)
     }
 
     /// Read both durable revisions in one transaction with cooperating writers.

@@ -13,6 +13,8 @@ mod network_ui;
 mod path_cli;
 #[cfg(not(target_os = "ios"))]
 mod recipe_ui;
+#[cfg(not(target_os = "ios"))]
+mod source_ui;
 mod rewrite_cli;
 mod script;
 mod selections;
@@ -250,6 +252,9 @@ enum ProfileAction {
     Revisions {
         #[arg(long)]
         state_dir: PathBuf,
+        /// Include changed source ranges and categories without printing raw lines.
+        #[arg(long)]
+        compare_source: bool,
     },
     /// Save a validated Clash copy without activating it. Create-only unless --expected is supplied.
     Save {
@@ -1269,9 +1274,13 @@ fn run() -> Result<Option<Value>, String> {
                 .map_err(|e| format!("profile rollback: {e:?}"))?;
             Ok(Some(json!({"status":"rolled_back", "revision":revision, "applied":false})))
         }
-        Command::Profile(ProfileAction::Revisions { state_dir }) => {
+        Command::Profile(ProfileAction::Revisions { state_dir, compare_source }) => {
             let store = cn_client::profile_store::ProfileStore::open(&state_dir)
                 .map_err(|e| format!("profile store: {e:?}"))?;
+            if compare_source {
+                let review = store.review_sources().map_err(|e| format!("profile review: {e:?}"))?;
+                return Ok(Some(json!(review)));
+            }
             let (saved, applied) = store.revisions().map_err(|e| format!("profile revisions: {e:?}"))?;
             Ok(Some(json!({"saved": saved, "last_applied": applied})))
         }

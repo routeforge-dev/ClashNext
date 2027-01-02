@@ -7,6 +7,9 @@ pub(crate) const NON_TTY_TUI_HINT: &str =
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct TuiArgs {
+    /// Compare the pending local profile with its checkpoint and review undo offline.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["convert", "test", "capture", "control", "http_controller", "secret"])]
+    pub review_profile: Option<std::path::PathBuf>,
     /// Open offline node, template and full-profile tools (F9 when connected).
     #[arg(long, conflicts_with_all = ["control", "http_controller", "secret"])]
     pub convert: bool,
@@ -76,6 +79,7 @@ pub(crate) mod terminal_ui {
     use serde_json::Value;
 
     pub(crate) enum Tool<'a> {
+        Profile(&'a std::path::Path),
         Convert(Option<&'a crate::live_cli::LiveClient>),
         Test(Option<&'a crate::live_cli::LiveClient>),
         Capture(Option<&'a crate::live_cli::LiveClient>),
@@ -86,8 +90,9 @@ pub(crate) mod terminal_ui {
     pub(crate) enum Link { Back, Probe, Rules, Refresh, DnsCache }
 
     impl<'a> Tool<'a> {
-        pub(crate) fn offline(convert: bool, test: bool, capture: bool) -> Option<Self> {
-            if convert { Some(Self::Convert(None)) }
+        pub(crate) fn offline(convert: bool, test: bool, capture: bool, profile: Option<&'a std::path::Path>) -> Option<Self> {
+            if let Some(path) = profile { Some(Self::Profile(path)) }
+            else if convert { Some(Self::Convert(None)) }
             else if test { Some(Self::Test(None)) }
             else if capture { Some(Self::Capture(None)) }
             else { None }
@@ -113,6 +118,7 @@ pub(crate) mod terminal_ui {
                 Self::Capture(client) => crate::capture::ui::run(client, draw)?,
                 Self::Test(client) => return crate::dns_lab_ui::run(client, draw),
                 Self::Convert(client) => crate::conversion_ui::run(client, draw)?,
+                Self::Profile(path) => crate::source_ui::run(path, draw)?,
                 Self::Diagnostics(snapshot) => diagnostics(snapshot, draw)?,
                 Self::Network(client, files) => return crate::network_ui::run(client, Some(files), draw),
             }
@@ -2446,7 +2452,7 @@ mod imp {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(NON_TTY_TUI_HINT.to_owned());
         }
-        if let Some(panel) = Tool::offline(args.convert, args.test, args.capture) {
+        if let Some(panel) = Tool::offline(args.convert, args.test, args.capture, args.review_profile.as_deref()) {
             let _guard = TerminalGuard::enter()?;
             let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout())).map_err(|e| e.to_string())?;
             tool(&mut terminal, &Theme::detect(), panel)?;

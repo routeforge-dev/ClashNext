@@ -7,6 +7,9 @@ pub(crate) const NON_TTY_CUI_HINT: &str =
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct CuiArgs {
+    /// Compare the pending local profile with its checkpoint and review undo offline.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["convert", "test", "capture", "control", "http_controller", "secret", "group", "json"])]
+    pub review_profile: Option<std::path::PathBuf>,
     /// Open offline node, template and full-profile tools (F9 when connected).
     #[arg(long, conflicts_with_all = ["control", "http_controller", "secret", "group", "json"])]
     pub convert: bool,
@@ -1249,7 +1252,7 @@ mod imp {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(NON_TTY_CUI_HINT.into());
         }
-        if let Some(panel) = Tool::offline(args.convert, args.test, args.capture) {
+        if let Some(panel) = Tool::offline(args.convert, args.test, args.capture, args.review_profile.as_deref()) {
             RawModeGuard::enter()?.tool(panel)?;
             return Ok(None);
         }
