@@ -3155,6 +3155,12 @@ pub(crate) fn run_profile_diff(args: ProfileDiffArgs) -> Result<Option<Value>, S
 
     let mut buf = String::new();
     buf.push_str("Profile Diff [ESTIMATED / 预计]\n");
+    let range = &doc["source_range"];
+    if let Some(start) = range["first_line"].as_u64() {
+        buf.push_str(&format!("  {:<16} 第 {start} 行起，范围 {} 行 → {} 行\n", "原文对照:", range["old_span"], range["new_span"]));
+    } else if range.is_object() {
+        buf.push_str("  原文对照:       原文一致\n");
+    }
     buf.push_str(&format!(
         "  {:<16} {old_short}... -> {new_short}...\n",
         "Profile SHA256:"

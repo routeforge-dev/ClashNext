@@ -606,6 +606,8 @@ Shared by `cn_client::trace_offline_with_assets` (`origin = "offline_profile"`) 
 
 ### 5.3 Static Profile Diff (`ProfileDiffV2`, `origin = "offline_profile"`)
 
+- `source_range` on successful comparisons: `{old_lines, new_lines, first_line, old_span, new_span}`. Line numbers start at one. Compare exact UTF-8 bytes including comments, CRLF and final terminators. `first_line: null` means identical bytes; absent means no comparison available. The spans enclose every difference after trimming the common prefix and suffix, not a count of changed rows. A pure insertion has `old_span: 0`. No source text is included in this field.
+
 Returned by `cn_client::diff_profiles(old_format, old_bytes, new_format, new_bytes, sample_targets)` and `cn profile diff --json`:
 
 - `old_profile_id`, `new_profile_id`, `old_mode`, `new_mode`, `mode_changed`.

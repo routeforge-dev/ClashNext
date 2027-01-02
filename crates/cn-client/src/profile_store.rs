@@ -143,17 +143,11 @@ impl ProfileStore {
         };
         let mut a = validate(&pending)?;
         let mut b = validate(&checkpoint)?;
-        let left = pending.split_inclusive(|c| *c == b'\n');
-        let right = checkpoint.split_inclusive(|c| *c == b'\n');
-        let saved_lines = left.clone().count();
-        let applied_lines = right.clone().count();
-        let prefix = left.clone().zip(right.clone()).take_while(|(a,b)| a == b).count();
-        let suffix = left.rev().zip(right.rev()).take(saved_lines.min(applied_lines) - prefix)
-            .take_while(|(a,b)| a == b).count();
+        let range = crate::v2::source_range(&pending, &checkpoint);
         let review = SourceReview {
-            saved: revision(&pending), last_applied: revision(&checkpoint), saved_lines, applied_lines,
-            first_line: (saved_lines != prefix || applied_lines != prefix).then_some(prefix + 1),
-            saved_span: saved_lines - prefix - suffix, applied_span: applied_lines - prefix - suffix,
+            saved: revision(&pending), last_applied: revision(&checkpoint),
+            saved_lines: range.old_lines, applied_lines: range.new_lines, first_line: range.first_line,
+            saved_span: range.old_span, applied_span: range.new_span,
             saved_nodes: a.nodes.len(), applied_nodes: b.nodes.len(),
             saved_groups: a.groups.len(), applied_groups: b.groups.len(),
             saved_rules: a.rules.len(), applied_rules: b.rules.len(),

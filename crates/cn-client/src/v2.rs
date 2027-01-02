@@ -620,6 +620,30 @@ pub struct TargetRouteChangeV2 {
     pub new_final_action: Option<String>,
 }
 
+/// Lines include their terminators. A zero-length span means insertion or
+/// deletion; these are enclosing ranges, not a count of individual edits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceRange {
+    pub old_lines: usize,
+    pub new_lines: usize,
+    pub first_line: Option<usize>,
+    pub old_span: usize,
+    pub new_span: usize,
+}
+
+pub(crate) fn source_range(old: &[u8], new: &[u8]) -> SourceRange {
+    let left = old.split_inclusive(|c| *c == b'\n');
+    let right = new.split_inclusive(|c| *c == b'\n');
+    let old_lines = left.clone().count();
+    let new_lines = right.clone().count();
+    let prefix = left.clone().zip(right.clone()).take_while(|(a,b)| a == b).count();
+    let suffix = left.rev().zip(right.rev()).take(old_lines.min(new_lines) - prefix)
+        .take_while(|(a,b)| a == b).count();
+    SourceRange { old_lines, new_lines,
+        first_line: (old_lines != prefix || new_lines != prefix).then_some(prefix + 1),
+        old_span: old_lines - prefix - suffix, new_span: new_lines - prefix - suffix }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileDiffV2 {
     #[serde(deserialize_with = "runtime_version")]
@@ -631,6 +655,8 @@ pub struct ProfileDiffV2 {
     pub old_mode: Option<String>,
     pub new_mode: Option<String>,
     pub mode_changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_range: Option<SourceRange>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub setting_changes: BTreeMap<String, [String; 2]>,
     pub nodes: Option<NodesDiffSummaryV2>,
@@ -1121,6 +1147,7 @@ fn failed_diff(old_id: Option<String>, new_id: Option<String>, category: &str) -
         old_mode: None,
         new_mode: None,
         mode_changed: false,
+        source_range: None,
         setting_changes: BTreeMap::new(),
         nodes: None,
         groups: None,
@@ -1445,6 +1472,7 @@ fn diff_profiles_typed(
         old_mode: Some(routing_mode_slug(old_ir.mode).to_string()),
         new_mode: Some(routing_mode_slug(new_ir.mode).to_string()),
         mode_changed: old_ir.mode != new_ir.mode,
+        source_range: Some(source_range(old_bytes, new_bytes)),
         setting_changes: setting_changes(&old_ir, &new_ir),
         nodes: Some(NodesDiffSummaryV2 {
             added: nodes_added,
@@ -1804,6 +1832,24 @@ rules: ['MATCH,REJECT']
     }
 
     #[test]
+    fn source_range_retains_line_endings_and_empty_sides_without_serializing_lines() {
+        let a = b"# hidden-comment\nmode: rule\nsecret: private\n";
+        let b = b"mode: rule\nsecret: private\n";
+        let c = b"mode: rule\r\nsecret: private\n";
+        for (before, after, first, removed, inserted) in [
+            (&a[..], &b[..], Some(1), 1, 0), (b, a, Some(1), 0, 1), (b, c, Some(1), 1, 1),
+            (b, &b[..b.len()-1], Some(2), 1, 1), (c, c, None, 0, 0),
+        ] {
+            let report = diff_profiles("clash", before, "clash", after, &[]);
+            let delta = &report["source_range"];
+            assert_eq!(delta["first_line"], json!(first));
+            assert_eq!(delta["old_span"], removed);
+            assert_eq!(delta["new_span"], inserted);
+            assert!(!report.to_string().contains("hidden-comment") && !report.to_string().contains("private"));
+        }
+    }
+
+    #[test]
     fn offline_settings_are_allowlisted_and_legacy_diffs_still_decode() {
         let old = b"mixed-port: 7890\nallow-lan: false\nsecret: private\nlog-level: private";
         let new = b"mixed-port: 7891\nallow-lan: true\nsecret: other\nlog-level: info";
@@ -1814,8 +1860,10 @@ rules: ['MATCH,REJECT']
         }));
         assert!(!report.to_string().contains("private"));
         report.as_object_mut().unwrap().remove("setting_changes");
+        report.as_object_mut().unwrap().remove("source_range");
         let legacy: ProfileDiffV2 = serde_json::from_value(report).unwrap();
         assert!(legacy.setting_changes.is_empty());
+        assert!(legacy.source_range.is_none());
     }
 
     #[test]
