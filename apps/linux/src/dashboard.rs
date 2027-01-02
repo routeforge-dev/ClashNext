@@ -16,6 +16,10 @@ mod hub;
 mod sync;
 #[path = "feeds.rs"]
 mod feeds;
+#[path = "private_file.rs"]
+mod private_file;
+#[path = "dns_lab.rs"]
+mod dns_lab;
 #[path = "node_conversion.rs"]
 mod conversion;
 pub(crate) use conversion::convert_nodes;
@@ -555,11 +559,11 @@ const DNS_FIELDS: &[(&str, &str, &str)] = &[
     ("dns.nameserver", "DNS 上游", "代理上游，英文逗号分隔或 JSON 数组"),
     ("dns.direct-nameserver", "直连上游", "直连上游，英文逗号分隔或 JSON 数组"),
     ("dns.default-nameserver", "引导上游", "引导服务器 IP，英文逗号分隔或 JSON 数组"),
+    ("dns.listen", "DNS 监听", "仅回环地址，例如 127.0.0.1:1053。窗口不开放 DNS 端口。"),
     ("dns.nameserver-policy", "分域策略", r#"分域 JSON，例如 {"*.test":"192.0.2.53"}"#),
     ("dns.fake-ip-range", "Fake-IP IPv4", "IPv4 网段，例如 198.18.0.0/15"),
     ("dns.fake-ip-range6", "Fake-IP IPv6", "IPv6 网段，例如 fc00::/18"),
     ("dns.fake-ip-filter", "Fake-IP 过滤", "域名模式，英文逗号分隔或 JSON 数组。空列表为 []"),
-    ("dns.listen", "DNS 监听", "仅回环地址，例如 127.0.0.1:1053。窗口不开放 DNS 端口。"),
 ];
 
 fn dns_private(key: &str) -> bool {
@@ -572,6 +576,7 @@ enum Message {
     Requests(requests::Event),
     Feeds(feeds::Event),
     Convert(conversion::Event),
+    DnsLab(dns_lab::Event),
     Health(health::Event),
     SwitchOverrides,
     PreviewOverride,
@@ -921,6 +926,7 @@ struct Dashboard {
     dns_key: Option<&'static str>,
     dns_note: &'static str,
     query: DnsQuery,
+    dns_lab: Option<dns_lab::Form>,
     pins: Pins,
     pin_confirm: Option<PinEdit>,
     pin_note: &'static str,
@@ -1031,6 +1037,7 @@ pub fn run(
                 settings,
                 dns_note: "",
                 query: DnsQuery::default(),
+                dns_lab: None,
                 pin_note: if pins.blocked() { pins::INVALID } else { "" },
                 pins,
                 pin_confirm: None,
@@ -1824,6 +1831,7 @@ impl Dashboard {
             Message::Page(destination) => {
                 self.disconnect_confirm = false;
                 self.conversion = None;
+                self.dns_lab = None;
                 self.fallback = !self.available(destination) || (destination == Page::Subscriptions
                     && !self.feeds.open && !self.can_choose_file());
                 let destination = if self.fallback { Page::Status } else { destination };
@@ -1864,6 +1872,13 @@ impl Dashboard {
             Message::Certificate(event) => return self.certificate.update(event, matches!(self.page, Page::Settings | Page::Mitm)),
             Message::Requests(event) if self.page == Page::Connections => self.request_event(event),
             Message::Convert(event) if self.page == Page::Profile => return self.conversion_event(event),
+            Message::DnsLab(dns_lab::Event::Open) if self.page == Page::Dns && self.dns_lab.is_none() => {
+                self.dns_lab = Some(dns_lab::Form::default());
+                return hub::top();
+            }
+            Message::DnsLab(event) if self.page == Page::Dns => {
+                if let Some(form) = &mut self.dns_lab { return form.update(event); }
+            }
             Message::Feeds(event) => {
                 if matches!(event, feeds::Event::Focus(false)) && matches!(self.page, Page::Settings | Page::Mitm) {
                     self.certificate.leave();
@@ -2937,6 +2952,7 @@ impl Dashboard {
                 }
             }
             Message::CancelTakeover if self.disconnect_confirm => self.disconnect_confirm = false,
+            Message::CancelTakeover if self.dns_lab.is_some() => return self.update(Message::DnsLab(dns_lab::Event::Clear)),
             Message::CancelTakeover if self.proxy_confirm || self.tun_confirm => self.cancel_takeover(),
             Message::CancelTakeover if self.conversion.is_some() => return self.conversion_event(conversion::Event::Cancel),
             Message::ProxyReadback(check, matches) if self.proxy_check.as_ref().is_some_and(|pending| Arc::ptr_eq(pending, &check)) => {
@@ -2950,6 +2966,7 @@ impl Dashboard {
             }
             Message::Quit => {
                 self.conversion = None;
+                self.dns_lab = None;
                 self.proxy_confirm = false;
                 self.tun_confirm = false;
                 self.drop_system_proxy(false);
@@ -3806,11 +3823,11 @@ impl Dashboard {
         };
         let mut body = column![
             heading("TAKEOVER", "接管方式", 20),
-            row![local, system].spacing(8),
+            row![title("普通功能", 15), local, system].spacing(8).align_y(iced::Alignment::Center),
             caption(scope),
             caption("仅本地端口只转发手动指定的应用。系统代理仅影响遵守桌面设置的应用，确认后生效。"),
             caption(format!("{} │ 不提供系统级断网保护。断开或退出后，系统可能直连。", self.guard_label())),
-            caption(format!("增强模式 {} / DNS {} / 偏好：{}（不自动启用）", self.tun_status(),
+            caption(format!("增强功能 │ TUN 接管 {} / DNS {} / 偏好：{}（不自动启用）", self.tun_status(),
                 enabled(self.sample.takeover.dns_enabled), self.preference.map(desktop::Preference::label).unwrap_or("读取失败"))),
         ];
         if tun_client::installed() {
@@ -3886,6 +3903,14 @@ impl Dashboard {
         }
         if self.dns_key.is_none() && !self.dns_note.is_empty() { body = body.push(caption(self.dns_note)); }
         for &(key, name, hint) in if runtime { RUNTIME_FIELDS } else { DNS_FIELDS } {
+            let section = match key {
+                "mixed-port" => Some("普通功能 / 本地监听与日志"),
+                "sniffer.enable" => Some("增强功能 / 流量嗅探与 TUN 接管"),
+                "hosts" => Some("普通功能 / 本地映射与 DNS 上游"),
+                "dns.nameserver-policy" => Some("增强功能 / 分域策略与 Fake-IP 地址池"),
+                _ => None,
+            };
+            if let Some(section) = section { body = body.push(title(section, 16)); }
             let local = self.settings.local(key).is_some();
             let origin = if local { "本地覆写" } else { "跟随订阅" };
             let controls = if key == "allow-lan" {
@@ -3937,6 +3962,11 @@ impl Dashboard {
         if runtime { return panel(body); }
         for (key, name) in [("dns.enable", "启用 DNS"), ("dns.ipv6", "DNS AAAA"), ("ipv6", "节点 IPv6"),
             ("dns.x-clashnext-exclude-simple-hostnames", "排除单标签主机名"), ("dns.enhanced-mode", "DNS 解析模式")] {
+            if key == "dns.enable" { body = body.push(title("普通功能 / DNS 与 IPv6", 16)); }
+            if key == "dns.enhanced-mode" {
+                body = body.push(title("增强功能 / DNS 解析", 16))
+                    .push(caption("Fake-IP 返回映射地址，Redir-Host 返回解析地址。两者都不会切换路由模式或启用 TUN。"));
+            }
             let selected = self.settings.local(key).map(|value| match value {
                 serde_json::Value::Bool(true) => "true",
                 serde_json::Value::Bool(false) => "false",

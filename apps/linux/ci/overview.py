@@ -4,6 +4,7 @@ import json
 from itertools import groupby
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFont
+import struct
 import subprocess
 import sys
 import tempfile
@@ -243,6 +244,29 @@ def verify_dock(frame):
     return badges, y
 
 
+def verify_dns_capture(path):
+    assert path.stat().st_mode & 0o777 == 0o600, 'unexpected capture permissions'
+    data = path.read_bytes()
+    magic, major, minor, _, _, snaplen, link = struct.unpack_from('<IHHIIII', data)
+    assert (magic, major, minor, link) == (0xa1b2c3d4, 2, 4, 101), 'not raw IP PCAP'
+    offset = 24
+    pair = []
+    for response in (False, True):
+        _, _, length, original = struct.unpack_from('<IIII', data, offset)
+        offset += 16
+        packet = data[offset:offset+length]
+        offset += length
+        assert 40 <= length == original == len(packet) <= snaplen
+        assert packet[0] >> 4 == 4 and packet[9] == 17 and int.from_bytes(packet[2:4], 'big') == length
+        header = (packet[0] & 15) * 4
+        src, dst, udp_length = struct.unpack_from('!HHH', packet, header)
+        assert udp_length == length - header and (src if response else dst) == 53
+        transaction, flags, questions, answers = struct.unpack_from('!HHHH', packet, header + 8)
+        assert bool(flags & 0x8000) == response and questions == 1 and bool(answers) == response
+        pair.append(((packet[12:16], src), (packet[16:20], dst), transaction))
+    assert offset == len(data) and pair[0] == (pair[1][1], pair[1][0], pair[1][2]), 'not one DNS exchange'
+
+
 def exercise(window, directory, theme, state):
     light = theme == 'light'
     signal, paper, body = ('e5df19', 'f6f5f0', '1e2027') if light else ('d6d119', '15161c', 'ecedef')
@@ -251,7 +275,7 @@ def exercise(window, directory, theme, state):
         subprocess.run(['xdotool', 'mousemove', '--window', window, str(x), str(y), 'click', '1',
                         'mousemove', '--window', window, '125', '50'], check=True, timeout=4)
 
-    def capture(name, ready):
+    def capture(name, ready, *, private=False):
         path = directory / f'{name}-{theme}.png'
         deadline = time.monotonic() + 8
         while True:
@@ -261,7 +285,7 @@ def exercise(window, directory, theme, state):
             if ready(frame):
                 return frame
             if time.monotonic() >= deadline:
-                failed = directory / f'failed-{path.stem}-{frame.width}x{frame.height}.png'
+                failed = (path.parent if private else directory) / f'failed-{path.stem}-{frame.width}x{frame.height}.png'
                 frame.save(failed)
                 raise AssertionError(f'Expected dashboard state not rendered: {failed}')
             time.sleep(.15)
@@ -269,11 +293,8 @@ def exercise(window, directory, theme, state):
     def selected(frame, y):
         return pixels(frame, (4, y-15, 111, y+15), signal, 3) > 1000
 
-    def exercise_converter(subscriptions):
-        # The subscription bank uses the fresh, no-profile process. Never type
-        # a path or a node into this window: all frames are public evidence.
-        left, right = 116 + 24 + 16, subscriptions.width - 24 - 16
-        dock = subscriptions.height - 60
+    def tool_controls(page):
+        dock = page.height - 60
         chip, panel, quiet = ('eceae2', 'ffffff', '5e5a60') if light else ('262935', '1d1f27', 'a9adb8')
 
         def bands(frame, x, color):
@@ -290,16 +311,17 @@ def exercise(window, directory, theme, state):
             # the paper. Keep the same reference mask and overlap threshold.
             ink = ImageChops.difference(image, Image.new('RGB', image.size, '#' + background)).convert('L')
             peak = ink.getextrema()[1]
-            assert peak > 60, f'missing or illegible converter label: {label}'
+            assert peak > 60, f'missing or illegible tool label: {label}'
             # verify_caption thresholds observed/reference at 60/100.
             normalized = ink.point(lambda p: p * 153 / peak).convert('RGB')
             verify_caption(normalized, '000000', label, size)
 
-        def button(frame, x, label, *, required=False, disabled=False):
+        def button(frame, x, label, *, required=False, disabled=False, primary=False):
             # Sample inside the rounded end, then match the actual glyphs.
             candidates = []
             end = x + 14*len(label) + 46
-            for y in bands(frame, x+9, chip):
+            fill = signal if primary else chip
+            for y in bands(frame, x+9, fill):
                 # A short label can match the first two glyphs of a format or
                 # sort plate. Require the trailing dot and gap of the full button.
                 if pixels(frame, (end+1, y-3, end+5, y+3), panel, 3) != 24:
@@ -307,18 +329,27 @@ def exercise(window, directory, theme, state):
                 dot = (end-17, y-1, end-13, y+2)
                 # Back and Add share a column, width and four-character label.
                 # Only Add and Preview are disabled on the empty form.
-                if pixels(frame, dot, quiet if disabled else body, 12) < 9:
+                ink = '161616' if primary else quiet if disabled else body
+                if pixels(frame, dot, ink, 12) < 9:
                     continue
                 try:
-                    caption(frame.crop((x+14, y-11, x+18+14*len(label), y+11)), chip, label, 14)
+                    caption(frame.crop((x+14, y-11, x+18+14*len(label), y+11)), fill, label, 14)
                 except AssertionError as error:
                     candidates.append((y, str(error)))
                     continue
                 return y
             if required:
-                raise AssertionError(f'missing converter button {label}: {candidates}')
+                raise AssertionError(f'missing tool button {label}: {candidates}')
             return None
 
+        return bands, caption, button, chip, panel, quiet
+
+    def exercise_converter(subscriptions):
+        # The subscription bank uses the fresh, no-profile process. Never type
+        # a path or a node into this window: all frames are public evidence.
+        left, right = 116 + 24 + 16, subscriptions.width - 24 - 16
+        dock = subscriptions.height - 60
+        bands, caption, button, chip, panel, quiet = tool_controls(subscriptions)
         entry = left + 6*14 + 46 + 10  # after 返回本地配置
         entry_y = button(subscriptions, entry, '节点转换', required=True)
         assert button(subscriptions, left, '返回本地配置', required=True) == entry_y, 'missing converter entry'
@@ -368,6 +399,91 @@ def exercise(window, directory, theme, state):
         capture('node-conversion-return', lambda im: selected(im, 398) and button(im, entry, '节点转换') == entry_y
                 and button(im, left, '返回本地配置') == entry_y)
         print(f'{theme}: X11 node conversion {form.size}, empty list, add/preview disabled, no export, Escape and return to subscriptions')
+
+    def exercise_dns_lab(page, scratch):
+        # Use the existing window, after disconnecting its disposable listener.
+        # Keep paths and PCAP in the private tempdir, never in uploaded frames.
+        left, right = 116 + 24 + 16, page.width - 24 - 16
+        bands, caption, button, _, panel, _ = tool_controls(page)
+        entry = right - (5*14 + 46)
+        entry_y = button(page, entry, '测试与抓包', required=True)
+        policy_y = button(page, right - (4*14 + 46), '规则列表', required=True)
+        assert button(page, entry-116-8, '接管与覆写', required=True) == entry_y
+        assert button(page, right-102-8-102, '路由策略', required=True) == policy_y
+        for y, label in [(policy_y, '普通功能'), (entry_y, '增强功能')]:
+            caption(page.crop((left-1, y-22, left+65, y)), panel, label, 16)
+        mouse(entry+50, entry_y)
+        back = right - 102
+        grab = left + 102 + 8
+        clear = grab + 116 + 8
+
+        def matches(im, x, y, label, size):
+            try:
+                caption(im.crop((x-1, y-12, x+size*len(label)+1, y+12)), panel, label, size)
+                return True
+            except AssertionError:
+                return False
+
+        def ready(im):
+            top = button(im, back, '返回统计')
+            return (top and matches(im, left, top+42, '未接管', 15)
+                    and button(im, left, '开始测试', primary=True))
+
+        idle = capture('dns-lab-offline', ready)
+        y = button(idle, left, '开始测试', primary=True, required=True)
+        assert button(idle, grab, '测试并抓包', required=True) == button(idle, clear, '清除', required=True) == y
+        assert not button(idle, back, '确认导出', disabled=True)
+        # Locate the selected mode plate. Its inner border excludes the two
+        # short edge strips; the first plate is Fake-IP, the second Redir-Host.
+        def mode_selected(im, fake):
+            start = left if fake else left+132
+            return next((cy for cy in bands(im, start+9, body) if y-115 < cy < y-55
+                         and pixels(im, (start+88, cy-13, start+113, cy-9), body, 3) > 80), None)
+
+        mode_y = mode_selected(idle, False)
+        assert mode_y and not mode_selected(idle, True), 'expected Redir-Host selected'
+        mouse(left+46, y)
+
+        def passed(im, captured):
+            return (matches(im, left, y+51, '自测通过', 16)
+                    and matches(im, left+76, y+51, '已抓包' if captured else '未抓包', 16))
+
+        plain = capture('dns-lab-redir-host', lambda im: passed(im, False))
+        assert not button(plain, back, '确认导出', disabled=True) and not button(plain, back, '确认导出')
+        mouse(left+56, mode_y)
+        capture(scratch / 'mode', lambda im: mode_selected(im, True) and not passed(im, False))
+        mouse(grab+52, y)
+        recorded = capture('dns-lab-fake-ip', lambda im: passed(im, True) and button(im, back, '确认导出', disabled=True))
+        assert mode_selected(recorded, True)
+        save_y = button(recorded, back, '确认导出', required=True, disabled=True)
+        target = scratch / 'dns.pcap'
+        assert not target.exists()
+
+        def save():
+            mouse(left+50, save_y)
+            subprocess.run(['xdotool', 'type', '--delay', '25', str(target)], check=True, timeout=4)
+            capture(scratch / 'destination', lambda im: button(im, back, '确认导出') == save_y, private=True)
+            mouse(back+42, save_y)
+
+        save()
+        saved = capture(scratch / 'published', lambda im: target.exists() and matches(im, left, save_y+42, '已新建抓包文件', 15)
+                        and button(im, back, '确认导出', disabled=True), private=True)
+        assert passed(saved, True)
+        verify_dns_capture(target)
+        original = target.stat()
+        save()
+        capture(scratch / 'rejected', lambda im: matches(im, left, save_y+42, '目标已存在', 15), private=True)
+        assert target.stat().st_ino == original.st_ino and target.stat().st_mtime_ns == original.st_mtime_ns
+        mouse(clear+30, y)
+        cleared = capture(scratch / 'cleared', lambda im: matches(im, left, y+42, '已清除本次自测', 15), private=True)
+        assert not passed(cleared, True) and not button(cleared, back, '确认导出')
+        assert not button(cleared, back, '确认导出', disabled=True)
+        cleared.save(directory / f'dns-lab-cleared-{theme}.png')
+        verify_dns_capture(target)
+        mouse(back+45, button(cleared, back, '返回统计', required=True))
+        capture(scratch / 'back', lambda im: button(im, entry, '测试与抓包') == entry_y)
+        print(f'DNS_LAB_LINUX_X11 theme={theme} takeover=off redir-host=0 fake-ip=2 raw=101 '
+              'dns_pair=verified private_export=0600 overwrite=refused clear=passed')
 
     # The default 1160 x 760 window is also the geometry used by LXQt's
     # disconnect action. Park the mouse outside buttons before sampling ink.
@@ -579,6 +695,20 @@ def exercise(window, directory, theme, state):
         assert marker == {'status': 'revoked', 'revoked_sha256': digest}
         assert not key.exists() and not public.exists() and not (authority / 'ca.pem').exists()
         print(f'{theme}: X11 local certificate cancel, create, protected key, revoke and matching marker passed')
+
+        # The earlier switch checks cancel on purpose. Disconnect only after
+        # every listener-dependent check, and require the live scope readback.
+        mouse(55, 100)
+        capture(Path(scratch) / 'before-stop', lambda im: selected(im, 100) and sampled_rates(im))
+        mouse(638, 450)
+        capture(Path(scratch) / 'stop', lambda im: not selected(im, 100)
+                and pixels(im, (590, 515, 650, 540), signal, 4) > 850)
+        mouse(620, 527)
+        capture(Path(scratch) / 'after-stop', lambda im: selected(im, 100))
+        mouse(55, 309)
+        page = capture('dns-features', lambda im: selected(im, 309) and
+                       pixels(im, (135, 20, 370, 70), BANKS[3][2 if light else 3], 25) > 60)
+        exercise_dns_lab(page, Path(scratch))
 
 
 if __name__ == '__main__':
