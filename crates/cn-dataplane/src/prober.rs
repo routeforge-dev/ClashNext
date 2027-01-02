@@ -342,7 +342,7 @@ impl ProxyRuntime {
         self.probe_with_policy(self.policy_arc(), target_name, url_str, exit_check_url, timeout_dur, stop).await
     }
 
-    async fn probe_with_policy(
+    pub(crate) async fn probe_with_policy(
         &self,
         policy: Arc<CompiledPolicy>,
         target_name: &str,

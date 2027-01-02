@@ -597,11 +597,16 @@ async fn dispatch_request(
             ("200 OK", Some(json!({ "evicted": evicted })))
         }
         ("GET", "/v2/snapshot") => ("200 OK", Some(runtime.snapshot_v2(false))),
-        ("POST", "/v2/network-controls") => {
+        ("POST", "/v2/network-controls" | "/v2/measurements") => {
             if !config.allow_network_control || config.secret.as_deref().is_none_or(|s| s.trim().is_empty()) {
                 return ("403 Forbidden", None);
             }
-            let reply = runtime.network_controls(&req.body, &tokio::runtime::Handle::current());
+            let executor = tokio::runtime::Handle::current();
+            let reply = if req.path == "/v2/measurements" {
+                runtime.measurements(&req.body, &executor)
+            } else {
+                runtime.network_controls(&req.body, &executor)
+            };
             let code = match reply["status"].as_str() {
                 Some("ok") => "200 OK",
                 Some("conflict" | "unavailable" | "ineligible") => "409 Conflict",

@@ -301,6 +301,17 @@ pub unsafe extern "C" fn cn_runtime_network_json(handle: *const CNRuntimeHandle,
 }
 
 /// # Safety
+/// Keep the handle and request bytes live until return. Confirm targets and URLs before starting.
+#[no_mangle]
+pub unsafe extern "C" fn cn_runtime_measurements_json(handle: *const CNRuntimeHandle, request: *const u8, len: usize) -> *mut c_char {
+    if handle.is_null() || request.is_null() || !(1..=4096).contains(&len) { return ptr::null_mut(); }
+    json_result(AssertUnwindSafe(|| {
+        let h = unsafe { &*handle };
+        Some(h.proxy_runtime.measurements(unsafe { slice::from_raw_parts(request, len) }, h.tokio_rt.handle()))
+    }))
+}
+
+/// # Safety
 /// Keep the handle live for the entire call. Only enable after explicit consent.
 #[no_mangle]
 pub unsafe extern "C" fn cn_runtime_set_health_probes(handle: *const CNRuntimeHandle, enabled: u32) -> u32 {

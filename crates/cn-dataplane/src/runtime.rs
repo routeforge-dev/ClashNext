@@ -329,6 +329,7 @@ pub(crate) fn udp_target(host: &Host, port: u16) -> TargetAddr<'_> {
     TargetAddr { host, port }
 }
 
+mod measurements;
 mod network_controls;
 
 pub struct ProxyRuntime {
@@ -357,6 +358,7 @@ pub struct ProxyRuntime {
     supervised_outbounds: AtomicBool,
     path_probe_enabled: AtomicBool,
     session_controls: RwLock<network_controls::SessionControls>,
+    measurements: parking_lot::Mutex<measurements::Batch>,
     kill_switch: AtomicBool,
     kill_switch_tripped: AtomicBool,
     traffic_stop: tokio::sync::watch::Sender<()>,
@@ -404,6 +406,7 @@ impl ProxyRuntime {
             supervised_outbounds: AtomicBool::new(false),
             path_probe_enabled: AtomicBool::new(false),
             session_controls: RwLock::default(),
+            measurements: parking_lot::Mutex::default(),
             kill_switch: AtomicBool::new(false),
             kill_switch_tripped: AtomicBool::new(false),
             traffic_stop: tokio::sync::watch::channel(()).0,
@@ -474,6 +477,7 @@ impl ProxyRuntime {
             // underlay while armed is; a later report must not auto-resume it.
             if context.is_some() || self.try_trip_kill_switch("network context lost").is_none() {
                 self.session_controls.write().revoke();
+                self.revoke_measurements();
                 self.revoke_packet_capture();
             }
             self.bootstrap_dns().network_changed();
@@ -637,6 +641,7 @@ impl ProxyRuntime {
         let rule_count = hdr.rule_count;
         let sha = hdr.sha256_hex();
         let short_sha = &sha[..12.min(sha.len())];
+        self.revoke_measurements();
         self.revoke_packet_capture();
         self.policy
             .store(Arc::new(CompiledPolicy::new(Arc::new(rules), outbounds)));
@@ -749,6 +754,7 @@ impl ProxyRuntime {
         if *current == Some(listener) {
             *current = None;
             self.revoke_packet_capture();
+            self.revoke_measurements();
             self.session_controls.write().revoke();
             self.rewrites.write().revoke();
         }
@@ -935,6 +941,7 @@ impl ProxyRuntime {
             // reload exits above, leaving both the active policy and grant intact.
             self.session_controls.write().revoke();
             self.rewrites.write().profile_changed();
+            self.revoke_measurements();
             self.revoke_packet_capture();
             self.policy
                 .store(Arc::new(CompiledPolicy::new(rules, outbounds)));
@@ -961,6 +968,7 @@ impl ProxyRuntime {
     /// Shrinks dynamic in-memory caches (Fake-IP pool and traffic ring buffer) in response to
     /// OS memory-pressure notifications (`NEPacketTunnelProvider` / `onTrimMemory`).
     pub fn on_memory_warning(&self) -> usize {
+        self.revoke_measurements();
         self.revoke_packet_capture();
         let dns_evicted = self
             .dns
@@ -1087,6 +1095,7 @@ impl ProxyRuntime {
         }
         self.kill_switch_tripped.store(true, Ordering::Release);
         self.revoke_packet_capture();
+        self.revoke_measurements();
         controls.revoke();
         self.traffic_stop.send_replace(());
         // A reset must not admit new sessions into this trip's cancellation sweep.
@@ -1143,6 +1152,7 @@ impl ProxyRuntime {
     pub fn voluntary_disconnect(&self) -> usize {
         let mut controls = self.session_controls.write();
         self.revoke_packet_capture();
+        self.revoke_measurements();
         controls.revoke();
         self.traffic_stop.send_replace(());
         self.close_all_connections()

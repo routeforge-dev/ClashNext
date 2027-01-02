@@ -318,6 +318,19 @@ pub unsafe extern "C" fn cn_tun_network_json(handle: CNTunHandle, request: *cons
     }))
 }
 
+/// # Safety
+/// Request bytes must remain readable. Start only after explicit local confirmation.
+#[no_mangle]
+pub unsafe extern "C" fn cn_tun_measurements_json(handle: CNTunHandle, request: *const u8, len: usize) -> *mut c_char {
+    if request.is_null() || !(1..=4096).contains(&len) { return ptr::null_mut(); }
+    json_result(AssertUnwindSafe(|| {
+        let entries = sessions().lock().ok()?;
+        let session = entries.by_handle.get(&handle)?;
+        let bytes = unsafe { slice::from_raw_parts(request, len) };
+        Some(session.runtime.measurements(bytes, session.executor.as_ref()?.handle()))
+    }))
+}
+
 #[no_mangle]
 pub extern "C" fn cn_tun_set_health_probes(handle: CNTunHandle, enabled: u32) -> i32 {
     if enabled > 1 { return INVALID; }
@@ -501,6 +514,7 @@ pub unsafe extern "C" fn cn_tun_close(handle: *mut u64) -> i32 {
         unsafe { handle.write(0) };
         if let Some(session) = entry {
             session.runtime.revoke_tun_capture();
+            session.runtime.revoke_measurements();
             if let Some(executor) = &session.executor {
                 session.runtime.set_session_health_probes(false, executor.handle());
             }
