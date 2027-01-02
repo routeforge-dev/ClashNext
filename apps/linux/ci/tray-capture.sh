@@ -908,9 +908,31 @@ with Image.open(sys.argv[1]) as shot:
     verify_caption(body.crop((left+14, y-11, left+73, y+11)), 'e5df19', '确认移除', 14)
 PY
 review_action 确认移除
-# OCR joins the start of the receipt to the adjacent navigation button.
-# Verify its session outcome, the missing row and the actual cache removal.
-expect_text 会话未变
+# The mixed OCR model also confuses 会话 at this caption size. Check every
+# glyph of the actual receipt, then the row and both persisted checkpoints.
+for attempt in {1..20}; do
+  import -window "$window" "$work/page.png"
+  if /usr/bin/python3 - "$work/page.png" <<'PY'
+from PIL import Image
+from ci.overview import verify_caption
+import sys
+with Image.open(sys.argv[1]) as shot:
+    receipt = shot.convert('RGB').crop((153, 340, 381, 363))
+    try:
+        verify_caption(receipt, 'ffffff', '已移除订阅及其副本，当前会话未变。', 13)
+    except AssertionError:
+        sys.exit(1)
+PY
+  then break; fi
+  if (( attempt == 20 )); then
+    cp "$work/page.png" "$out/missing-action.png"
+    echo 'Missing complete subscription removal receipt' >&2
+    exit 1
+  fi
+  sleep .4
+done
+text=$(ocr_window | tr -d '[:space:]')
+text+=$(ocr_controls | tr -d '[:space:]')
 [[ $text != *刷新订阅* && $text != *审阅已确认版* ]]
 test ! -e "$cache"
 cmp "$managed/profile.yaml" "$work/before-modules.yaml"
