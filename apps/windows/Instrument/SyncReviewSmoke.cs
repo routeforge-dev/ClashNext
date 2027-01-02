@@ -44,7 +44,8 @@ public sealed partial class MainWindow
                 bool shown = false;
                 bool applied = await Preview(right, compareWith: left, confirm: summary =>
                 {
-                    shown = summary.Contains($"规则 3 → 3（{expected}）") && Private(summary);
+                    shown = summary.Contains($"规则 3 → 3（{expected}）") && Private(summary) &&
+                        summary.Contains(yaml == basis ? "原文一致（各 1 行）" : "首处差异：第 1 行");
                     return Task.FromResult(false);
                 });
                 Check(shown && !applied && await ReadSource() == original, "rule difference or cancellation: " + expected);
@@ -272,7 +273,8 @@ public sealed partial class MainWindow
             Task<bool> Cancel(string summary)
             {
                 reviews++;
-                Check(summary.Contains("S3") && summary.Contains("路由模式 规则 → 全局") && summary.Contains("内容已变") && Private(summary) && Current() == saved,
+                Check(summary.Contains("S3") && summary.Contains("路由模式 规则 → 全局") && summary.Contains("内容已变") &&
+                    summary.Contains("原文对照：") && summary.Contains("首处差异：") && Private(summary) && Current() == saved,
                     "missing redacted source or diff, or premature commit");
                 return Task.FromResult(false);
             }
@@ -308,6 +310,20 @@ public sealed partial class MainWindow
             Check(adopted.PreviousHash == saved.Hash && adopted.Hash == reviewedHash && await ReadSource() == remote &&
                 File.ReadAllBytes(adopted.State).SequenceEqual(File.ReadAllBytes(peer + ".sync.json")), "reviewed pair not adopted");
             int before = requests;
+            bool undoReviewed = false;
+            await Run("undo", summary =>
+            {
+                undoReviewed = summary.Contains("上一本机版本") && summary.Contains("原文对照：") &&
+                    summary.Contains("首处差异：") && summary.Contains("待重连生效") && Private(summary);
+                return Task.FromResult(false);
+            });
+            Check(undoReviewed && SyncReport.Text.Contains("取消") && Current() == adopted && await ReadSource() == remote,
+                "undo cancellation lost previous copy or revealed the profile");
+            await File.AppendAllTextAsync(adopted.Previous, "# private-note\n");
+            await Run("undo");
+            Check(SyncReport.Text.Contains("没有可撤销") && await ReadSource() == remote && Current().PreviousHash != saved.Hash,
+                "changed undo target accepted");
+            await File.WriteAllTextAsync(adopted.Previous, local, StrictUtf8);
             using (File.OpenRead(Path.Combine(root, "active"))) await Run("undo", Accept);
             Check(Current() == adopted && await ReadSource() == remote && SyncReport.Text.Contains("未能确认"), "failed commit lost previous copy");
             await Run("undo", Accept);
@@ -326,7 +342,8 @@ public sealed partial class MainWindow
             await Run("compare", summary =>
             {
                 reviews++;
-                Check(summary.Contains("只读") && summary.Contains("路由模式 规则 → 全局") && Private(summary), "unsafe conflict comparison");
+                Check(summary.Contains("只读") && summary.Contains("路由模式 规则 → 全局") &&
+                    summary.Contains("原文对照：") && summary.Contains("差异范围：") && Private(summary), "unsafe conflict comparison");
                 return Task.FromResult(true);
             });
             Check(reviews == 6 && Current() == restored && revision == 5 && await ReadSource() == local &&
@@ -335,6 +352,20 @@ public sealed partial class MainWindow
                     string text = File.ReadAllText(file);
                     return !text.Contains(access) && !text.Contains(secret) && !text.Contains(password);
                 }), "comparison adopted or persisted credentials");
+            // Reconcile the local edit to the last downloaded bytes, then pull the peer's
+            // newer version. Opening a different file with those bytes must not inherit undo.
+            Check(await PreviewEdit(local, remote, Accept), "could not reselect the last downloaded bytes");
+            var previousHash = reviewedHash;
+            await Run("pull", Accept);
+            var latest = Current();
+            Check(latest.PreviousHash == previousHash && latest.Hash == reviewedHash && await ReadSource() == await File.ReadAllTextAsync(peer),
+                "newer remote did not produce a rollback target");
+            Check(await Preview(peer, confirm: Accept) && reviewedHash == latest.Hash, "identical file not selected");
+            before = requests;
+            await Run("undo");
+            Check(SyncReport.Text.Contains("没有可撤销") && Current() == latest && profilePath == peer && requests == before,
+                "a different file inherited the sync rollback");
+            Console.WriteLine($"source-sync-undo/{theme}: PASS previous snapshot binding, same-byte source isolation, cancellation and offline restore");
             Check(await Preview(fixture, confirm: Accept) && await ReadSource() == original, "original file changed");
             SyncProvider.SelectedIndex = 0;
             SyncRegion.Text = SyncBucket.Text = SyncKey.Text = "";

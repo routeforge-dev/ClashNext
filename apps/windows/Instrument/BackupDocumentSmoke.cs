@@ -91,6 +91,7 @@ public sealed partial class MainWindow
         {
             reviews++;
             Check(summary.Contains("全局 → 规则") && summary.Contains("内容已变") && !summary.Contains("private-") &&
+                summary.Contains("原文对照：") && summary.Contains("首处差异：") && summary.Contains("加密备份") &&
                 !summary.Contains(password), "unsafe or incomplete preview");
             return Task.FromResult(false);
         });
@@ -138,6 +139,9 @@ public sealed partial class MainWindow
         var undo = backupPrompt ?? throw new InvalidDataException("File rollback not offered");
         await WaitForLayout(undo);
         Check(undo.DefaultButton == ContentDialogButton.Close && DialogButton(undo, "取消") != null, "undo missing cancel action");
+        Check(undo.Content is ScrollViewer { Content: TextBlock report } && report.Text.Contains("恢复前副本") &&
+            report.Text.Contains("原文对照：") && report.Text.Contains("首处差异：") && !report.Text.Contains("private-"),
+            "file undo missing private source comparison");
         await ActivateReading(DialogButton(undo, "仅恢复本机") ?? throw new InvalidDataException("Missing rollback action"));
         while (busy) await Task.Delay(16, timeout.Token);
         Check(BackupReport.Text.Contains("已离线撤销") && previous.Bytes.All(b => b == 0) && previousBackup == null &&

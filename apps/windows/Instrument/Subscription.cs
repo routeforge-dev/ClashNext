@@ -60,6 +60,8 @@ public sealed partial class MainWindow
     {
         if (profilePath == null || hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
         if (draft == original || StrictUtf8.GetByteCount(draft) is < 1 or > EditLimit) throw new InvalidDataException();
+        var scope = selections;
+        var generation = profileReviewGeneration;
         var staged = CachePath(Path.GetExtension(profilePath).TrimStart('.'));
         bool created = false;
         try
@@ -69,6 +71,7 @@ public sealed partial class MainWindow
                 created = true;
                 await file.WriteAsync(StrictUtf8.GetBytes(draft));
             }
+            if (generation != profileReviewGeneration || !ReferenceEquals(scope, selections)) throw new InvalidOperationException();
             return await Preview(staged, owned: true, confirm: confirm, editing: true);
         }
         finally { if (created && profilePath != staged) ReleaseCache(staged); }
@@ -137,6 +140,7 @@ public sealed partial class MainWindow
 
     private async Task<string> EditRules(string draft)
     {
+        var generation = profileReviewGeneration;
         var rows = new ListView { Height = 190, SelectionMode = ListViewSelectionMode.Single };
         var action = new ComboBox { Header = "操作", ItemsSource = new[] { "在前面插入", "追加到末尾", "替换", "删除", "移动" }, SelectedIndex = 0 };
         var value = new TextBox { Header = "新规则", IsSpellCheckEnabled = false, IsTextPredictionEnabled = false,
@@ -182,7 +186,9 @@ public sealed partial class MainWindow
             back.IsEnabled = offset > 0;
             next.IsEnabled = offset + labels.Count < page.Total;
             dialog.IsSecondaryButtonEnabled = undo.Count > 0;
-            var result = await dialog.ShowAsync();
+            if (generation != profileReviewGeneration) return draft;
+            var result = await ShowProfileDialog(dialog);
+            if (generation != profileReviewGeneration) return draft;
             if (requested != offset) continue;
             if (result == ContentDialogResult.None) return draft;
             if (result == ContentDialogResult.Secondary)
@@ -230,21 +236,30 @@ public sealed partial class MainWindow
 
     private async void EditProfile(object sender, RoutedEventArgs e) => await Action(async () =>
     {
+        var generation = profileReviewGeneration;
         string source;
         try
         {
-            if (await OpenSource() is not string current) return;
+            if (await OpenSource() is not string current || generation != profileReviewGeneration) return;
             source = current;
         }
         catch (SourceReplaced replaced) { Notice.Text = replaced.Message; return; }
         catch (Exception ex) when (ex is InvalidDataException or System.Text.DecoderFallbackException)
         { Notice.Text = "请重新导入未变更的 UTF-8 配置，编辑上限为 256 KiB。"; return; }
-        var editor = new TextBox { Text = source, AcceptsReturn = true, IsSpellCheckEnabled = false,
+        var scope = selections;
+        bool Current() => generation == profileReviewGeneration && ReferenceEquals(scope, selections) &&
+            !hadRuntime && !runtime.Running && !quitting;
+        var editor = new TextBox { AcceptsReturn = true, Text = source, IsSpellCheckEnabled = false,
             FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["CodeFont"],
-            IsTextPredictionEnabled = false, TextWrapping = TextWrapping.NoWrap, Height = 320, MinWidth = 360 };
+            IsTextPredictionEnabled = false, TextWrapping = TextWrapping.NoWrap, Height = 260 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(editor, "配置原文草稿");
         var displayed = editor.Text;
         var exact = source;
-        var panel = new StackPanel { Spacing = 8 };
+        var restore = new Button { Content = "恢复编辑前原文", Style = ConsoleStyle("CutButton"), IsEnabled = false };
+        const string draftNotice = "仅修改草稿。原文可能含凭据，切到其他窗口会关闭编辑器并放弃草稿。";
+        var note = new TextBlock { Style = ConsoleStyle("Caption"), Text = draftNotice };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetLiveSetting(note, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        var panel = new StackPanel { Spacing = 8, Children = { note, restore } };
         var fields = new List<(string Path, string Kind)>();
         var picker = new ComboBox { Header = "设置项", MaxWidth = 196 };
         var textValue = new TextBox { Header = "新值", IsSpellCheckEnabled = false, IsTextPredictionEnabled = false, MaxLength = 1024 };
@@ -279,21 +294,68 @@ public sealed partial class MainWindow
         picker.SelectionChanged += (_, _) => UpdateOptions();
         UpdateOptions();
         bool clash = Format(profilePath!) == "clash";
-        string DraftText() => editor.Text == displayed ? exact : editor.Text.ReplaceLineEndings("\n");
+        // TextBox normalizes return characters. Preserve the original bytes whenever
+        // we install a known draft, including mixed terminators and the last newline.
+        string DraftText() => editor.Text == displayed ? exact : editor.Text.ReplaceLineEndings(exact.Contains("\r\n") ? "\r\n" : "\n");
         string? snapshot = null;
         int offset = 0;
         bool loading = false;
+        int draftVersion = 0;
+        void InvalidateFields()
+        {
+            draftVersion++;
+            if (!clash) return;
+            snapshot = null;
+            picker.SelectedIndex = -1;
+            picker.IsEnabled = back.IsEnabled = next.IsEnabled = false;
+            page.Text = "请重新读取设置";
+        }
+        bool installing = false;
+        editor.TextChanging += (_, _) =>
+        {
+            if (installing) return;
+            InvalidateFields();
+            restore.IsEnabled = true;
+            note.Text = draftNotice;
+        };
+        void SetDraft(string text)
+        {
+            InvalidateFields();
+            installing = true;
+            try { editor.Text = text; }
+            finally { installing = false; }
+            exact = text;
+            displayed = editor.Text;
+            restore.IsEnabled = exact != source;
+            note.Text = draftNotice;
+        }
+        restore.Click += (_, _) =>
+        {
+            try
+            {
+                if (!Current() || profilePath == null || SyncSlot.Hash(profilePath, EditLimit) != reviewedHash)
+                    throw new InvalidDataException();
+                SetDraft(source);
+                editor.Header = null;
+                note.Text = "已恢复编辑前原文。原文件未改变，切到其他窗口会放弃草稿。";
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                note.Text = "来源已变化或无法读取，未恢复。请放弃编辑并重新打开配置。";
+            }
+        };
         async Task LoadPage(int start)
         {
             if (loading) return;
             loading = true;
             back.IsEnabled = next.IsEnabled = reload.IsEnabled = picker.IsEnabled = false;
             snapshot = null;
+            var version = draftVersion;
             var draft = DraftText();
             try
             {
                 var result = await WithDraft(draft, (path, _) => Tool("profile", "fields", "--profile", path, "--offset", start.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-                if (draft != DraftText() || hadRuntime || runtime.Running || quitting) return;
+                if (version != draftVersion || !Current()) return;
                 var labels = new List<string>();
                 picker.SelectedIndex = -1;
                 fields.Clear();
@@ -312,7 +374,7 @@ public sealed partial class MainWindow
                 next.IsEnabled = result["next"] != null;
                 page.Text = fields.Count == 0 ? "无可编辑项" : $"{start + 1}–{start + fields.Count} / {result["total"]}";
             }
-            catch (Exception) { page.Text = "读取失败"; }
+            catch (Exception) { if (version == draftVersion && Current()) page.Text = "读取失败"; }
             finally { loading = false; reload.IsEnabled = true; }
         }
         if (clash)
@@ -320,16 +382,11 @@ public sealed partial class MainWindow
             reload.Click += async (_, _) => await LoadPage(0);
             back.Click += async (_, _) => await LoadPage(Math.Max(0, offset - 32));
             next.Click += async (_, _) => await LoadPage(offset + fields.Count);
-            editor.TextChanged += (_, _) => {
-                if (snapshot == null || DraftText() == snapshot) return;
-                snapshot = null;
-                picker.IsEnabled = back.IsEnabled = next.IsEnabled = false;
-                page.Text = "草稿已变更";
-            };
             var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            toolbar.Children.Add(reload); toolbar.Children.Add(back); toolbar.Children.Add(next); toolbar.Children.Add(page);
+            toolbar.Children.Add(reload); toolbar.Children.Add(back); toolbar.Children.Add(next);
             panel.Children.Add(toolbar);
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            panel.Children.Add(page);
+            var row = new StackPanel { Spacing = 6 };
             row.Children.Add(picker); row.Children.Add(choice); row.Children.Add(port);
             panel.Children.Add(row);
             panel.Children.Add(textValue);
@@ -346,9 +403,10 @@ public sealed partial class MainWindow
             rules.Click += (_, _) => { if (!loading) { openRules = true; dialog.Hide(); } };
             panel.Children.Insert(0, rules);
         }
-        while (true)
+        while (Current())
         {
-            var result = await dialog.ShowAsync();
+            var result = await ShowProfileDialog(dialog);
+            if (!Current()) return;
             if (openRules)
             {
                 openRules = false;
@@ -357,10 +415,8 @@ public sealed partial class MainWindow
                 {
                     var changed = await EditRules(prior);
                     if (changed == prior) continue;
-                    if (prior != DraftText() || hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
-                    exact = changed;
-                    editor.Text = exact;
-                    displayed = editor.Text;
+                    if (prior != DraftText() || !Current()) return;
+                    SetDraft(changed);
                     editor.Header = "规则草稿已更新，尚未确认。";
                     await LoadPage(0);
                 }
@@ -382,9 +438,9 @@ public sealed partial class MainWindow
                         _ => (choice.SelectedItem as Choice)?.Key
                     };
                     if (value == null) { editor.Header = "请选择目标值。"; continue; }
-                    exact = await PatchDraft(draft, field.Path, value);
-                    editor.Text = exact;
-                    displayed = editor.Text;
+                    var patched = await PatchDraft(draft, field.Path, value);
+                    if (!Current()) return;
+                    SetDraft(patched);
                     editor.Header = $"已写入草稿：{FieldTitle(field.Path)}";
                     await LoadPage(offset);
                     continue;
@@ -393,7 +449,7 @@ public sealed partial class MainWindow
                 if (StrictUtf8.GetByteCount(draft) is < 1 or > EditLimit)
                 { editor.Header = "配置不能为空或超过 256 KiB。"; continue; }
                 if (await PreviewEdit(source, draft)) return;
-                editor.Header = "已保留原配置。";
+                editor.Header = "已取消，草稿仍保留，原配置未改变。";
             }
             catch (SourceReplaced replaced) { editor.Header = replaced.Message; }
             catch (Exception) { editor.Header = result == ContentDialogResult.Secondary
