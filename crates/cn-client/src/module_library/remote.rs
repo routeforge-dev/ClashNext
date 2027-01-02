@@ -15,7 +15,12 @@ enum Remote {
 }
 
 fn endpoint(raw: &str) -> Result<Url, Error> {
-    if raw.len() > 8192 || raw.contains(['?', '#', '\\']) || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if raw.contains('?') { return Err(Error::Invalid); }
+    subscription_endpoint(raw)
+}
+
+pub(crate) fn subscription_endpoint(raw: &str) -> Result<Url, Error> {
+    if raw.len() > 8192 || raw.contains(['#', '\\']) || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(Error::Invalid);
     }
     let url = Url::parse(raw).map_err(|_| Error::Invalid)?;
@@ -40,15 +45,16 @@ fn public(ip: IpAddr) -> bool {
     }
 }
 
-async fn download(url: &Url) -> Result<String, Error> {
+pub(crate) async fn download(url: &Url, subscription: bool) -> Result<String, Error> {
     let host = url.domain().ok_or(Error::Invalid)?;
     let addresses: Vec<_> = tokio::net::lookup_host((host, 443)).await.map_err(|_| Error::Io)?.collect();
     if addresses.is_empty() || !addresses.iter().all(|a| public(a.ip())) { return Err(Error::Invalid); }
     // Pin the checked answers while keeping the original hostname for TLS and Host.
-    get(Client::builder(), url, &addresses).await
+    get(Client::builder(), url, &addresses, subscription).await
 }
 
-async fn get(builder: ClientBuilder, url: &Url, addresses: &[SocketAddr]) -> Result<String, Error> {
+async fn get(builder: ClientBuilder, url: &Url, addresses: &[SocketAddr], subscription: bool) -> Result<String, Error> {
+    let limit = if subscription { MAX_PROFILE_BYTES } else { MAX_BYTES };
     let client = builder.https_only(true).no_proxy().redirect(redirect::Policy::none()).referer(false)
         .resolve_to_addrs(url.domain().ok_or(Error::Invalid)?, addresses)
         .timeout(TIMEOUT).build().map_err(|_| Error::Io)?;
@@ -56,12 +62,25 @@ async fn get(builder: ClientBuilder, url: &Url, addresses: &[SocketAddr]) -> Res
         .send().await.map_err(|_| Error::Io)?;
     if response.status() != StatusCode::OK || response.headers().contains_key(header::CONTENT_RANGE)
         || response.headers().contains_key(header::CONTENT_ENCODING)
-        || response.content_length().is_some_and(|len| len > MAX_BYTES as u64) {
+        || response.content_length().is_some_and(|len| len > limit as u64) {
         return Err(Error::Invalid);
+    }
+    if subscription {
+        let mut expiry = None;
+        for header in response.headers().get_all("subscription-userinfo") {
+            for field in header.to_str().map_err(|_| Error::Invalid)?.split(';') {
+                let Some((key, value)) = field.split_once('=') else { continue; };
+                if !key.trim().eq_ignore_ascii_case("expire") { continue; }
+                let value = value.trim().parse::<u64>().map_err(|_| Error::Invalid)?;
+                if expiry.replace(value).is_some() { return Err(Error::Invalid); }
+            }
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| Error::Invalid)?.as_secs();
+        if expiry.is_some_and(|time| time != 0 && time <= now) { return Err(Error::Invalid); }
     }
     let mut bytes = Vec::with_capacity(response.content_length().unwrap_or(0) as usize);
     while let Some(chunk) = response.chunk().await.map_err(|_| Error::Io)? {
-        if chunk.len() > MAX_BYTES - bytes.len() { return Err(Error::Invalid); }
+        if chunk.len() > limit - bytes.len() { return Err(Error::Invalid); }
         bytes.extend_from_slice(&chunk);
     }
     String::from_utf8(bytes).map_err(|_| Error::Invalid)
@@ -72,7 +91,7 @@ pub fn remote_request(dir: &Path, profile: &[u8], raw: &[u8], expected: Option<&
     review_download(dir, profile, raw, expected, |url| {
         if tokio::runtime::Handle::try_current().is_ok() { return Err(Error::Busy); }
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| Error::Io)?;
-        let result = rt.block_on(async { tokio::time::timeout(TIMEOUT, download(url)).await });
+        let result = rt.block_on(async { tokio::time::timeout(TIMEOUT, download(url, false)).await });
         // A timed-out system resolver may still be completing its blocking lookup.
         rt.shutdown_background();
         result.map_err(|_| Error::Io)?
@@ -151,8 +170,35 @@ mod tests {
             };
             let builder = Client::builder().add_root_certificate(reqwest::Certificate::from_der(&chain.ca_der).unwrap());
             let addresses = [addr];
-            let (_, result) = tokio::join!(server, get(builder, &url, &addresses));
+            let (_, result) = tokio::join!(server, get(builder, &url, &addresses, false));
             if valid { assert_eq!(result.unwrap(), "[Rule]"); } else { assert!(matches!(result, Err(Error::Invalid))); }
+        }
+    }
+
+    #[tokio::test]
+    async fn approved_subscription_response_rejects_expired_ambiguous_and_redirected_content() {
+        let chain = cn_dns::test_pki::issue_localhost_chain("feeds.test", [31; 32], [32; 32]);
+        let acceptor = tokio_rustls::TlsAcceptor::from(chain.server_config());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addresses = [listener.local_addr().unwrap()];
+        let url = subscription_endpoint("https://feeds.test/links?fixture=sample").unwrap();
+        assert!(endpoint(url.as_str()).is_err());
+        for (headers, allowed) in [("200 OK\r\nsubscription-userinfo: expire=0",true),
+            ("200 OK\r\nsubscription-userinfo: expire=1",false), ("200 OK\r\nsubscription-userinfo: expire=unknown",false),
+            ("200 OK\r\nsubscription-userinfo: expire=0; expire=1",false), ("302 Found\r\nLocation: /redirect",false)] {
+            let server = async {
+                let mut stream = acceptor.accept(listener.accept().await.unwrap().0).await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") { request.push(stream.read_u8().await.unwrap()); }
+                assert!(request.starts_with(b"GET /links?fixture=sample HTTP/1.1\r\n"));
+                let body = "http://local.test#A";
+                stream.write_all(format!("HTTP/1.1 {headers}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                let _ = stream.shutdown().await;
+            };
+            let builder = Client::builder().add_root_certificate(reqwest::Certificate::from_der(&chain.ca_der).unwrap());
+            let (_, result) = tokio::join!(server, get(builder, &url, &addresses, true));
+            assert_eq!(result.is_ok(), allowed);
+            if let Ok(raw) = result { assert_eq!(cn_ir::subscription::import_subscription(&raw).unwrap().len(), 1); }
         }
     }
 

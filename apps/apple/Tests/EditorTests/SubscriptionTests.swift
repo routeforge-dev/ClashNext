@@ -184,8 +184,13 @@ final class SubscriptionTests: XCTestCase {
         XCTAssertFalse(store.updatingManaged)
         await library.refresh(a.id)
         let update = try await store.reviewSubscription(XCTUnwrap(library.choice(.candidate)))
+        let lines = Self.first.filter { $0 == 10 }.count
+        XCTAssertEqual(update.diff?.sourceRange, .changed(first: lines + 1, oldLines: lines, newLines: lines + 1, oldSpan: 0, newSpan: 1))
+        XCTAssertEqual(update.diff?.rules?.equal, true)
         XCTAssertEqual(store.currentProfile?.bytes, Self.first)
         try await store.confirmSubscription(update)
+        XCTAssertEqual(store.lastComparison?.source, "订阅候选")
+        XCTAssertEqual(store.lastProfileDiff?.sourceRange, update.diff?.sourceRange)
         XCTAssertEqual(store.currentProfile?.bytes, next)
         await library.refresh(a.id)
         XCTAssertEqual(library.problem(a.id), .timeout)
@@ -230,6 +235,35 @@ final class SubscriptionTests: XCTestCase {
         try await reopened.confirmSubscription(other)
         XCTAssertEqual(reopened.currentProfile?.bytes, Self.second)
         print("CN_APPLE_SUBSCRIPTIONS_RECOVERY_OK")
+    }
+
+    @MainActor
+    func testSessionUndoCannotRestoreRemovedSubscription() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = await makeStore(root) { _ in Self.second }
+        let library = store.subscriptions
+        await library.add(Self.secondURL)
+        let id = try XCTUnwrap(library.selectedID)
+        await library.refresh(id)
+        let candidate = try await store.reviewSubscription(XCTUnwrap(library.choice(.candidate)))
+        try await store.confirmSubscription(candidate)
+        await store.beginSourceEdit()
+        let edited = Self.second + Data("# local\n".utf8)
+        store.updateSourceDraft(String(decoding: edited, as: UTF8.self))
+        await store.previewSourceEdit()
+        await store.confirmPendingReplacement()
+        let session = try XCTUnwrap(store.sourceUndoSession)
+        await store.reviewSourceUndo(session: session)
+        XCTAssertTrue(store.pendingSourceUndo)
+        await library.remove(id)
+        await store.confirmPendingReplacement()
+        XCTAssertEqual(store.sessionRevision, session)
+        XCTAssertTrue(store.currentProfile?.bytes == edited)
+        XCTAssertTrue(library.sources.isEmpty)
+        XCTAssertFalse(store.pendingSourceUndo)
+        XCTAssertTrue(store.errorBanner?.contains("未撤销") == true)
+        print("CN_APPLE_SOURCE_UNDO_REMOVED_SUBSCRIPTION_REJECTED_OK")
     }
 
     @MainActor

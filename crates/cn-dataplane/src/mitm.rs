@@ -261,6 +261,8 @@ struct Grant {
     key: Option<Zeroizing<Vec<u8>>>,
     enabled: bool,
     hosts: Vec<String>,
+    excluded: std::collections::HashSet<String>,
+    review: Option<(String, uuid::Uuid, std::time::Instant)>,
     cache: LruCache<String, Arc<ServerConfig>>,
 }
 
@@ -312,6 +314,7 @@ impl MitmAuthority {
             authorized: hosts.clone(),
             grant: Mutex::new(Grant {
                 key: Some(key.bytes), enabled: true, hosts,
+                excluded: Default::default(), review: None,
                 cache: LruCache::new(NonZeroUsize::new(LEAF_CACHE_CAPACITY).unwrap()),
             }),
             changed: tokio::sync::watch::channel(()).0,
@@ -333,6 +336,28 @@ impl MitmAuthority {
             "revoked":grant.key.is_none(), "hosts":grant.hosts, "fingerprint_sha256":self.fingerprint()})
     }
 
+    // Exact exclusions are monotonic until this authority is dropped. A
+    // wildcard or a later selection change must not silently restore access.
+    pub(crate) fn exclude(&self, host: &str, expected: Option<&str>) -> Option<Value> {
+        let name = normalize_mitm_pattern(host).ok()?;
+        if name.contains('*') || !self.authorized.iter().any(|p| host_matches_pattern(&name, p)) { return None; }
+        let mut grant = self.grant.lock();
+        if grant.key.is_none() || grant.excluded.contains(&name) || grant.excluded.len() >= 1024 { return None; }
+        let Some(expected) = expected else {
+            let ticket = uuid::Uuid::new_v4();
+            grant.review = Some((name, ticket, std::time::Instant::now()));
+            return Some(json!({"status":"preview", "revision":ticket.to_string(), "lifetime_seconds":60}));
+        };
+        let (reviewed, ticket, started) = grant.review.as_ref()?;
+        if reviewed != &name || ticket.to_string() != expected || started.elapsed().as_secs() >= 60 { return None; }
+        grant.review = None;
+        grant.hosts.retain(|p| p != &name);
+        grant.excluded.insert(name);
+        grant.cache.clear();
+        self.changed.send_replace(());
+        Some(json!({"status":"excluded", "excluded_count":grant.excluded.len()}))
+    }
+
     // A controller may suspend or restore original grants, never add another grant.
     pub(crate) fn update(&self, enabled: Option<bool>, hosts: Option<Vec<String>>) -> Result<(), &'static str> {
         let hosts = hosts.map(|raw| {
@@ -347,8 +372,10 @@ impl MitmAuthority {
         let mut grant = self.grant.lock();
         if grant.key.is_none() { return Err("CA revoked"); }
         if !self.validity.current() { return Err("CA outside validity period"); }
+        if hosts.as_ref().is_some_and(|v| v.iter().any(|h| grant.excluded.contains(h))) { return Err("host retired"); }
         let enabled = enabled.unwrap_or(grant.enabled);
         if enabled != grant.enabled || hosts.as_ref().is_some_and(|v| v != &grant.hosts) {
+            grant.review = None;
             grant.enabled = enabled;
             if let Some(hosts) = hosts { grant.hosts = hosts; }
             grant.cache.clear();
@@ -379,6 +406,8 @@ impl MitmAuthority {
         let mut grant = self.grant.lock();
         grant.enabled = false;
         grant.hosts.clear();
+        grant.excluded.clear();
+        grant.review = None;
         grant.cache.clear();
         grant.key = None;
         self.changed.send_replace(());
@@ -399,14 +428,16 @@ impl MitmAuthority {
     pub fn should_intercept(&self, host: &str) -> bool {
         let Ok(name) = normalize_mitm_pattern(host) else { return false; };
         let grant = self.grant.lock();
-        grant.enabled && !name.contains('*') && grant.hosts.iter().any(|pattern| host_matches_pattern(&name, pattern))
+        grant.enabled && !name.contains('*') && !grant.excluded.contains(&name)
+            && grant.hosts.iter().any(|pattern| host_matches_pattern(&name, pattern))
             && self.validity.current()
     }
 
     pub fn server_config_for(&self, host: &str) -> io::Result<Arc<ServerConfig>> {
         let norm = normalize_mitm_pattern(host).map_err(|_| io::ErrorKind::InvalidInput)?;
         let mut grant = self.grant.lock();
-        if !self.validity.current() || norm.contains('*') || !grant.enabled || !grant.hosts.iter().any(|pattern| host_matches_pattern(&norm, pattern)) {
+        if !self.validity.current() || norm.contains('*') || !grant.enabled || grant.excluded.contains(&norm)
+            || !grant.hosts.iter().any(|pattern| host_matches_pattern(&norm, pattern)) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         if let Some(cached) = grant.cache.get(&norm) {
@@ -866,6 +897,42 @@ mod tests {
         assert_eq!(revoked["revoked_sha256"], info.fingerprint_sha256);
         assert!(!dir.path().join(CA_KEY_FILE).exists());
         assert!(MitmAuthority::load(dir.path(), &["api.example.test".into()]).is_err());
+    }
+
+    #[test]
+    fn exclusion_overrides_wildcards_cached_permissions_and_stale_sessions() {
+        let dir = TempDir::new();
+        init_ca(dir.path()).unwrap();
+        let host = "api.owned.test";
+        let authorized = [host.into(), "*.owned.test".into()];
+        let auth = MitmAuthority::load(dir.path(), &authorized).unwrap();
+        let ticket = || auth.exclude(host, None).unwrap()["revision"].as_str().unwrap().to_owned();
+        assert!(auth.exclude("*.owned.test", None).is_none());
+        assert!(auth.exclude("foreign.test", None).is_none());
+        let first = ticket();
+        let replacement = ticket();
+        assert!(auth.exclude(host, Some(&first)).is_none());
+        assert!(auth.exclude("other.owned.test", Some(&replacement)).is_none());
+        assert!(MitmAuthority::load(dir.path(), &authorized).unwrap().exclude(host, Some(&replacement)).is_none());
+        auth.update(Some(false), None).unwrap();
+        assert!(auth.exclude(host, Some(&replacement)).is_none());
+        auth.update(Some(true), None).unwrap();
+        let expired = ticket();
+        auth.grant.lock().review.as_mut().unwrap().2 -= std::time::Duration::from_secs(60);
+        assert!(auth.exclude(host, Some(&expired)).is_none());
+        assert!(auth.server_config_for(host).is_ok());
+        let changes = auth.changed.subscribe();
+        let current = ticket();
+        assert_eq!(auth.exclude("API.Owned.test.", Some(&current)).unwrap()["status"], "excluded");
+        assert!(changes.has_changed().unwrap());
+        assert!(auth.exclude(host, Some(&current)).is_none());
+        assert!(auth.update(Some(true), Some(authorized.to_vec())).is_err());
+        assert!(auth.server_config_for(host).is_err());
+        assert!(!auth.should_intercept(host));
+        assert!(auth.should_intercept("other.owned.test"));
+        auth.update(Some(false), None).unwrap();
+        auth.update(Some(true), None).unwrap();
+        assert!(!auth.should_intercept(host));
     }
 
     #[tokio::test]

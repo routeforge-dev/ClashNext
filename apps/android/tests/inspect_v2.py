@@ -992,12 +992,31 @@ def exercise_managed_replacement(profile):
     # The editor never opens on the stale copy. It reviews the file on disk first.
     fixture.click('编辑源文本', scroll=True)
     page_feedback('托管副本已被外部替换，请先确认差异再编辑。')
+    fixture.app('原文对照', scroll=True)
+    fixture.app('当前配置 → 托管副本', scroll=True)
+    line = len(profile.splitlines()) + 1
+    summary = fixture.label(fixture.app('原文有变更', scroll=True))
+    if not all(label in summary for label in (f'首处差异 / 第 {line} 行', '原范围 / 0 行（插入）', f'新范围 / 第 {line} 行')):
+        raise RuntimeError('Comment-only insertion was not located in the managed review')
+    if any('external 1' in fixture.label(n) or 'v4.example' in fixture.label(n) for n in fixture.tree()):
+        raise RuntimeError('Managed review exposed raw source text')
+    fixture.app('规则 3 → 3 · 未变', scroll=True)
     fixture.click('应用变更', scroll=True)
     page_feedback('已替换当前配置，未启动连接。')
     fixture.click('编辑源文本', scroll=True)
     fixture.app('# external 1')
-    fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
-                             n.get('class') == 'android.widget.EditText', 'source draft'))
+
+    def focus_source():
+        fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                                 n.get('class') == 'android.widget.EditText', 'source draft'))
+
+    focus_source()
+    fixture.adb('shell', 'input', 'text', 'x')
+    fixture.click('撤销')
+    fixture.app('已撤销上次修改，原文件未改变。')
+    fixture.click('校验并比较')
+    fixture.app('配置未修改。')
+    focus_source()
     fixture.adb('shell', 'input', 'text', 'unsaved-draft')
     fixture.app('unsaved-draft')
     second = profile.rstrip('\n') + '\n# external 2'
@@ -1017,18 +1036,86 @@ def exercise_managed_replacement(profile):
     page_feedback('已替换当前配置，未启动连接。')
     print('managed replacement: draft rejected, managed copy unchanged', flush=True)
 
+    fixture.click('编辑源文本', scroll=True)
+    fixture.click('规则列表')
+    fixture.click('2 / DOMAIN,example.org,B')
+    fixture.click('删除规则')
+    fixture.click('确认从草稿删除')
+    fixture.app('规则总数 / 2')
+    fixture.click('校验并比较')
+    page_feedback('配置已校验，等待确认。')
+    fixture.app('当前配置 → 编辑草稿', scroll=True)
+    fixture.app('新范围 / 0 行（删除）', scroll=True)
+    fixture.click('应用变更', scroll=True)
+    page_feedback('已替换当前配置，未启动连接。')
+    fixture.app('节点 1 · 策略组 2 · 规则 2')
+    def undo_review():
+        fixture.click('撤销上次编辑', scroll=True)
+        page_feedback('请核对编辑前原文的差异。')
+        fixture.app('当前配置 → 编辑前原文', scroll=True)
+        fixture.app('原范围 / 0 行（插入）', scroll=True)
+        fixture.app('规则 2 → 3 · 内容改变', scroll=True)
 
-def exercise_node_conversion():
-    def button(node, label, enabled=True):
-        # Compose can expose the text as a child of the actual button.
-        if node.get('package') != fixture.PACKAGE or node.get('enabled') != str(enabled).lower():
+    undo_review()
+    fixture.click('保留当前配置', scroll=True)
+    page_feedback('已保留当前配置。')
+    fixture.app('节点 1 · 策略组 2 · 规则 2')
+    if private_file(managed) != second:
+        raise RuntimeError('Offline edit or cancelled undo changed the managed file')
+    # Recreate the activity with the same offline document. No editor, IME or source capture.
+    adb = fixture.adb
+    previous = adb('shell', 'settings', 'get', 'system', 'font_scale').strip()
+    try:
+        adb('shell', 'cmd', 'uimode', 'night', 'no')
+        adb('shell', 'wm', 'density', '480')
+        adb('shell', 'settings', 'put', 'system', 'font_scale', '1.5')
+        fixture.app('节点 1 · 策略组 2 · 规则 2')
+        undo_review()
+        fixture.click('确认撤销编辑', scroll=True)
+        page_feedback('已撤销上次编辑，未改动原文件。下次连接时生效。')
+        fixture.app('节点 1 · 策略组 2 · 规则 3')
+        if private_file(managed) != second:
+            raise RuntimeError('Offline undo changed the managed file')
+    finally:
+        if previous == 'null':
+            adb('shell', 'settings', 'delete', 'system', 'font_scale')
+        else:
+            adb('shell', 'settings', 'put', 'system', 'font_scale', previous)
+        adb('shell', 'wm', 'density', '360')
+        adb('shell', 'cmd', 'uimode', 'night', 'yes')
+    fixture.app('节点 1 · 策略组 2 · 规则 3')
+    print('profile source UI: comment range, text undo, reviewed edit, cancellation and offline undo at 360 dp / 1.5x verified', flush=True)
+
+
+def conversion_button(node, label, enabled=True):
+    # Compose can expose the text as a child of the actual button.
+    if node.get('package') != fixture.PACKAGE or node.get('enabled') != str(enabled).lower():
+        return False
+    if node.get('clickable') != 'true' and (enabled or node.get('class') != 'android.widget.Button'):
+        return False
+    if not any(fixture.label(child) == label for child in node.iter('node')):
+        return False
+    left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+    return min(right - left, bottom - top) >= 48 * 2.25
+
+
+def conversion_selected(label):
+    # Selected Compose radios may omit their click action. Check the full-size,
+    # enabled selection itself rather than tapping the selected item again.
+    def matches(n):
+        if n.get('package') != fixture.PACKAGE or n.get('enabled') != 'true':
             return False
-        if node.get('clickable') != 'true' and (enabled or node.get('class') != 'android.widget.Button'):
+        if n.get('checked') != 'true' and n.get('selected') != 'true':
             return False
-        if not any(fixture.label(child) == label for child in node.iter('node')):
+        if not any(fixture.label(child) == label for child in n.iter('node')):
             return False
-        left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+        left, top, right, bottom = map(int, re.findall(r'\d+', n.get('bounds')))
         return min(right - left, bottom - top) >= 48 * 2.25
+    fixture.wait(matches, 'reviewed document selection: ' + label, scroll=True)
+
+
+def exercise_node_conversion(dark=False):
+    button = conversion_button
 
     def empty_form():
         nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
@@ -1039,31 +1126,173 @@ def exercise_node_conversion():
     # Capture the entry before any address is entered. The dialog itself is
     # FLAG_SECURE: inspect its controls without saving the window or its tree.
     entry = fixture.wait(lambda n: button(n, '节点转换'), 'node conversion entry', scroll=True)
-    (SYSTEM_CONTROLS / 'node-conversion-entry.png').write_bytes(
+    shot = 'node-conversion-entry-dark.png' if dark else 'node-conversion-entry.png'
+    (SYSTEM_CONTROLS / shot).write_bytes(
         subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
     fixture.tap(entry)
     fixture.app('来源格式')
     form = empty_form()
-    if not {'URI 列表（含 Base64）', 'Clash', 'Surge 列表', 'sing-box', '逐文件自动识别'} <= {fixture.label(n) for n in form}:
+    sources = {'URI 列表（含 Base64）', 'Clash', 'Surge 列表', 'sing-box', '逐文件自动识别', 'Quantumult X', 'Loon'}
+    if not sources <= {fixture.label(n) for n in form}:
         raise RuntimeError('Missing node conversion source formats')
-    fixture.click('逐文件自动识别')
+    conversion_selected('URI 列表（含 Base64）')
+    for source in ('Quantumult X', 'Loon', '逐文件自动识别'):
+        fixture.tap(fixture.wait(lambda n: button(n, source), 'node source: ' + source))
+        conversion_selected(source)
     fixture.app('添加列表文件', scroll=True)
     if not any(button(n, '添加列表文件') for n in empty_form()):
         raise RuntimeError('Missing enabled node list picker')
     fixture.app('目标格式', scroll=True)
-    fixture.click('URI 列表', scroll=True)
+    fixture.tap(fixture.wait(lambda n: button(n, 'URI 列表'), 'URI target', scroll=True))
+    conversion_selected('URI 列表')
+
+    def recipe_action(label):
+        # Only tap a full-size visible action in the current secure page, never stale coordinates.
+        fixture.tap(fixture.wait(lambda n: button(n, label), 'node recipe action ' + label, scroll=True))
+
+    recipe_action('处理链')
+    fixture.app('步骤 0 / 32')
+    recipe_action('本机保存与载入')
+    recipe_action('返回处理链')
+    recipe_action('添加步骤')
+    fixture.app('选择操作')
+    menu = fixture.tree()
+    for label in ('保留匹配节点', '移除匹配节点', '添加前缀', '添加后缀', '替换名称', '优先排列', '排序',
+                  '设置 UDP / TFO', '地区旗帜', '按配置去重', '取消添加'):
+        if not any(button(n, label) for n in menu):
+            raise RuntimeError('Missing or clipped node recipe operation: ' + label)
+    recipe_action('排序')
+    fixture.click('降序')
+    recipe_action('完成步骤')
+    fixture.app('步骤 1 / 32')
+    recipe_action('停用处理链')
+    recipe_action('启用处理链')
+    recipe_action('第 1 步 / 排序 / 编辑')
+    conversion_selected('降序')
+    recipe_action('放弃修改')
+    for number, operation, initial, alternate in ((2, '地区旗帜', '添加旗帜', '移除旗帜'),
+                                                (3, '按配置去重', '保留首个', '保留末个')):
+        recipe_action('添加步骤')
+        recipe_action(operation)
+        conversion_selected(initial)
+        recipe_action(alternate)
+        conversion_selected(alternate)
+        recipe_action('完成步骤')
+        fixture.app(f'步骤 {number} / 32')
+        recipe_action(f'第 {number} 步 / {operation} / 编辑')
+        conversion_selected(alternate)
+        recipe_action('放弃修改')
+    recipe_action('添加步骤')
+    recipe_action('保留匹配节点')
+    fixture.app('不代表实测出口')
+    conversion_selected('端点格式有效 / 不限')
+    recipe_action('端点格式有效 / 否')
+    conversion_selected('端点格式有效 / 否')
+    fields = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE and
+              n.get('class') == 'android.widget.EditText']
+    if len(fields) < 2:
+        raise RuntimeError('Region condition input missing')
+    fixture.tap(fields[1])
+    fixture.wait(lambda n: n.get('class') == 'android.widget.EditText' and n.get('package') == fixture.PACKAGE
+                 and n.get('focused') == 'true', 'region input focus')
+    fixture.adb('shell', 'input', 'text', 'hk,JP')
+    fixture.app('hk,JP')
+    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
+    recipe_action('完成步骤')
+    fixture.app('步骤 4 / 32')
+    recipe_action('第 4 步 / 保留匹配节点 / 编辑')
+    fixture.app('hk,JP')
+    conversion_selected('端点格式有效 / 否')
+    recipe_action('放弃修改')
+    recipe_action('清空处理链')
+    fixture.app('步骤 0 / 32')
+    recipe_action('返回节点转换')
+    fixture.app('来源格式')
     close = fixture.wait(lambda n: button(n, '关闭转换'), 'close node conversion', scroll=True)
     if not any(button(n, '预览转换', enabled=False) for n in empty_form()):
         raise RuntimeError('Empty node conversion must show a disabled preview button')
     fixture.tap(close)
     fixture.app('管理订阅')
+    theme = 'dark 360dp' if dark else 'light'
+    print(f'Node filters UI / {theme}: manual sources, automatic detection, ten actions and retained choices verified', flush=True)
+    print('Node recipe UI: secure editor, library, step controls, disable, edit, clear and return verified', flush=True)
     print('Node conversion UI: source formats, enabled picker, target format, disabled empty preview, no export and close verified', flush=True)
+
+
+def exercise_reviewed_documents():
+    # Do not capture, save or print the private dialog, its tree, or picker contents.
+    def action(label):
+        return fixture.wait(lambda n: conversion_button(n, label), 'reviewed document action: ' + label, scroll=True)
+
+    selected = conversion_selected
+
+    def choose(label, sample):
+        action(label)
+        fixture.choose(label, sample)
+
+    def inspect(expected=None, counts=None):
+        nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+        text = '\n'.join(fixture.label(n) for n in nodes)
+        if re.search(r'review\.test|ReviewGroup|content://|/storage/|review\.json|whole\.txt|[0-9a-f]{64}|private-sentinel', text):
+            raise RuntimeError('Private input leaked into the document dialog')
+        if expected is None:
+            if '确认并新建文件' in text or '导出预览' in text:
+                raise RuntimeError('Unreviewed or cancelled input still authorizes an export')
+        elif expected not in text or counts not in text or not re.search(r'输出 [1-9][0-9]* 字节', text):
+            raise RuntimeError('Missing reviewed type, counts or size')
+
+    fixture.tap(action('模板产物'))
+    fixture.app('规则集 / rule-set')
+    fixture.app('模块 / module', scroll=True)
+    fixture.app('订阅配置 / subscription', scroll=True)
+    inspect()
+    choose('选择并预览模板', 'review.json')
+    fixture.app('导出预览')
+    inspect('规则集', '节点 0 / 规则 1')
+    fixture.tap(action('确认并新建文件'))
+    fixture.tap(fixture.wait(lambda n: 'documentsui' in n.get('package', '') and n.get('enabled') == 'true'
+                             and fixture.label(n).lower() == 'save', 'new local document'))
+    fixture.app('已新建并回读文件，未应用到当前配置。')
+    inspect()
+    fixture.tap(action('返回配置管理'))
+
+    fixture.tap(action('完整配置转换'))
+    fixture.tap(action('读取 Surge'))
+    fixture.tap(action('读取 sing-box'))
+    choose('选择并预览配置', 'review.json')
+    fixture.app('配置无效')
+    inspect()
+    fixture.tap(action('读取 Clash'))
+    selected('读取 Clash')
+    selected('输出 sing-box')
+    fixture.tap(action('输出 Clash'))
+    selected('输出 Clash')
+    choose('选择并预览配置', 'whole.txt')
+    fixture.app('导出预览')
+    inspect('Clash → Clash', '策略组 1 / 规则 1')
+    fixture.tap(action('取消并返回修改'))
+    fixture.tap(action('输出 sing-box'))
+    selected('输出 sing-box')
+    choose('选择并预览配置', 'whole.txt')
+    fixture.app('导出预览')
+    inspect('Clash → sing-box', '策略组 1 / 规则 1')
+    fixture.tap(action('确认并新建文件'))
+    fixture.wait(lambda n: 'documentsui' in n.get('package', ''), 'local profile destination')
+    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    if any('documentsui' in n.get('package', '') for n in fixture.tree()):
+        fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    fixture.app('已取消导出，请重新预览。')
+    inspect()
+    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    fixture.app('管理订阅')
+    print('Reviewed documents UI: local template save, format isolation, full profile reviews, cancellation and return verified', flush=True)
 
 
 def exercise_subscriptions():
     adb, click, app = fixture.adb, fixture.click, fixture.app
     click('配置')
     exercise_node_conversion()
+    exercise_reviewed_documents()
     click('管理订阅')
     app('订阅 1 / 版本与恢复')
     click('开启自动更新')
@@ -1071,6 +1300,7 @@ def exercise_subscriptions():
     click('关闭自动更新')
     click('审阅新版本', scroll=True)
     app('审阅订阅 1')
+    app('没有当前配置，无法对照原文。', scroll=True)
     click('取消审阅订阅', scroll=True)
     click('订阅 2')
     click('审阅新版本', scroll=True)
@@ -1079,6 +1309,8 @@ def exercise_subscriptions():
     app('已切换至订阅 2，尚未连接。')
     click('订阅 1')
     click('审阅新版本', scroll=True)
+    app('当前配置 → 订阅 1', scroll=True)
+    app('新范围 / 0 行（删除）', scroll=True)
     app('模式 全局 → 规则', scroll=True)
     click('确认切换订阅', scroll=True)
     app('已切换至订阅 1，尚未连接。')
@@ -1904,6 +2136,16 @@ def exercise_empty_home():
             raise RuntimeError('An empty profile must not enable the connection action')
         capture('home-empty-' + theme, dark, output=SYSTEM_CONTROLS)
         exercise_feature_groups(theme, dark)
+        if dark:
+            # Keep the 360 dpi touch-size checks and use a 360 dp wide viewport.
+            try:
+                adb('shell', 'wm', 'size', '810x2160')
+                fixture.click('配置')
+                exercise_node_conversion(dark=True)
+                fixture.click('首页')
+                fixture.app('便携终端')
+            finally:
+                adb('shell', 'wm', 'size', '1080x2400')
     exercise_dns_lab()
     try:
         adb('shell', 'wm', 'density', '320')
@@ -1952,8 +2194,10 @@ def main():
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     from android_preference_return import receive
     receive(notes, fixture.PACKAGE)
-    for marker in ('node search:', 'node lists:', 'DNS lab JNI:', 'private requests:', 'request reasons:', 'subscription recovery:',
-                   'profile sync review:', 'profile documents:', 'session probes:',
+    for marker in ('node search:', 'node lists:', 'node recipes:', 'node filters JNI:', 'DNS lab JNI:',
+                   'private requests:', 'request reasons:', 'subscription recovery:',
+                   'profile source range:', 'profile edit undo:',
+                   'profile sync review:', 'profile documents:', 'reviewed documents:', 'session probes:',
                    'network controls JNI:', 'automatic groups UI:',
                    'profile export:', 'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
                    'desktop preferences Windows:', 'desktop preferences Linux:',
@@ -2151,6 +2395,8 @@ def main():
     exercise_managed_replacement(profile)
     fixture.choose('比较新配置', 'instrument-next.yaml')
     page_feedback('请先核对差异，再决定是否替换当前配置。')
+    app('当前配置 → 导入文件 / Clash YAML', scroll=True)
+    app('首处差异 / 第 1 行', scroll=True)
     app('模式 规则 → 全局', scroll=True)
     app('规则 3 → 3 · 内容改变', scroll=True)
     print('profile diff UI: same-count rule replacement visible before adoption', flush=True)

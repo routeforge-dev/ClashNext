@@ -583,13 +583,13 @@ expect_text() {
     missing=''
     for want in "$@"; do [[ $text == *"$want"* ]] || missing=$want; done
     if [[ -z $missing ]]; then
-      echo "Found $*: $text"
+      echo "Found $*"
       return
     fi
     sleep .4
   done
   cp "$work/page.png" "$out/missing-action.png"
-  echo "Missing $missing: $text" >&2
+  echo "Missing $missing" >&2
   exit 1
 }
 # Preserve screen coordinates but isolate the work area from the navigation
@@ -629,7 +629,7 @@ click_label() {
     sleep .4
   done
   cp "$work/page.png" "$out/missing-action.png"
-  echo "Label $1 not found: $(cut -f12 "$work/page.tsv" | tr -d '[:space:]')" >&2
+  echo "Label $1 not found" >&2
   exit 1
 }
 # Tesseract can lose the entire light-on-dark label. Anchor the primary
@@ -727,7 +727,41 @@ replace_managed '# REPLACED' "$(<default.yaml)"
 click_label 编辑托管配置
 expect_text SOURCE REPLACED
 cp "$work/page.png" "$out/managed-source.png"
-# Type inside the comment, then replace the file again under the open draft.
+# Replace the buffer, review, then restore in place. Neither a stale primary
+# click nor the restored draft may save over the managed file or checkpoint.
+cp "$managed/profile.yaml" "$work/before-source.yaml"
+click_label REPLACED
+xdotool key ctrl+a
+xdotool type --delay 30 'mode: direct'
+click_label 放弃编辑 0 116 校验并比较
+expect_text CNRB
+[[ $text != *REPLACED* ]]
+cp "$work/page.png" "$out/managed-source-review.png"
+# Anchor the restore button to the enabled primary, checking its actual label.
+read -r restore_x restore_y < <(/usr/bin/python3 - "$work/page.png" <<'PY'
+from PIL import Image, ImageChops
+from ci.overview import verify_caption
+import sys
+frame = Image.open(sys.argv[1]).convert('RGB')
+body = frame.crop((116, 0, frame.width, frame.height-60))
+mask = ImageChops.subtract(body.getchannel('G'), body.getchannel('B')).point(lambda d: 255 if d > 150 else 0)
+x0, y0, x1, y1 = mask.getbbox()
+assert 110 <= x1-x0 <= 118 and 36 <= y1-y0 <= 44, 'missing save action'
+x, y = x1+8, (y0+y1)//2
+verify_caption(body.crop((x+14, y-11, x+74, y+11)), 'eceae2', '恢复原文', 14)
+print(116+x+42, y)
+PY
+)
+xdotool mousemove --window "$window" "$restore_x" "$restore_y" click 1
+expect_text SOURCE REPLACED
+[[ $text != *CNRB* ]]
+save_reviewed
+expect_text SOURCE REPLACED
+cmp "$managed/profile.yaml" "$work/before-source.yaml"
+cmp "$managed/last-applied.yaml" default.yaml
+cp "$work/page.png" "$out/managed-source-restored.png"
+echo 'LXQt source review: full replacement restored in draft; stale save disabled, both files unchanged.'
+# Type inside the original comment, then replace the file under the open draft.
 click_label REPLACED
 xdotool type --delay 30 draft
 replace_managed 'mixed-port: 7911' "$(tail -n +3 default.yaml)"
@@ -756,6 +790,16 @@ click_label 选择配置字段
 expect_text FIELDS 65535
 cp "$work/page.png" "$out/managed-fields.png"
 # A save over the current file is checkpointed only after the kernel accepts it.
+click_label 65535
+xdotool type --delay 30 7913
+click_label 放弃编辑 0 116 校验并比较
+expect_text CNRB
+click_label 放弃编辑 0 352 撤销输入
+expect_text FIELDS 65535
+[[ $text != *CNRB* ]]
+cmp "$managed/profile.yaml" "$work/second.yaml"
+cmp "$managed/last-applied.yaml" default.yaml
+echo 'LXQt field review: undo cleared the candidate and left both files unchanged.'
 click_label 65535
 xdotool type --delay 30 7912
 click_label 放弃编辑 0 116 校验并比较
@@ -885,6 +929,14 @@ expect_text 刷新订阅 审阅已确认版
 [[ $text != *offline.test* ]]
 click_label 审阅已确认版
 expect_text SHA256 保留当前配置 CNRB
+cp "$cache" "$work/before-feed-cancel.json"
+click_label 保留当前配置
+expect_text 审阅已确认版
+cmp "$cache" "$work/before-feed-cancel.json"
+cmp "$managed/profile.yaml" "$managed/last-applied.yaml"
+click_label 审阅已确认版
+expect_text SHA256 保留当前配置 CNRB
+echo 'LXQt subscription review: cancelled without publishing, then reopened the confirmed version.'
 click_label 保留当前配置 0 138 确认切换
 expect_text 当前配置 已确认切换
 click_label 移除订阅

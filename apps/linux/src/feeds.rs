@@ -382,8 +382,9 @@ impl Dashboard {
         if let (Some(review), Some(ticket)) = (&self.preview, &self.feeds.review) {
             return column![panel(column![
                 Page::Subscriptions.heading("SUBSCRIPTION REVIEW", "审阅订阅", 20),
-                caption(format!("订阅 {} / {} / SHA256 {}", ticket.id, ticket.slot.label(), ticket.version.digest)),
-                caption("确认将切换本次窗口配置并保存私有副本，不会连接。请核对路由，默认策略可能直连。"),
+                caption(format!("当前：{} → 订阅 {} / {}", self.pins.scope.label, ticket.id, ticket.slot.label())),
+                caption(format!("候选 SHA256 {}", ticket.version.digest)),
+                caption("确认将切换本次窗口配置并保存私有副本，仍需手动重连。请核对路由，默认策略可能直连。"),
                 self.pin_actions(&review.pins, true),
                 row![action("保留当前配置", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
                     action("确认切换", Tone::Primary, send(self.can_switch_profile() && !review.pins.blocked(), Event::Confirm(ticket.nonce.clone())))].spacing(8),
@@ -401,7 +402,9 @@ impl Dashboard {
             row![ui::with_submit(field, add.clone()), action("添加订阅", Tone::Panel, add)].align_y(iced::Alignment::Center).spacing(8),
             caption("自动更新仅窗口聚焦时每小时检查，首次可立即刷新。只校验候选，不自动应用。断开后可审阅、切换和回退。"),
             row![action("返回本地配置", Tone::Panel, send(!self.reading, Event::Close)),
-                action("节点转换", Tone::Panel, ready.then_some(Message::Convert(super::conversion::Event::Open)))]
+                action("节点转换", Tone::Panel, ready.then_some(Message::Convert(super::conversion::Event::Open))),
+                action("模板产物", Tone::Panel, ready.then_some(Message::Convert(super::conversion::Event::OpenTemplate))),
+                action("完整配置转换", Tone::Panel, ready.then_some(Message::Convert(super::conversion::Event::OpenProfile)))]
                 .align_y(iced::Alignment::Center).spacing(10),
         ];
         if !self.feeds.note.is_empty() { body = body.push(caption(self.feeds.note)); }

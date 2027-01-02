@@ -111,6 +111,40 @@ fn killed_apply_preserves_pending_save_and_releases_writer_lock() {
 }
 
 #[test]
+fn source_comparison_tracks_comments_line_endings_and_external_changes_without_printing_values() {
+    let root = tempfile::tempdir().unwrap();
+    let store = cn_client::profile_store::ProfileStore::open(root.path()).unwrap();
+    let original = b"# private-label\r\nmode: rule\r\nsecret: hidden-value\r\n";
+    let applied = store.save(None, original).unwrap();
+    store.apply(&applied, |_| true).unwrap();
+    let compare = || {
+        let result = Command::new(env!("CARGO_BIN_EXE_cn")).args(["profile", "revisions", "--compare-source", "--state-dir"])
+            .arg(root.path()).output().unwrap();
+        assert!(result.status.success());
+        for bytes in [&result.stdout, &result.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains("private-label") && !text.contains("hidden-value"));
+        }
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    assert!(compare()["first_line"].is_null());
+    let first = store.save(Some(&applied), b"# private-label\r\n# inserted\nmode: rule\r\nsecret: hidden-value\r\n").unwrap();
+    let review = compare();
+    assert_eq!(review["first_line"], 2);
+    assert_eq!(review["saved_span"], 1);
+    assert_eq!(review["applied_span"], 0);
+    assert_eq!(review["settings_changed"], false);
+    let next = store.save(Some(&first), b"# private-label\r\nmode: direct\nsecret: hidden-value\r\n").unwrap();
+    let current = compare();
+    assert_eq!(current["settings_changed"], true);
+    assert_eq!(current["first_line"], 2);
+    assert!(store.rollback(&first, &applied).is_err());
+    assert_eq!(current["saved"], next);
+    store.rollback(&next, &applied).unwrap();
+    assert!(store.saved().unwrap().unwrap().bytes() == original);
+}
+
+#[test]
 fn rollback_after_restart_requires_both_reviewed_revisions() {
     let root = tempfile::tempdir().unwrap();
     let store = cn_client::profile_store::ProfileStore::open(root.path()).unwrap();

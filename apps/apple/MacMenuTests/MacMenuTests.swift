@@ -60,6 +60,30 @@ final class MacMenuTests: XCTestCase {
     }
 
     @MainActor
+    func testProfileComparisonShowsSourceRangeWithoutPrintingSampleContent() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--load-sample", "-client.appearance", "浅色"]
+        app.launch()
+        defer { app.terminate() }
+        let rail = app.scrollViews["主导航"].firstMatch
+        let profiles = rail.buttons["配置"].firstMatch
+        XCTAssertTrue(profiles.waitForExistence(timeout: 10))
+        if !profiles.isHittable { rail.scroll(byDeltaX: 0, deltaY: -300) }
+        XCTAssertTrue(profiles.isHittable)
+        profiles.click()
+        let origin = app.staticTexts["profile-source-origin"].firstMatch
+        XCTAssertTrue(origin.waitForExistence(timeout: 10))
+        requireText("原文对照 / 示例修订版", in: origin)
+        let range = app.staticTexts["profile-source-range"].firstMatch
+        let reading = try XCTUnwrap(range.value as? String)
+        XCTAssertTrue(reading.contains("首处差异") && reading.contains("原版共") && reading.contains("新版共"))
+        XCTAssertFalse(reading.contains("198.51.100"))
+        XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
+        print("CN_MAC_SOURCE_RANGE_REVIEW_UI_OK")
+    }
+
+    @MainActor
     func testNetworkEnhancementReadsAndControlsTheCurrentConnection() {
         exerciseNetworkEnhancement()
     }
@@ -113,11 +137,48 @@ final class MacMenuTests: XCTestCase {
             XCTAssertTrue(addList.isEnabled && addList.isHittable)
             let window = app.windows.containing(.button, identifier: "node-conversion-add").firstMatch
             capture(window.screenshot(), "node-conversion-" + theme)
+            for title in ["Quantumult X", "Loon", "逐文件自动识别"] {
+                let source = app.buttons["来源格式，" + title].firstMatch
+                XCTAssertTrue(source.exists && source.isEnabled && source.isHittable)
+                XCTAssertTrue(window.frame.contains(source.frame))
+                XCTAssertGreaterThanOrEqual(source.frame.height, 44)
+                source.click()
+            }
             let preview = app.buttons["node-conversion-preview"].firstMatch
             XCTAssertTrue(preview.exists)
             XCTAssertFalse(preview.isEnabled)
             XCTAssertFalse(app.buttons["选择本地导出文件夹…"].exists)
             XCTAssertFalse(app.buttons["node-conversion-confirm"].exists)
+            let recipe = app.buttons["node-conversion-recipe"].firstMatch
+            XCTAssertTrue(recipe.isHittable && recipe.isEnabled)
+            recipe.click()
+            let keep = app.buttons["node-recipe-add-keep"].firstMatch
+            XCTAssertTrue(keep.waitForExistence(timeout: 5))
+            XCTAssertTrue(keep.isEnabled && keep.isHittable)
+            let editor = app.windows.containing(.button, identifier: "node-recipe-back").firstMatch
+            for id in ["node-recipe-add-flag", "node-recipe-add-deduplicate"] {
+                let action = app.buttons[id].firstMatch
+                XCTAssertTrue(action.exists && action.isEnabled && action.isHittable)
+                XCTAssertTrue(editor.frame.contains(action.frame))
+            }
+            keep.click()
+            XCTAssertTrue(app.buttons["node-recipe-step-1"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["node-recipe-clear"].firstMatch.isEnabled)
+            let regions = app.textFields["地区代码（英文逗号分隔）"].firstMatch
+            XCTAssertTrue(regions.exists && regions.isHittable)
+            let valid = app.buttons["端点格式有效，是"].firstMatch
+            XCTAssertTrue(valid.exists && valid.isEnabled && valid.isHittable)
+            valid.click()
+            regions.click()
+            regions.typeText("hk,JP")
+            XCTAssertTrue(regions.value as? String == "hk,JP")
+            let back = app.buttons["node-recipe-back"].firstMatch
+            XCTAssertTrue(back.isHittable)
+            back.click()
+            XCTAssertTrue(preview.waitForExistence(timeout: 5))
+            XCTAssertFalse(preview.isEnabled)
+            print("CN_MAC_NODE_RECIPE_UI_OK \(theme)")
+            print("CN_MAC_NODE_FILTERS_MENU_OK \(theme)")
             let close = app.buttons["关闭节点转换"].firstMatch
             XCTAssertTrue(close.isHittable)
             close.click()
@@ -126,6 +187,7 @@ final class MacMenuTests: XCTestCase {
             XCTAssertTrue(convert.isEnabled && convert.isHittable)
             XCTAssertEqual(sources.count, 0)
             print("CN_MAC_NODE_CONVERSION_EMPTY_UI_OK \(theme)")
+            exerciseReviewedDocuments(in: app)
         }
     }
 

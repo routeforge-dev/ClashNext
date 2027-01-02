@@ -68,6 +68,26 @@ fn confirm(state: &State, ticket: &Ticket, review: &Review, active: &Pins, runti
 }
 
 #[tokio::test]
+async fn subscription_source_review_comment_only_cancel_preserves_source_and_private_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut state = State { entries: vec![feed(1, directory.path())], sequence: 1, ..State::default() };
+    let old = ("clash", Arc::new(b"mode: rule\nrules: ['MATCH,REJECT']\n".to_vec()));
+    let bytes = b"mode: rule\n# private-address\nrules: ['MATCH,REJECT']\n";
+    receive(&mut state, 1, bytes);
+    let ticket = state.ticket(1, Slot::Candidate).unwrap();
+    let store = state.entries[0].store.clone();
+    let (review, report) = preview(&ticket, store.scope.clone(), &old, &dns::Settings::default()).unwrap();
+    assert!(report.contains("原文对照：2 → 3 行 / 第 2 行起，范围 0 → 1 行"));
+    assert!(report.contains("注释和换行") && !report.contains("private-address") && !report.contains("subscriptions.test"));
+    state.review = Some(ticket.clone());
+    state.cancel_review();
+    assert!(state.reviewed(&ticket.nonce, &review).is_none());
+    assert!(store.read().unwrap() == History::default());
+    assert_eq!(old.1.as_slice(), b"mode: rule\nrules: ['MATCH,REJECT']\n");
+    assert_eq!(state.entries[0].candidate.as_ref().unwrap().bytes.as_slice(), bytes);
+}
+
+#[tokio::test]
 async fn subscription_switch_rejects_old_confirmation_and_restores_only_destination_pins() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

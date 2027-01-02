@@ -62,6 +62,32 @@ pub(crate) fn json_result(
 pub unsafe extern "C" fn cn_node_list_json(
     request: *const u8, len: usize, expected: *const u8, expected_len: usize,
 ) -> *mut c_char {
+    unsafe { reviewed_list_json(request, len, expected, expected_len, cn_client::node_list::request) }
+}
+
+/// # Safety
+/// As for cn_node_list_json, temporary buffers remain readable until return.
+#[no_mangle]
+pub unsafe extern "C" fn cn_sub_artifact_json(
+    request: *const u8, len: usize, expected: *const u8, expected_len: usize,
+) -> *mut c_char {
+    unsafe { reviewed_list_json(request, len, expected, expected_len, cn_client::sub_artifact::request) }
+}
+
+/// # Safety
+/// Both input buffers must be readable as for cn_node_list_json. The request
+/// contains a complete static profile, not a mergeable node-list document.
+#[no_mangle]
+pub unsafe extern "C" fn cn_profile_conversion_json(
+    request: *const u8, len: usize, expected: *const u8, expected_len: usize,
+) -> *mut c_char {
+    unsafe { reviewed_list_json(request, len, expected, expected_len, cn_client::profile_conversion::request) }
+}
+
+unsafe fn reviewed_list_json(
+    request: *const u8, len: usize, expected: *const u8, expected_len: usize,
+    process: fn(&[u8], Option<&str>) -> Value,
+) -> *mut c_char {
     json_result(|| {
         if request.is_null() || !(1..=cn_client::node_list::REQUEST_LIMIT).contains(&len) { return None; }
         let revision = match (expected.is_null(), expected_len) {
@@ -69,7 +95,7 @@ pub unsafe extern "C" fn cn_node_list_json(
             (false, 64) => Some(str::from_utf8(unsafe { slice::from_raw_parts(expected, 64) }).ok()?),
             _ => return None,
         };
-        Some(cn_client::node_list::request(unsafe { slice::from_raw_parts(request, len) }, revision))
+        Some(process(unsafe { slice::from_raw_parts(request, len) }, revision))
     })
 }
 

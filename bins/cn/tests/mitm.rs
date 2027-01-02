@@ -308,6 +308,29 @@ fn mitm_ca_init_per_host_toggle_and_revocation_lifecycle() {
     assert_eq!(off["enabled"], false);
     let (_, snap) = ctrl_req(ctrl, "GET", "/v2/snapshot", secret, None);
     assert_eq!(snap["capabilities"]["mitm"], false);
+    // A reviewed exclusion works while paused but can never authorize a new host.
+    let exclude = |revision: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cn"));
+        cmd.args(["mitm", "exclude", "--http-controller", &ctrl.to_string(), "--secret", secret]);
+        if let Some(rev) = revision { cmd.args(["--expect-revision", rev]); } else { cmd.arg("--preview"); }
+        let mut proc = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        proc.stdin.take().unwrap().write_all(b"api.mitm.test\n").unwrap();
+        let reply = proc.wait_with_output().unwrap();
+        for data in [&reply.stdout, &reply.stderr] {
+            let text = String::from_utf8_lossy(data);
+            assert!(!text.contains("api.mitm.test") && !text.contains(secret));
+        }
+        reply.status.success().then(|| serde_json::from_slice::<Value>(&reply.stdout).unwrap())
+    };
+    let denied = ctrl_req(ctrl, "POST", "/v2/mitm/exclude", "wrong", Some(r#"{"op":"preview","host":"api.mitm.test"}"#));
+    assert_eq!(denied.0, 401);
+    let preview = exclude(None).unwrap();
+    assert_eq!(preview["lifetime_seconds"], 60);
+    let ticket = preview["revision"].as_str();
+    assert_eq!(exclude(ticket).unwrap()["status"], "excluded");
+    assert!(exclude(ticket).is_none());
+    assert_eq!(ctrl_req(ctrl, "PUT", "/v2/mitm", secret, Some(r#"{"enabled":true,"hosts":["api.mitm.test"]}"#)).0, 400);
+    assert_eq!(ctrl_req(ctrl, "GET", "/v2/mitm", secret, None).1["hosts"], serde_json::json!([]));
     // 4. Revoking a paused session also prevents resuming it.
     let rev = run_cn(&["mitm", "revoke", "--state-dir", ca_str, "--expect-fingerprint", &fp]);
     assert!(rev.status.success());

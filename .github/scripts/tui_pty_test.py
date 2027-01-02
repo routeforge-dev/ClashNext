@@ -21,6 +21,10 @@ from pathlib import Path
 LOOPBACK = "127.0.0.1"
 TIMEOUT = 15.0
 F1 = b"\x1bOP"  # SS3, supported by xterm and ConPTY
+F9 = b"\x1b[20~"
+RECIPE = b"\x12"  # Ctrl+R
+TEMPLATE = b"\x14"  # Ctrl+T
+FULL_PROFILE = b"\x10"  # Ctrl+P
 F11 = b"\x1b[23~"
 NETWORK = b"\x05"  # Ctrl+E
 
@@ -396,7 +400,7 @@ class WindowsConPtySession:
         from ctypes import wintypes
 
         res = self._k32.WaitForSingleObject(self._hproc, int(timeout * 1000))
-        assert res == 0, f"ConPTY child did not exit within {timeout}s; output:\n{self.output_text()[-800:]}"
+        assert res == 0, f"ConPTY child did not exit within {timeout}s"
         code = wintypes.DWORD(0)
         assert self._k32.GetExitCodeProcess(self._hproc, ctypes.byref(code))
         self.close()
@@ -822,6 +826,333 @@ def check_batch(cn, args, denied_endpoint, source, port, started, closed):
         reload()
 
 
+def check_source_review(cn, root, subcmd):
+    state = root / ('source-' + subcmd)
+    state.mkdir(mode=0o700)
+    saved = state / 'profile.yaml'
+    checkpoint = state / 'last-applied.yaml'
+    original = b'# local-marker\r\nmode: rule\r\nsecret: private-value\r\n'
+    pending = original.replace(b'mode: rule', b'mode: direct')
+    checkpoint.write_bytes(original)
+    saved.write_bytes(pending)
+    panel = spawn_pty([cn, subcmd, '--review-profile', str(state)], cols=80, rows=24)
+    try:
+        def press(keys, marker):
+            if keys:
+                panel.send(keys)
+            return wait_screen(panel, marker, 80, 24, private=True)
+        press(None, '原文从第 2 行起不同')
+        press(b'u', '撤销本次保存？')
+        press(b'\x1b', 'r 重新读取')
+        assert saved.read_bytes() == pending
+        press(b'u', '撤销本次保存？')
+        changed = b'# changed\n' + pending
+        saved.write_bytes(changed)
+        press(b'y', '版本已变化，未覆盖')
+        assert saved.read_bytes() == changed and checkpoint.read_bytes() == original
+        press(b'u', '撤销本次保存？')
+        press(b'y', '已撤销本次保存，当前会话未变')
+        assert saved.read_bytes() == original == checkpoint.read_bytes()
+        assert not any(v in panel.output_text() for v in ['local-marker', 'private-value', str(state)])
+        panel.send(b'\x1b')
+        assert panel.wait_exit() == 0
+    finally:
+        panel.close()
+    print(f'SOURCE_REVIEW {subcmd}: exact ranges, redaction, cancel, conflict and byte-exact rollback passed', flush=True)
+
+
+def check_recipe(cn, root, ctrl_addr):
+    """Private PTYs only. Never upload a frame containing paths or field values."""
+    source = root / "r.in"
+    recipe = root / "r.json"
+    rejected = root / "bad.json"
+    rejected.write_text('{"version":1,"steps":[{"op":"script","url":"https://inactive.test/"}]}', encoding="utf-8")
+    source.write_text("socks5://alice:local-only@alpha.test:1080#Blue\n"
+                      "http://beta.test:80#Red\nhttp://gamma.test:81#Gone\n", encoding="utf-8")
+    private = ("alpha.test", "beta.test", "gamma.test", "local-only", "privateTag-", "inactive.test")
+
+    def press(keys, marker):
+        if keys:
+            panel.send(keys)
+        return wait_screen(panel, marker, 80, 24, private=True)
+
+    def path_key(path):
+        return str(path).encode() + b"\r"
+
+    panel = spawn_pty([cn, "sub", "recipe"], cols=80, rows=24)
+    try:
+        press(None, "处理链  0/32")
+        press(b"a", "选择内置操作")
+        press(b"3privateTag-\r", "01 │ 前缀")
+        press(b"a1[\r", "第 2 步：正则无效")
+        press(b"\x15^(Blue|Red)$\r", "02 │ 保留")
+        press(b"u", "01 │ 保留")
+        press(b"d", "02 │ 保留")
+        press(b"ua6^privateTag-Red$\x0e^privateTag-Blue$\r", "03 │ 优先级")
+        press(b"s" + path_key(recipe), "已私有另存处理链")
+        original = recipe.read_bytes()
+        steps = json.loads(original)["steps"]
+        assert [row["op"] for row in steps] == ["keep", "prefix", "priority"]
+        assert steps[2]["patterns"] == ["^privateTag-Red$", "^privateTag-Blue$"]
+        assert b"local-only" not in original and b"alpha.test" not in original
+        if os.name == "posix":
+            assert recipe.stat().st_mode & 0o077 == 0
+        press(b"xs" + path_key(recipe), "文件已存在")
+        assert recipe.read_bytes() == original
+        press(b"\x1b", "s 另存")
+        assert all(text not in panel.output_text() for text in private)
+        panel.send(b"\x1b")
+        assert panel.wait_exit() == 0
+    finally:
+        panel.close()
+
+    # Reopen for editing. Exercise every condition, including the distinction
+    # between matching UDP and assigning UDP, without a raw JSON prompt.
+    revised = root / "revised.json"
+    panel = spawn_pty([cn, "sub", "recipe", "--recipe", str(recipe)], cols=80, rows=24)
+    try:
+        press(None, "03 │ 优先级")
+        press(b"e\x15^(Blue|Red|Gray)$\r", "s 另存")
+        press(b"a2\t\t1090\t1080\r", "第 4 步：最小端口不能大于最大端口")
+        press(b"\x152000\r", "04 │ 移除")
+        press(b"a4-end\r", "05 │ 后缀")
+        press(b"a8\tSOCKS5\t1080\t1080\t1\t  \t  \t  \tHK,JP\t \t \t  \r", "06 │ 设置")
+        press(b"a7  \t \r", "07 │ 排序")
+        press(b"a5-end$\t$1\r", "08 │ 改名")
+        press(b"a9\r", "09 │ 地区标记")
+        press(b"a0 \r", "10 │ 节点去重")
+        press(b"s" + path_key(revised), "已私有另存处理链")
+        edited = json.loads(revised.read_bytes())["steps"]
+        assert edited[0]["when"]["name"] == "^(Blue|Red|Gray)$"
+        assert edited[3]["when"] == {"min_port": 1090, "max_port": 2000}
+        assert edited[4] == {"op": "suffix", "text": "-end"}
+        assert edited[5] == {"op": "set", "when": {"protocols": ["SOCKS5"], "min_port": 1080, "max_port": 1080,
+                            "source": 1, "tls": False, "udp": False, "ipv6": False,
+                            "regions": ["HK", "JP"], "endpoint_valid": True}, "udp": True, "tfo": False}
+        assert edited[6] == {"op": "sort", "by": "port", "descending": True}
+        assert edited[7] == {"op": "rename", "pattern": "-end$", "replacement": "$1"}
+        assert edited[8:] == [{"op": "flag", "remove": False}, {"op": "deduplicate", "keep_last": True}]
+        assert recipe.read_bytes() == original and all(text not in panel.output_text() for text in private)
+        panel.send(b"\x1b")
+        assert panel.wait_exit() == 0
+    finally:
+        panel.close()
+
+    # Exercise the same document through the real CLI and require its review token.
+    args = [cn, "sub", "convert", "--from", "auto", "--to", "clash", "--input", str(source), "--recipe", str(recipe)]
+    def convert(*options, deny=False):
+        try:
+            proc = subprocess.run([*args, *options], capture_output=True, timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise AssertionError("private CLI conversion timed out") from None
+        assert (proc.returncode != 0) == deny
+        assert all(text.encode() not in proc.stdout + proc.stderr for text in (*private, str(root)))
+        return None if deny else json.loads(proc.stdout)
+
+    review = convert("--preview")
+    assert review["nodes"] == 2 and review["filtered"] == 1
+    assert [(r["step"], r["before"], r["after"], r["removed"], r["changed"]) for r in review["steps"]] == [
+        (1, 3, 2, 1, 0), (2, 2, 2, 0, 2), (3, 2, 2, 0, 2)]
+    target = root / "cli.yaml"
+    approval = ["--expect-revision", review["revision"], "--output", str(target)]
+    recipe.write_bytes(original + b"\n")
+    convert(*approval, deny=True)
+    assert not target.exists()
+    recipe.write_bytes(original)
+    assert convert(*approval)["status"] == "saved"
+    approved = target.read_bytes()
+    assert approved.index(b"beta.test") < approved.index(b"alpha.test") and b"gamma.test" not in approved
+    assert b"privateTag-Red" in approved and b"privateTag-Blue" in approved
+    print("NODE_RECIPE CLI: visual create, reorder, private no-clobber, revision replay and receipts passed", flush=True)
+
+    for subcmd in ("cui", "tui"):
+        output = root / f"{subcmd}.yaml"
+        copy = root / f"{subcmd}.json"
+        panel = spawn_pty([cn, subcmd, "--control", ctrl_addr], cols=80, rows=24)
+        home = "Main" if subcmd == "cui" else "CLASHNEXT"
+        try:
+            press(None, home)
+            press(F9, "Ctrl+R 处理链")
+            press(RECIPE + b"l" + path_key(revised), "已加载处理链")
+            press(b"a", "选择内置操作")
+            press(b"\x1b", "10 │ 节点去重")
+            press(b"cy", "处理链  0/32")
+            press(b"\x1b", "Ctrl+R 处理链")
+            print(f"NODE_FILTERS {subcmd}: endpoint, region, flag and exact alias policy reopened", flush=True)
+            press(TEMPLATE, "// ARTIFACT")
+            press(b"\x1b", "Ctrl+P 完整配置转换")
+            press(FULL_PROFILE, "// PROFILE")
+            press(b"\x1b", "Ctrl+R 处理链")
+            # Activate the old name sort first: it must not override explicit priority.
+            press(str(source).encode() + b"\t" + str(output).encode() + b"\t" * 6 + b" ", "按名称")
+            press(RECIPE + b"l" + path_key(recipe), "已加载处理链")
+            press(b"d", "02 │ 保留")
+            press(b"us" + path_key(copy), "已私有另存处理链")
+            assert copy.read_bytes() == original
+            press(b"\x1b", "按处理链")
+            press(b"\r", "[y] 确认新建")
+            press(RECIPE + b"a5^.*$\tduplicate\r", "04 │ 改名")
+            press(b"\x1b", "Ctrl+R 处理链")
+            press(b"y\r", "第 4 步失败")
+            assert not output.exists()
+            press(RECIPE + b"x ", "处理链  3/32  停用")
+            press(b"\x1b", "按名称")
+            press(b"\r", "节点 3 / 排除 0")
+            press(RECIPE + b"cy", "处理链  0/32")
+            press(b"l" + path_key(rejected), "第 1 步：操作或字段无效")
+            press(b"\x15" + path_key(copy), "已加载处理链")
+            press(b"\x1b", "按处理链")
+            screen = press(b"\r", "[y] 确认新建")
+            for row in ("1 保留 │ 3→2 增0 删1 改0", "2 前缀 │ 2→2 增0 删0 改2", "3 优先级 │ 2→2 增0 删0 改2"):
+                label_cell(screen, row)
+            press(b"y", "已新建节点文件")
+            assert output.read_bytes() == approved
+            press(F11, "隔离自测不抓包")
+            press(b"\x1b", "Ctrl+R 处理链")
+            press(b"\x1b", home)
+            assert all(text not in panel.output_text() for text in (*private, review["revision"]))
+            panel.send(b"\x1b" if subcmd == "cui" else b"q")
+            assert panel.wait_exit() == 0
+        finally:
+            panel.close()
+        print(f"NODE_RECIPE {subcmd}: live F9, revoke, disable, clear, reload, step counts, approved bytes and F11 passed", flush=True)
+
+
+def check_document_tools(cn, root, subcmd):
+    """Exercise native forms with no controller. Only fixed labels and counts may leave the PTY."""
+    source = root / "hidden-input.test"
+    private = (str(root), source.name, "hidden-output", "doc-private.test", "HiddenGroup",
+               "HiddenNode", "HiddenModule", "doc-account", "doc-pass", "revision", "document")
+    cases = [
+        ("rule-set", "规则集", {"behavior": "classical", "format": "text", "rules": ["DOMAIN,doc-private.test"]}),
+        ("module", "模块", {"name": "HiddenModule", "hosts": {"doc-private.test": "192.0.2.55"},
+                            "rules": ["DOMAIN,doc-private.test,REJECT"]}),
+        ("subscription", "订阅配置 / Clash", {"selector": "HiddenGroup", "rules": ["MATCH,HiddenGroup"],
+            "nodes": {"from": "uri-list", "to": "clash",
+                      "inputs": ["socks5://doc-account:doc-pass@doc-private.test:1080#HiddenNode"]}}),
+        ("profile", "sing-box", None),
+    ]
+    for kind, label, fields in cases:
+        profile = kind == "profile"
+        cols, rows = (40, 15) if kind in ("module", "profile") else (80, 24)
+        colors = {"COLORFGBG": "0;15" if cols == 40 else "15;0", "COLORTERM": "truecolor"}
+        dest = root / f"hidden-output-{subcmd}-{kind}"
+        paths = str(source).encode() + b"\t" + str(dest).encode()
+        panel = spawn_pty([cn, subcmd, "--convert"], cols=cols, rows=rows, colors=colors)
+
+        def visible(frame):
+            return ["".join(frame.buffer[y][x].data for x in range(cols)).strip() for y in range(rows)]
+
+        def press(keys, marker):
+            if keys:
+                panel.send(keys)
+            frame = wait_screen(panel, marker, cols, rows, private=True)
+            # Ratatui may split a private value across incremental cursor updates.
+            for text in (panel.output_text(), "\n".join(visible(frame))):
+                if any(item in text for item in private) or re.search(r"[0-9a-f]{64}", re.sub(r"\s", "", text)):
+                    raise AssertionError("private document data appeared in terminal output")
+            return frame
+
+        try:
+            frame = press(None, "Ctrl+P 完整配置转换")
+            label_cell(frame, "Ctrl+T 模板产物")
+            if profile:
+                press(FULL_PROFILE, "Esc 返回节点转换")
+                source.write_bytes(b"[General]\nhttp-listen = 127.0.0.1:8100\n[Rule]\nFINAL,DIRECT\n")
+                press(paths + b"\t \r", "无法无损转换：来源选项")
+                assert not dest.exists()
+                press(b" ", "输入格式 │ sing-box")
+                press(b" \t ", "输出格式 │ sing-box")
+                data = (b"proxy-groups: [{name: HiddenGroup, type: select, proxies: [DIRECT, REJECT]}]\n"
+                        b"rules: ['DOMAIN,doc-private.test,REJECT', 'MATCH,HiddenGroup']\n")
+                source.write_bytes(b"mode: global\n" + data)
+                press(b"\r", "无法无损转换：目标格式")
+                assert not dest.exists()
+            else:
+                frame = press(TEMPLATE, "Esc 返回节点转换")
+                for name in ("rule-set", "module", "subscription"):
+                    label_cell(frame, name)
+                artifact = {"kind": kind, **fields}
+                data = json.dumps({"version": 1, "artifact": artifact}, indent=2).encode()
+                source.write_bytes(json.dumps({"version": 2, "artifact": artifact}).encode())
+                press(paths + b"\r", "文件无效")
+                assert not dest.exists()
+
+            source.write_bytes(data)
+            press(b"\r", "[y] 确认新建")
+            press(b"\x1b", "已取消审阅")
+            assert not dest.exists()
+            press(b"\r", "[y] 确认新建")
+            # Both drafts currently focus the last field. Tab into the masked source,
+            # then a late approval keystroke must only edit it, never publish.
+            press(b"\ty\x15", "> 来源路径 │ 待输入")
+            assert not dest.exists()
+            press(str(source).encode() + b"\r", "[y] 确认新建")
+            source.write_bytes(data + b"\n")  # Same semantics, different review identity.
+            press(b"y", "审阅已失效")
+            assert not dest.exists()
+            source.write_bytes(data)
+            press(b"\r", "[y] 确认新建")
+            dest.write_bytes(b"existing")
+            press(b"y", "不覆盖已有文件")
+            press(b"\r", "文件已存在")
+            assert dest.read_bytes() == b"existing"
+            dest.unlink()
+            frame = press(b"\r", "[y] 确认新建")
+            cells = visible(frame)
+            fixed = ["// PROFILE │ 完整配置转换" if profile else "// ARTIFACT │ 模板产物",
+                     f"产物 │ {label}", "规则 │ 2" if profile else "规则 │ 1", "[y] 确认新建   [Esc] 返回修改"]
+            if profile:
+                fixed.append("策略组 │ 1")
+            else:
+                fixed.append("节点 │ 1" if kind == "subscription" else "节点 │ 0")
+            assert all(row in cells for row in fixed)
+            safe = [row for row in cells if row in fixed or re.fullmatch(r"节点 │ \d+|大小 │ [1-9]\d* B", row)]
+            assert len(safe) == (7 if profile else 6)
+            assert not dest.exists()
+            press(b"y", "已新建私有文件，未应用")
+            saved = dest.read_bytes()
+            assert f"大小 │ {len(saved)} B" in safe
+            if os.name == "posix":
+                assert dest.stat().st_mode & 0o077 == 0
+            if kind == "rule-set":
+                assert saved == b"DOMAIN,doc-private.test\n"
+            elif kind == "module":
+                assert all(text in saved for text in (b"#!name=HiddenModule", b"[Host]", b"[Rule]", b"doc-private.test"))
+            elif kind == "subscription":
+                assert all(text in saved for text in (b"proxy-groups:", b"HiddenGroup", b"doc-pass", b"MATCH,HiddenGroup"))
+            else:
+                parsed = json.loads(saved)
+                assert parsed["route"]["final"] == "HiddenGroup" and b"doc-private.test" in saved
+                assert any(node["type"] == "selector" and node["tag"] == "HiddenGroup" for node in parsed["outbounds"])
+            assert source.read_bytes() == data
+            if frames := os.getenv("CN_TERMINAL_FRAMES"):
+                Path(frames).mkdir(parents=True, exist_ok=True)
+                (Path(frames) / f"{subcmd}-{kind}-review-{cols}x{rows}.txt").write_text("\n".join(safe) + "\n", encoding="utf-8")
+            # Leave directly from a fresh review and reopen: no transferable approval.
+            other = root / f"hidden-output-{subcmd}-{kind}-cancel"
+            press(str(other).encode() + b"\r", "[y] 确认新建")
+            press(F9, "Ctrl+T 模板产物")
+            press(FULL_PROFILE if profile else TEMPLATE, "Esc 返回节点转换")
+            press(b"y\r", "请填写本机来源和新文件路径")
+            assert not other.exists()
+            if profile:
+                # Use the actual saved sing-box profile as a fresh input, this time targeting Clash.
+                reverse = root / f"hidden-output-{subcmd}-reverse"
+                frame = press(b"\x15" + str(dest).encode() + b"\t" + str(reverse).encode() + b"\t  \r", "[y] 确认新建")
+                for name in ("产物 │ Clash", "策略组 │ 1", "规则 │ 2"):
+                    label_cell(frame, name)
+                press(b"y", "已新建私有文件，未应用")
+                exported = reverse.read_bytes()
+                assert b"proxy-groups:" in exported and b"MATCH,HiddenGroup" in exported and b"doc-private.test" in exported
+            press(b"\x1b", "Ctrl+P 完整配置转换")
+            panel.send(b"\x1b")
+            assert panel.wait_exit() == 0
+        finally:
+            panel.close()
+        print(f"REVIEWED_DOCUMENT {subcmd} {kind}: masked review, stale, cancel, exclusive save passed", flush=True)
+
+
 def main() -> None:
     cn = os.environ["CLASHNEXT_TEST_CN"]
     stop_event = threading.Event()
@@ -912,6 +1243,11 @@ rules:
                 frame.with_suffix(".ansi").write_bytes(ansi.encode("utf-8"))
                 frame.with_suffix(".txt").write_bytes((text + "\n").encode("utf-8"))
 
+            check_recipe(cn, Path(tmp), ctrl_addr)
+            for subcmd in ("cui", "tui"):
+                check_document_tools(cn, Path(tmp), subcmd)
+                check_source_review(cn, Path(tmp), subcmd)
+
             # No controller: review only counts and file paths. A cancelled review
             # must not publish anything; changing the source cannot swap approved bytes.
             for subcmd in ("cui", "tui"):
@@ -929,21 +1265,33 @@ rules:
                         form.send(b"\x1b")
                         wait_screen(form, "CONVERT", 80, 24)
                     form.send(str(source).encode() + b"\t" + str(output).encode() + b"\r")
-                    wait_screen(form, "[y]", 80, 24)
+                    wait_screen(form, "[y]", 80, 24, private=True)
                     form.send(b"\x1b")
-                    wait_screen(form, "Ctrl+N", 80, 24)
+                    wait_screen(form, "Ctrl+N", 80, 24, private=True)
                     assert not output.exists()
                     # Ctrl+N appends a source. Backward cycling from URI selects per-file detection.
                     form.send(b"\x0e" + str(extra).encode() + b"\t\t\t\t\x1b[D")
-                    wait_screen(form, "逐文件自动识别", 80, 24)
+                    wait_screen(form, "逐文件自动识别", 80, 24, private=True)
+                    for key, label in [(b"\x1b[D", "Loon"), (b"\x1b[D", "Quantumult X"), (b"\x1b[C" * 2, "逐文件自动识别")]:
+                        form.send(key)
+                        wait_screen(form, label, 80, 24, private=True)
                     form.send(b"\r")
-                    screen = wait_screen(form, "[y]", 80, 24)
+                    screen = wait_screen(form, "[y]", 80, 24, private=True)
                     assert "south.example" not in form.output_text()
                     assert "private-fixture" not in form.output_text() and "edge.example" not in form.output_text()
-                    capture(f"{subcmd}-convert-review", form, screen)
+                    # The PTY buffer contains every path prefix, not just the final frame.
+                    assert secret not in form.output_text()
+                    if frames := os.getenv("CN_TERMINAL_FRAMES"):
+                        cells = ["".join(screen.buffer[y][x].data for x in range(screen.columns)) for y in range(screen.lines)]
+                        assert secret not in "\n".join(cells)
+                        safe = [line.strip() for line in cells if re.fullmatch(
+                            r"\s*(?:// CONVERT │ 节点转换|节点 2 / 排除 0 / 重复 0|\[y\] 确认新建   \[Esc\] 返回修改)\s*", line)]
+                        assert len(safe) == 3 and secret not in "".join(safe)
+                        Path(frames).mkdir(parents=True, exist_ok=True)
+                        (Path(frames) / f"{subcmd}-convert-review-80x24.txt").write_text("\n".join(safe) + "\n", encoding="utf-8")
                     source.write_text("socks5://replacement.example:8080#West", encoding="utf-8")
                     form.send(b"y")
-                    wait_screen(form, "已新建节点文件", 80, 24)
+                    wait_screen(form, "已新建节点文件", 80, 24, private=True)
                     saved = output.read_text(encoding="utf-8")
                     assert "edge.example" in saved and "replacement.example" not in saved and "rules:" not in saved
                     assert saved.index("edge.example") < saved.index("south.example")

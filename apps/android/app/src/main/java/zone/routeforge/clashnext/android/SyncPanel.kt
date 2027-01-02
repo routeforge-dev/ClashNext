@@ -166,7 +166,13 @@ import okio.utf8Size
                             Reading("内容指纹 / ${review.originalRevision?.take(16) ?: "本机为空"} → ${review.revision.take(16)}")
                             val counts = review.candidate.counts
                             Reading("候选 / ${review.candidate.bytes.size} 字节 / 节点 ${counts.field("nodes")} / 策略组 ${counts.field("groups")} / 规则 ${counts.field("rules")}")
-                            review.diff?.let { Diff(it) }
+                            review.diff?.let { diff ->
+                                Diff(diff, when {
+                                    undo -> "上次替换前的配置"
+                                    document != null -> "加密备份"
+                                    else -> "远端版本"
+                                })
+                            } ?: Reading("没有当前配置，无法对照原文。")
                             if (!undo) ReviewYaml(review.candidate.bytes, if (document != null) "备份原文" else "远端原文")
                             if (review.readOnly) {
                                 Text("仅供对照。请保留本地修改，核对远端差异后再手动编辑，不能强制覆盖。")
