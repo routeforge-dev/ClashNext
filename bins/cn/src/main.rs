@@ -11,6 +11,8 @@ mod network;
 #[cfg(not(target_os = "ios"))]
 mod network_ui;
 mod path_cli;
+#[cfg(not(target_os = "ios"))]
+mod recipe_ui;
 mod rewrite_cli;
 mod script;
 mod selections;

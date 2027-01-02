@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -1298,6 +1299,55 @@ public sealed partial class MainWindow
             form.Children.Last().Visibility != Visibility.Collapsed)
             throw new InvalidDataException("Missing conversion options or premature export approval");
         await Capture(dialog, "node-conversion-empty", theme, commit, output);
+        // All screenshots precede editing. Exercise the real controls without opening a native picker.
+        var steps = Command("处理链");
+        await WaitForLayout(steps);
+        await InvokeReading(steps);
+        static IEnumerable<Control> Controls(Panel panel)
+        {
+            foreach (var child in panel.Children)
+            {
+                if (child is Control control) yield return control;
+                else if (child is Panel nested)
+                    foreach (var item in Controls(nested)) yield return item;
+            }
+        }
+        var controls = Controls(options);
+        var operation = controls.OfType<ComboBox>().Single(c => Equals(c.Header, "内置操作"));
+        var enabled = controls.OfType<CheckBox>().Single(c => Equals(c.Content, "启用处理链"));
+        var sort = controls.OfType<CheckBox>().Single(c => Equals(c.Content, "按节点名称排序"));
+        var addStep = Command("添加步骤");
+        await WaitForLayout(addStep);
+        if (operation.Items.Count != 8 || enabled.IsEnabled || Command("另存处理链…").IsEnabled || !Command("加载处理链…").IsEnabled)
+            throw new InvalidDataException("Unexpected empty recipe state");
+        operation.SelectedItem = "添加前缀";
+        await InvokeReading(addStep);
+        var prefix = controls.OfType<TextBox>().Single(t => Equals(t.Header, "前缀文本"));
+        await WaitForLayout(prefix);
+        prefix.Text = "Local-";
+        operation.SelectedItem = "排序";
+        await InvokeReading(addStep);
+        var move = Command("向上移");
+        await WaitForLayout(move);
+        await InvokeReading(move);
+        if (nodeConversion is not { RecipeEnabled: true, StepCount: 2 } || nodeConversion.StepAt(0).Op != "sort" ||
+            nodeConversion.StepAt(1).Text != "Local-" || sort.IsEnabled || sort.Visibility != Visibility.Collapsed ||
+            !Command("另存处理链…").IsEnabled || preview.IsEnabled || export.IsEnabled)
+            throw new InvalidDataException("Recipe edits, order or consent boundary incorrect");
+        ((IToggleProvider)new CheckBoxAutomationPeer(enabled)).Toggle();
+        using var toggle = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        while (enabled.IsChecked != false) await Task.Delay(16, toggle.Token);
+        if (nodeConversion.RecipeEnabled || !sort.IsEnabled || sort.Visibility != Visibility.Visible)
+            throw new InvalidDataException("Ordinary sort not restored when recipe disabled");
+        await InvokeReading(Command("向下移"));
+        await InvokeReading(Command("删除步骤"));
+        if (nodeConversion.StepCount != 1 || nodeConversion.StepAt(0).Text != "Local-")
+            throw new InvalidDataException("Deleting selected recipe step damaged a different step");
+        await InvokeReading(Command("清空处理链"));
+        if (nodeConversion.StepCount != 0 || enabled.IsEnabled || Command("另存处理链…").IsEnabled || preview.IsEnabled || export.IsEnabled)
+            throw new InvalidDataException("Clearing a recipe retained active controls");
+        await InvokeReading(steps);
+        Console.WriteLine($"node-recipe/{theme}: editor opened, edited, reordered, disabled and cleared without applying");
         await InvokeReading(close);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         while (nodeDialog != null) await Task.Delay(16, deadline.Token);

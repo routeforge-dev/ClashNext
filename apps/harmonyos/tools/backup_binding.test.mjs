@@ -19,7 +19,7 @@ import { ProbeConsent, probeState, START_PROBES, STOP_PROBES } from '../entry/sr
 import { DnsLab } from '../entry/src/main/ets/DnsLab.ts';
 import { headerFile, TunCapture, verifyCaptureLease } from '../entry/src/main/ets/TunCapture.ts';
 import { ProfileSession } from '../entry/src/main/ets/SourceEdit.ts';
-import { NodeLists, NodeOptions } from '../entry/src/main/ets/NodeLists.ts';
+import { NodeLists, NodeOptions, recipeFilename } from '../entry/src/main/ets/NodeLists.ts';
 
 // Node supplies the host N-API environment only. The registration table, C
 // callbacks, Rust store library and review transaction are the application code.
@@ -94,6 +94,130 @@ test('CN37-C Harmony N-API: redacted merge, exact review, sorted sing-box export
   const mixed = await nodeCall(JSON.stringify({ from: 'auto', to: 'clash', inputs: [rendered, 'Web = http, web.example, 8080'] }), '');
   assert.equal(mixed.nodes, 3);
   assert.equal(mixed.document, undefined);
+});
+
+// All file data, wire text, paths and revisions stay out of assertion diffs.
+test('Harmony N-API: private recipe replay, ordered receipts and exclusive creation', async t => {
+  const { dir, fd } = nodeFolder(t);
+  const options = new NodeOptions();
+  for (const op of ['remove', 'keep', 'set', 'prefix', 'suffix', 'rename', 'sort', 'priority']) options.addStep(op);
+  const [remove, keep, set, prefix, suffix, rename, sort, priority] = options.steps;
+  remove.source = '2';
+  Object.assign(keep, { name: '^(Alpha|Zulu)$', minPort: '8080', maxPort: '8081', source: '1', ipv6: 2, tls: 2 });
+  Object.assign(set, { protocols: 'SS, SOCKS5', udp: 1, setUdp: 2, setTfo: 1 });
+  prefix.text = 'Private-';
+  suffix.text = '-end';
+  rename.pattern = '^Private-';
+  rename.text = '$1-';
+  sort.sortKey = 2;
+  priority.patterns = ['Zulu', 'Alpha'];
+  const name = recipeFilename('Work');
+  assert.ok(!options.recipeIssue());
+  const saved = options.recipeDocument();
+  core.publishNodes(fd, name, bytes(saved));
+  assert.throws(() => core.publishNodes(fd, name, bytes('{}')), /Cannot create/);
+  assert.throws(() => recipeFilename('../invalid'), /invalid recipe name/);
+  const replay = new NodeOptions();
+  let local = '';
+  try {
+    const path = join(dir, name);
+    if ((lstatSync(path).mode & 0o077) === 0) local = readFileSync(path, 'utf8');
+  } catch { assert.fail('private recipe read failed'); }
+  assert.ok(local === saved && !replay.loadRecipe(local));
+  Object.assign(replay, { from: 'auto', to: 'singbox', sort: true });
+  const lists = new NodeLists();
+  lists.add(nodeInput('http://z.test:8081#Zulu\nhttp://a.test:8080#Alpha'));
+  lists.add(nodeInput('Drop = http, d.test, 8082'));
+  let reviewed, validRequest = false, privateReply = false, exact = false, rendered = false;
+  const call = async (raw, revision) => {
+    const result = await nodeCall(raw, revision);
+    if (!revision) {
+      reviewed = raw;
+      const request = JSON.parse(raw);
+      validRequest = request.sort === false && JSON.stringify(request.recipe) === saved &&
+        request.recipe.steps[2].when.udp === true && request.recipe.steps[2].udp === false &&
+        request.recipe.steps[2].tfo === true && request.recipe.steps[2].when.protocols.length === 2;
+      privateReply = !/document|Private|Zulu|Alpha|\.test/.test(JSON.stringify(result));
+    } else {
+      exact = reviewed === raw && revision === digest(bytes(raw));
+    }
+    return result;
+  };
+  assert.ok(!await lists.preview(replay, call));
+  assert.ok(validRequest && privateReply);
+  const lines = lists.stepSummary();
+  assert.ok(lines.length === 8 && lines[0].includes('3 → 2　增 0 / 删 1 / 改 0') &&
+    lines[6].includes('排序') && lines[6].includes('改 2') && lines[7].includes('优先匹配') && lines[7].includes('改 2'));
+  assert.ok(!/Private|Zulu|Alpha|\.test/.test(lines.join('') + lists.summary()));
+  const output = await lists.confirm(replay, async () => dir, call, async (_, filename, text) => {
+    const tags = JSON.parse(text).outbounds.map(node => node.tag);
+    rendered = tags.join('|') === '$1-Zulu-end|$1-Alpha-end';
+    core.publishNodes(fd, filename, bytes(text));
+  });
+  assert.ok(exact && rendered && output.includes('已导出') && !lists.stepSummary().length);
+  replay.moveStep(7, 6);
+  assert.ok(!await lists.preview(replay, nodeCall));
+  assert.ok(lists.stepSummary()[6].includes('优先匹配') && lists.stepSummary()[6].includes('改 0'));
+  let reordered = false;
+  await lists.confirm(replay, async () => dir, nodeCall, async (_, filename, text) => {
+    reordered = JSON.parse(text).outbounds[0].tag === '$1-Alpha-end';
+  });
+  assert.ok(reordered);
+  replay.useRecipe = false;
+  let original = false;
+  assert.ok(!await lists.preview(replay, async (raw, revision) => {
+    const request = JSON.parse(raw);
+    original = request.recipe === undefined && request.sort === true;
+    return nodeCall(raw, revision);
+  }));
+  assert.ok(original && !lists.stepSummary().length);
+});
+
+test('Harmony N-API: recipe errors and stale approvals are private and fail closed', async () => {
+  const lists = new NodeLists();
+  lists.add(nodeInput('http://a.test:8080#Alpha'));
+  const options = new NodeOptions();
+  options.addStep('prefix');
+  options.steps[0].text = 'Private-';
+  options.addStep('keep');
+  const keep = options.steps[1];
+  keep.minPort = '65536';
+  assert.ok((await lists.preview(options, nodeCall)).includes('第 2 步 / 端口'));
+  keep.minPort = '1';
+  keep.name = '[Private';
+  const error = await lists.preview(options, nodeCall);
+  assert.ok(error.includes('第 2 步') && error.includes('正则') && !/Private|Alpha|\.test/.test(error));
+  keep.name = '^absent$';
+  assert.ok((await lists.preview(options, nodeCall)).includes('第 2 步 / 筛选后没有节点'));
+  keep.name = 'Alpha';
+  const saved = options.recipeDocument();
+  for (const rejected of [saved.replace('"version":1', '"version":2'), saved.replace('"keep"', '"script"'),
+    saved.replace('"op":', '"url":"file:///unused","op":'), '界'.repeat(22000)]) {
+    assert.ok(!!options.loadRecipe(rejected) && options.recipeDocument() === saved);
+  }
+  let writes = 0;
+  const write = async () => { writes++; };
+  const preview = async () => assert.ok(!await lists.preview(options, nodeCall));
+  for (const edit of [() => { keep.minPort = '2'; }, () => options.moveStep(0, 1), () => options.removeStep(0),
+    () => { options.useRecipe = false; }, () => options.clearRecipe()]) {
+    await preview();
+    const result = await lists.confirm(options, async () => { edit(); return 'chosen'; }, nodeCall, write);
+    assert.ok(result.includes('失效') && !lists.summary());
+  }
+  assert.ok(!options.loadRecipe(saved));
+  await preview();
+  const conflict = await lists.confirm(options, async () => 'chosen', async (raw, revision) =>
+    nodeCall(raw.replace('"min_port":1', '"min_port":2'), revision), write);
+  assert.ok(conflict.includes('失效') && writes === 0);
+  options.clearRecipe();
+  for (let i = 0; i < 33; i++) options.addStep('sort');
+  assert.ok(options.steps.length === 32 && !options.recipeIssue());
+  options.clearRecipe();
+  for (let i = 0; i < 5; i++) {
+    options.addStep('priority');
+    options.steps[i].patterns = Array(16).fill('界'.repeat(300));
+  }
+  assert.ok((await lists.preview(options, nodeCall)).includes('64 KiB'));
 });
 
 test('CN37-C Harmony N-API: invalid input reports only location, regex errors and strict revision bounds', async () => {

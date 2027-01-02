@@ -82,6 +82,10 @@ On a second device, use **拉取并审阅** before selecting a different file. R
 
 If storage denies access, check the account and permissions. The rejected operation cannot be retried with its old authorization. Re-enter credentials and check status first, especially after an upload with an uncertain outcome.
 
+In **配置 → 节点转换…**, add local node lists, then open **处理链** to filter, rename, prioritize, sort or set UDP/TFO after merging. Choose an operation and **添加步骤**, then select a numbered step to edit or move it. All specified conditions must match. Sources are numbered from 1. Only explicit sort steps run while the chain is enabled. Uncheck **启用处理链** to keep the draft but return to ordinary conversion.
+
+**另存处理链…** creates a new current-user-only JSON file (up to 32 steps and 64 KiB). Use a private, unsynced folder: it contains your conditions and replacement text in plaintext, not the node lists. **加载处理链…** replaces the draft with the chosen file and enables it. **预览** checks expressions and shows how each step affected the nodes. After editing or reloading, preview again before confirming export to a new file. Conversion never connects or changes your active profile.
+
 In **配置 → HTTPS 订阅**, enter an HTTPS address, choose the format and select **添加订阅**. Repeat for each source. Windows protects addresses for the current user; configuration copies are plaintext in the app’s local user directory. If Windows protection is unavailable, the new subscription lasts only until the main window loses focus. Addresses with embedded user credentials or fragments and redirects are rejected. Downloads are limited to 8 MiB and 20 seconds.
 
 Select a numbered source to see its health and usage. **刷新订阅** checks now, even while connected. **自动检查此订阅** is off by default. When enabled, the main window checks while in the foreground, at most once per hour per source, pausing while a candidate awaits review. Neither action changes the selected configuration or connection.

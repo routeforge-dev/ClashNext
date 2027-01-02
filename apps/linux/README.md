@@ -6,6 +6,10 @@ Confirm within 60 seconds. Switching pages or losing window focus invalidates th
 
 Revoking a certificate here does not remove trust from the system or browsers. Keep the private `clashnext-certificates` directory under `$XDG_STATE_HOME` (default `~/.local/state`) out of backups and sync jobs.
 
+In **节点转换 → 处理链** (also available with `--node-convert`), choose an operation to add it, then select a numbered step to edit, move or delete it. Conditions match together; source numbers start at 1. After merging and filtering local node lists, the enabled chain runs in order instead of the ordinary sort option. Use 停用 to keep the draft without applying it. Return to the converter and preview the per-step counts before confirming a new plaintext export. Editing requires a new preview.
+
+Enter a private name and choose 新建保存 to save just the steps, never the node lists. 载入启用 replaces the draft by name; it does not export anything. Names cannot overwrite existing files. Keep `clashnext-node-recipes` under `$XDG_STATE_HOME` (default `~/.local/state`) private and out of sync jobs. Recipes are limited to 32 built-in steps and 64 KiB. They cannot run code or fetch subscriptions.
+
 Opening the managed source or field editor rereads the saved profile without changing the active session. A missing or invalid document blocks editing. If the file changes while a draft is open, saving refuses to overwrite it. Discard the draft and reopen the editor to review the replacement.
 
 If a managed save succeeds but the kernel rejects it, the previous session stays active. Choose 重试应用 to retry the reviewed version, 恢复上次生效版 to undo the save on disk, or 保留文件并关闭 to keep it for later. Restoring requires both the rejected file and the checkpoint for this session to be unchanged. It verifies both files after writing and does not reload the kernel.

@@ -1234,6 +1234,17 @@ mod imp {
         }
     }
 
+    pub(crate) fn edit_recipe(path: Option<&std::path::Path>) -> Result<Value, String> {
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            return Err("cn sub recipe requires an interactive terminal".into());
+        }
+        let mut chain = crate::recipe_ui::Chain::default();
+        if let Some(path) = path { chain.load(path)?; }
+        let mut guard = RawModeGuard::enter()?;
+        let saved = chain.run(guard.tool_draw())?;
+        Ok(serde_json::json!({"status": if saved { "saved" } else { "cancelled" }}))
+    }
+
     pub(crate) fn run(args: CuiArgs) -> Result<Option<Value>, String> {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(NON_TTY_CUI_HINT.into());
@@ -1989,6 +2000,9 @@ mod imp {
         }
     }
 }
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) use imp::edit_recipe;
 
 #[cfg(not(target_os = "ios"))]
 pub(crate) fn run(args: CuiArgs) -> Result<Option<Value>, String> {

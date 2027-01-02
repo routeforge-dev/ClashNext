@@ -86,9 +86,17 @@ For files, `cn sub convert --preview` returns counts and a private `revision`. R
 
 `--to surge-list` emits standalone Surge proxy lines, not a profile. Export is all-or-nothing. Rejections identify the original input and node ordinal, plus the physical line in plain URI and Surge lists where known, even after sorting and filtering. Do not display raw nodes or parser diagnostics.
 
+Additional **output-only** targets: `surge-mac` (portable Surge proxy-line subset, no external helper), `v2ray` (Base64 URI list), `json` (array of node objects), `mihomo` (Clash-compatible YAML without private extension fields), `egern` (typed YAML entries), `stash` and `shadowrocket` (YAML), `qx`, `loon` and `surfboard` (text). The last six initially accept simple HTTP, HTTPS and SOCKS5 with paired credentials or no credentials, without extra transport, TLS or socket options. Do not treat target availability or internal round trips as proof that every protocol or third-party app version is compatible. The generated file contains secrets even when encoded.
+
 `cn sub convert --to uri-list` writes one private link per line, not a full routing profile. HTTP(S), SOCKS, SS, SSR, VMess, VLESS, Trojan, AnyTLS, Hysteria2, TUIC v5 and Juicity are eligible only where the complete node can be represented. Unsupported dependencies, certificate exceptions or differing readback prevent the entire export. Base64 does not protect credentials.
 
 Preview without a revision returns `status: preview`, `revision`, `sources`, `nodes`, `filtered`, `duplicates` and `bytes`. Keep the exact request in memory only. After explicit review pass its 64-byte ASCII revision (`--expect-revision` on CLI) with the identical bytes to receive `status: rendered` and private `document` text. Reject `conflict` or `invalid` and check `reason` and optional one-based `input`, `line` or `node`. Do not log request, response or revision. Only publish to a new user-selected file. Discard approval on edits, cancellation or leaving the screen. This is not a runtime profile or a grant to connect.
+
+### Offline node processing recipes
+
+Pass a local file with `cn sub convert --recipe FILE --preview`, or include a `recipe` object in the private node-list request. A recipe is a versioned JSON document, for example `{"version":1,"steps":[{"op":"keep","when":{"protocols":["SS","SOCKS5"],"min_port":1}},{"op":"prefix","text":"Work / "},{"op":"sort","by":"name"}]}`. Save the document outside subscription content. Reorder its steps to change the processing order. Repeat the same file with `--expect-revision REV --output NEW_FILE`; even edits with identical output invalidate approval.
+
+After ordinary merge and filtering, one to 32 ordered steps can `keep`, `remove`, `set` UDP or TFO, `rename` with a regex and literal replacement, add `prefix`/`suffix` text, sort by `name`, `port`, `source` or `protocol`, or use `priority` with ordered regex `patterns`. `when` combines name regex, protocol badges, inclusive `min_port`/`max_port`, 1-based `source`, `tls`, `udp` and IPv6 literal `ipv6` conditions. `--sort` cannot override the recipe order. Renames update dialer references. Conflicting names, dangling dependencies and unsupported operations stop export. Counts describe each step without sharing its values. No script, URL, DNS lookup or file operation is executable from a recipe.
 
 ### Local CA authorization and revocation
 
