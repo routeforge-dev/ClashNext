@@ -917,7 +917,15 @@ from PIL import Image
 from ci.overview import verify_caption
 import sys
 with Image.open(sys.argv[1]) as shot:
-    receipt = shot.convert('RGB').crop((153, 340, 381, 363))
+    page = shot.convert('RGB')
+    # Locate the bottom of the subscription panel using its empty right
+    # margin. Wrapping the preceding text must not move the test off the row.
+    x = page.width - 32
+    bottom = next((y for y in range(100, page.height - 60)
+                   if page.getpixel((x, y)) != (255, 255, 255)), None)
+    if bottom is None:
+        sys.exit(1)
+    receipt = page.crop((153, bottom - 32, 381, bottom - 9))
     try:
         verify_caption(receipt, 'ffffff', '已移除订阅及其副本，当前会话未变。', 13)
     except AssertionError:
