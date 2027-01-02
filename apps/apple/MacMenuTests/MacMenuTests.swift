@@ -141,6 +141,7 @@ final class MacMenuTests: XCTestCase {
             XCTAssertTrue(convert.isEnabled && convert.isHittable)
             XCTAssertEqual(sources.count, 0)
             print("CN_MAC_NODE_CONVERSION_EMPTY_UI_OK \(theme)")
+            exerciseReviewedDocuments(in: app)
         }
     }
 
