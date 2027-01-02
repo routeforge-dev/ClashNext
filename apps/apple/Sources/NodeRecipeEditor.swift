@@ -127,6 +127,14 @@ private struct NodeRecipeFields: View {
                 choice("设置 UDP", $step.setUDP, fallback: "不改")
                 choice("设置 TFO", $step.setTFO, fallback: "不改")
             }
+        case .flag:
+            pair($step.removeFlag, first: "添加旗帜前缀", second: "移除旗帜前缀")
+            Text("仅按名称中唯一的地区提示处理，不代表实际出口。已有旗帜不会重复添加。")
+                .font(InstrumentType.text(.subheadline))
+        case .deduplicate:
+            pair($step.keepLast, first: "保留首个", second: "保留末个")
+            Text("只忽略显示名称。凭据、TLS、依赖等配置必须完全相同才会合并。")
+                .font(InstrumentType.text(.subheadline))
         case .prefix, .suffix:
             field(step.op == .prefix ? "前缀文本" : "后缀文本", $step.text)
         case .rename:
@@ -162,6 +170,12 @@ private struct NodeRecipeFields: View {
     @ViewBuilder private var conditions: some View {
         Text("所有已填条件须同时满足。端口包含边界，来源按当前列表顺序从 1 开始。")
             .font(InstrumentType.text(.subheadline))
+        field("地区代码（英文逗号分隔）", $step.regions)
+        Text("仅匹配名称中唯一的地区提示，不代表实际出口。代码不分大小写：" + NodeRecipe.regionCodes.joined(separator: ", "))
+            .font(InstrumentType.text(.subheadline))
+        choice("端点格式有效", $step.endpointValid)
+        Text("只检查单播 IP 或 ASCII 主机名及非零端口，不联网测试。")
+            .font(InstrumentType.text(.subheadline))
         field("名称正则", $step.name)
         field("协议标记（英文逗号分隔，如 SS,SOCKS5）", $step.protocols)
         HStack {
@@ -178,6 +192,17 @@ private struct NodeRecipeFields: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(InstrumentType.text(.subheadline))
             TextField(title, text: value).instrumentField().accessibilityLabel(title)
+        }
+    }
+
+    private func pair(_ value: Binding<Bool>, first: String, second: String) -> some View {
+        InstrumentActionRow {
+            ForEach([false, true], id: \.self) { option in
+                let selected = value.wrappedValue == option
+                Button(option ? second : first) { value.wrappedValue = option }
+                    .buttonStyle(InstrumentButtonStyle(selected: selected))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+            }
         }
     }
 

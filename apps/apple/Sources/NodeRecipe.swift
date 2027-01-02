@@ -5,6 +5,7 @@ import Foundation
 struct NodeRecipe: Codable, Sendable {
     static let limit = 65_536
     static let maxSteps = 32
+    static let regionCodes = ["HK", "TW", "SG", "JP", "US", "KR", "GB", "DE", "CA", "FR", "AU", "CN"]
     let version = 1
     var steps: [Step]
 
@@ -14,12 +15,14 @@ struct NodeRecipe: Codable, Sendable {
     }
 
     enum Operation: String, Codable, CaseIterable, Sendable {
-        case keep, remove, prefix, suffix, rename, priority, sort, set
+        case keep, remove, flag, deduplicate, prefix, suffix, rename, priority, sort, set
 
         var title: String {
             switch self {
             case .keep: "保留匹配节点"
             case .remove: "移除匹配节点"
+            case .flag: "地区旗帜"
+            case .deduplicate: "按配置去重"
             case .prefix: "添加前缀"
             case .suffix: "添加后缀"
             case .rename: "替换名称"
@@ -48,6 +51,10 @@ struct NodeRecipe: Codable, Sendable {
         let op: Operation
         var name = ""
         var protocols = ""
+        var regions = ""
+        var endpointValid: Bool?
+        var removeFlag = false
+        var keepLast = false
         var minPort = ""
         var maxPort = ""
         var source = ""
@@ -68,8 +75,14 @@ struct NodeRecipe: Codable, Sendable {
             if op == .priority { priorities.append(Priority(regex: "")) }
         }
 
-        private var badges: [String]? {
-            protocols.isEmpty ? nil : protocols.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        private func items(_ text: String) -> [String]? {
+            text.isEmpty ? nil : text.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+
+        private static func validRegions(_ codes: [String]) -> Bool {
+            (1...32).contains(codes.count) && codes.allSatisfy { code in
+                code.utf8.count == 2 && code.utf8.allSatisfy { $0 < 128 } && NodeRecipe.regionCodes.contains(code.uppercased())
+            }
         }
 
         var issue: String? {
@@ -82,9 +95,14 @@ struct NodeRecipe: Codable, Sendable {
             switch op {
             case .keep, .remove, .set:
                 if name.isEmpty && protocols.isEmpty && minPort.isEmpty && maxPort.isEmpty && source.isEmpty &&
-                    tls == nil && udp == nil && ipv6 == nil { return "请至少选择一个匹配条件。" }
+                    regions.isEmpty && endpointValid == nil && tls == nil && udp == nil && ipv6 == nil {
+                    return "请至少选择一个匹配条件。"
+                }
                 if name.utf8.count > 1024 { return "名称正则不能超过 1024 字节。" }
-                if let badges, badges.count > 32 || badges.contains(where: { $0.isEmpty || !plain($0) }) {
+                if let codes = items(regions), !Self.validRegions(codes) {
+                    return "请用英文逗号分隔 1 至 32 个支持的地区代码。"
+                }
+                if let badges = items(protocols), badges.count > 32 || badges.contains(where: { $0.isEmpty || !plain($0) }) {
                     return "请用英文逗号分隔 1 至 32 个协议标记，每项不超过 256 字节。"
                 }
                 if !positive(minPort, UInt16.self) || !positive(maxPort, UInt16.self) ||
@@ -100,16 +118,18 @@ struct NodeRecipe: Codable, Sendable {
                 if !(1...16).contains(priorities.count) || priorities.contains(where: { !(1...1024).contains($0.regex.utf8.count) }) {
                     return "请按优先级填写 1 至 16 条正则，每条 1 至 1024 字节。"
                 }
-            case .sort: break
+            case .sort, .flag, .deduplicate: break
             }
             return nil
         }
 
         private enum Key: String, CodingKey {
             case op, when, udp, tfo, text, pattern, replacement, patterns, by, descending
+            case remove, keepLast = "keep_last"
         }
         private enum Match: String, CodingKey {
             case name, protocols, minPort = "min_port", maxPort = "max_port", source, tls, udp, ipv6
+            case regions, endpointValid = "endpoint_valid"
         }
 
         func encode(to encoder: Encoder) throws {
@@ -119,7 +139,9 @@ struct NodeRecipe: Codable, Sendable {
             case .keep, .remove, .set:
                 var match = fields.nestedContainer(keyedBy: Match.self, forKey: .when)
                 if !name.isEmpty { try match.encode(name, forKey: .name) }
-                try match.encodeIfPresent(badges, forKey: .protocols)
+                try match.encodeIfPresent(items(protocols), forKey: .protocols)
+                try match.encodeIfPresent(items(regions), forKey: .regions)
+                try match.encodeIfPresent(endpointValid, forKey: .endpointValid)
                 try match.encodeIfPresent(UInt16(minPort), forKey: .minPort)
                 try match.encodeIfPresent(UInt16(maxPort), forKey: .maxPort)
                 try match.encodeIfPresent(UInt(source), forKey: .source)
@@ -130,6 +152,8 @@ struct NodeRecipe: Codable, Sendable {
                     try fields.encodeIfPresent(setUDP, forKey: .udp)
                     try fields.encodeIfPresent(setTFO, forKey: .tfo)
                 }
+            case .flag: try fields.encode(removeFlag, forKey: .remove)
+            case .deduplicate: try fields.encode(keepLast, forKey: .keepLast)
             case .prefix, .suffix: try fields.encode(text, forKey: .text)
             case .rename:
                 try fields.encode(pattern, forKey: .pattern)
@@ -148,7 +172,8 @@ struct NodeRecipe: Codable, Sendable {
             case .keep, .remove, .set:
                 try NodeRecipe.requireKeys(decoder, op == .set ? ["op", "when", "udp", "tfo"] : ["op", "when"])
                 let condition = try fields.superDecoder(forKey: .when)
-                try NodeRecipe.requireKeys(condition, ["name", "protocols", "min_port", "max_port", "source", "tls", "udp", "ipv6"])
+                try NodeRecipe.requireKeys(condition, ["name", "protocols", "min_port", "max_port", "source", "tls", "udp", "ipv6",
+                                                       "regions", "endpoint_valid"])
                 let match = try condition.container(keyedBy: Match.self)
                 if let regex = try match.decodeIfPresent(String.self, forKey: .name) {
                     guard !regex.isEmpty else { throw Failure("名称正则不能为空。") }
@@ -160,6 +185,13 @@ struct NodeRecipe: Codable, Sendable {
                     }
                     protocols = values.joined(separator: ",")
                 }
+                if match.contains(.regions) {
+                    let codes = try match.decode([String].self, forKey: .regions)
+                    // Validate before joining so a single "HK,JP" cannot become two conditions.
+                    guard Self.validRegions(codes) else { throw Failure("地区代码无效。") }
+                    regions = codes.joined(separator: ",")
+                }
+                if match.contains(.endpointValid) { endpointValid = try match.decode(Bool.self, forKey: .endpointValid) }
                 minPort = try match.decodeIfPresent(UInt16.self, forKey: .minPort).map(String.init) ?? ""
                 maxPort = try match.decodeIfPresent(UInt16.self, forKey: .maxPort).map(String.init) ?? ""
                 source = try match.decodeIfPresent(UInt.self, forKey: .source).map(String.init) ?? ""
@@ -168,6 +200,12 @@ struct NodeRecipe: Codable, Sendable {
                 ipv6 = try match.decodeIfPresent(Bool.self, forKey: .ipv6)
                 setUDP = try fields.decodeIfPresent(Bool.self, forKey: .udp)
                 setTFO = try fields.decodeIfPresent(Bool.self, forKey: .tfo)
+            case .flag:
+                try NodeRecipe.requireKeys(decoder, ["op", "remove"])
+                removeFlag = try fields.decode(Bool.self, forKey: .remove)
+            case .deduplicate:
+                try NodeRecipe.requireKeys(decoder, ["op", "keep_last"])
+                if fields.contains(.keepLast) { keepLast = try fields.decode(Bool.self, forKey: .keepLast) }
             case .prefix, .suffix:
                 try NodeRecipe.requireKeys(decoder, ["op", "text"])
                 text = try fields.decode(String.self, forKey: .text)

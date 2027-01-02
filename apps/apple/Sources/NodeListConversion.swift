@@ -9,7 +9,7 @@ final class NodeListConversion {
         case uri = "uri-list", clash, surge = "surge-list", singbox, auto
         case surgeMac = "surge-mac", loon, qx, surfboard, egern, shadowrocket, stash, mihomo, json, v2ray
 
-        static let sources: [Self] = [.uri, .clash, .surge, .singbox, .auto]
+        static let sources: [Self] = [.uri, .clash, .surge, .singbox, .qx, .loon, .auto]
         static let additional: [Self] = [.surgeMac, .loon, .qx, .surfboard, .egern, .shadowrocket, .stash, .mihomo, .json, .v2ray]
 
         var title: String {
