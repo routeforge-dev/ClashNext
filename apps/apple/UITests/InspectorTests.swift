@@ -553,6 +553,12 @@ final class InspectorTests: XCTestCase {
             XCTAssertEqual(ruleSummary.label, observedRule)
         }
 
+        // Trace and resolver controls are separate destinations. Navigate as a user would.
+        XCTAssertFalse(app.buttons["dns-kind-reverse"].exists)
+        try selectTab("策略", in: app)
+        try tapEnabled("policy-DNS", in: app)
+        let dnsTab = app.buttons["policy-DNS"].firstMatch
+        XCTAssertTrue(dnsTab.isSelected)
         // 6. The live Fake-IP pool has no entry for this address. Changing type clears the result.
         let reverse = app.buttons["dns-kind-reverse"].firstMatch
         let name = app.textFields["dns-query-name"].firstMatch
@@ -561,7 +567,7 @@ final class InspectorTests: XCTestCase {
         }
         // XCTest's automatic scroll can leave the last button against the tab
         // strip and consume its tap. Reveal the whole row and field together.
-        let top = back.frame.maxY + 12
+        let top = dnsTab.frame.maxY + 12
         let bottom = app.buttons["配置"].firstMatch.frame.minY - 12
         let height = bottom - top
         let origin = app.coordinate(withNormalizedOffset: .zero)
@@ -576,7 +582,7 @@ final class InspectorTests: XCTestCase {
         guard reverse.frame.minY >= top, name.frame.maxY <= bottom,
               readyForTouch(reverse, in: app), readyForTouch(name, in: app) else {
             capture("DNS-target-clipped", app: app)
-            return XCTFail("Reverse selection or input is outside the tools viewport")
+            return XCTFail("Reverse selection or input is outside the DNS viewport")
         }
         reverse.tap()
         guard reverse.isSelected, !app.buttons["dns-kind-A"].firstMatch.isSelected,
@@ -605,7 +611,7 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(status.waitForNonExistence(timeout: 5))
         print("CN_DNS_REVERSE_SINGLE_TOUCH_POOL_AND_CLEAR_OK")
 
-        // 7. Verify Policy Groups plane renders live groups from Contract v2 snapshot.
+        // 7. Verify the groups reached from the resolver within the policy pane.
         try selectTab("策略", in: app)
         XCTAssertTrue(app.staticTexts["节点选择"].firstMatch.waitForExistence(timeout: 10))
     }
