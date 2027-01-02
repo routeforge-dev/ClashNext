@@ -20,7 +20,7 @@ internal enum class KernelGuard(val reading: String) {
     Off("未开启"), Armed("已开启，尚未阻断"), Blocked("已阻断"),
 }
 
-private fun kernelGuard(phase: Phase, takeover: org.json.JSONObject?): KernelGuard {
+internal fun kernelGuard(phase: Phase, takeover: org.json.JSONObject?): KernelGuard {
     if (phase == Phase.Offline) return KernelGuard.Disconnected
     if (takeover == null) return KernelGuard.NoSnapshot
     val enabled = takeover.opt("kill_switch") as? Boolean ?: return KernelGuard.Unknown
@@ -63,9 +63,13 @@ internal data class ConnectionStatus(
     val description: String get() = if (phase == Phase.Live && scope != null && !blocked) "$label，$summary" else summary
 }
 
-internal fun connectionStatus(state: VpnState): ConnectionStatus {
-    val takeover = state.snapshot?.takeIf { state.phase == Phase.Live && it.opt("origin") == "live_runtime" &&
+internal val VpnState.activeTakeover: org.json.JSONObject?
+    get() = snapshot?.takeIf { phase == Phase.Live && it.opt("origin") == "live_runtime" &&
         it.opt("status") == "ok" && (it.countValue("schema_version") ?: 0L) in 2L..3L }?.optJSONObject("takeover")
+        ?.takeIf { it.opt("tun_active") == true || it.opt("proxy_listening") == true }
+
+internal fun connectionStatus(state: VpnState): ConnectionStatus {
+    val takeover = state.activeTakeover
     val scope = when {
         takeover?.opt("tun_active") == true -> ENHANCED_TITLE
         takeover?.opt("proxy_listening") == true -> LOCAL_PORT_TITLE

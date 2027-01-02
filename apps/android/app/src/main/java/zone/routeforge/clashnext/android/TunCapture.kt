@@ -47,7 +47,7 @@ internal class HeaderReading(val phase: HeaderPhase, val revision: String, val p
 }
 internal class HeaderReview(val before: HeaderReading, val target: HeaderTarget)
 
-private val revisionPattern = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+internal val revisionPattern = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 private fun JSONObject.readHeaders(): HeaderReading? {
     val revision = opt("revision") as? String ?: return null
     if (!revisionPattern.matches(revision) || has("pcap_hex")) return null

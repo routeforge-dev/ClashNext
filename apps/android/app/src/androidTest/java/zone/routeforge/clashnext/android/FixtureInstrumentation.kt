@@ -1248,8 +1248,11 @@ class FixtureInstrumentation : Instrumentation() {
                 check("已禁用 AAAA" in checkNotNull(session.queryDns("v6.example", DnsKind.AAAA)))
             }
             preferences.update(source, preferences.snapshot()) { it.copy(enabled = false) }
-            inspect { session, _ ->
+            inspect { session, handle ->
                 check("未启用 DNS" in checkNotNull(session.queryDns("v4.example", DnsKind.A)))
+                val snapshot = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
+                val saved = preferences.snapshot().value
+                check(NetworkReadings(VpnState(Phase.Live, snapshot), saved, saved).currentDns == "未启用")
             }
         } finally {
             java.io.File(dir, "runtime-settings.json").delete()
