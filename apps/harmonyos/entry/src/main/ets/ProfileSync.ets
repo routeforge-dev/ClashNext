@@ -5,10 +5,11 @@ import { certificateCurrent } from './LocalCertificate';
 import { CaptureLease, verifyCaptureLease } from './TunCapture';
 import util from '@ohos.util';
 import core from 'libclashnext.so';
-import { decodeText, encodeText, hashText, moduleProfile, readBoundedFile, readProfile, replaceFile, revisionOf } from './Profile';
+import { decodeText, encodeText, hashText, moduleProfile, readBoundedFile, readPrivateText, readProfile, replaceFile, revisionOf } from './Profile';
 import { SyncFiles, syncStatus } from './SyncSlot';
 import { reviewRewrites } from './SourceEdit';
 import { NodeInput, NodeReply, RECIPE_LIMIT, recipeFilename } from './NodeLists';
+import { documentReply, DocumentReply, documentRequest } from './ReviewedDocuments';
 
 // Recipe names never address picker, subscription or distributed storage.
 @Concurrent
@@ -43,19 +44,20 @@ export function nodeRecipeWorker(dir: string, name: string, document: string): s
 
 @Concurrent
 export function readNodesWorker(uri: string, limit: number): NodeInput {
-  if (!uri.startsWith('file://')) throw new Error('invalid document');
-  const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+  return readPrivateText(uri, limit);
+}
+
+@Concurrent
+export function reviewedDocumentWorker(uri: string, artifact: boolean, from: string, to: string,
+  expected: string): DocumentReply {
+  const source = readPrivateText(uri, (artifact ? 16 : 8) * 1024 * 1024);
+  const bytes = encodeText(documentRequest(source.text, artifact, from, to));
   try {
-    const stat = fs.statSync(file.fd);
-    if (!stat.isFile()) throw new Error('invalid document');
-    const data = readBoundedFile(file.fd, stat.size, limit);
-    try {
-      return { text: decodeText(data), bytes: data.byteLength };
-    } finally {
-      new Uint8Array(data).fill(0);
-    }
+    if (taskpool.Task.isCanceled()) throw new Error('cancelled');
+    const raw = artifact ? core.subArtifact(bytes, expected) : core.profileConversion(bytes, expected);
+    return documentReply(raw, artifact ? source.text : '');
   } finally {
-    fs.closeSync(file);
+    new Uint8Array(bytes).fill(0);
   }
 }
 
@@ -114,13 +116,14 @@ export function measurementWorker(cache: string, session: string, request: strin
 // The same exclusive directory-relative publication works for text and binary documents.
 @Concurrent
 export function writeNewFileWorker(uri: string, name: string, document: string | ArrayBuffer, size: number,
-  cache: string = '', lease?: CaptureLease): void {
+  expires: number = 0, cache: string = '', lease?: CaptureLease): void {
   const bytes = typeof document === 'string' ? encodeText(document) : document;
   try {
     if (!uri.startsWith('file://') || bytes.byteLength !== size || taskpool.Task.isCanceled()) throw new Error('invalid document');
     const directory = fs.openSync(uri, fs.OpenMode.READ_ONLY);
     try {
       if (lease) verifyCaptureLease(core.tunCapture(cache, lease.session, encodeText('{"op":"status"}')), lease);
+      if (expires && systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) >= expires) throw new Error('expired');
       if (taskpool.Task.isCanceled()) throw new Error('cancelled');
       core.publishNodes(directory.fd, name, bytes);
     } finally {

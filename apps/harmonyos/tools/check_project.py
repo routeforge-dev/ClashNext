@@ -115,6 +115,9 @@ def check_project():
     assert '@Concurrent\nexport function certificateWorker(' in worker
     assert 'core.nodeList(' not in ui + service and 'new taskpool.Task(nodeListWorker,' in ui
     assert '@Concurrent\nexport function nodeListWorker(' in worker and 'core.nodeList(' in worker
+    for method in ('subArtifact', 'profileConversion'):
+        assert f'core.{method}(' not in ui + service and f'core.{method}(' in worker
+    assert '@Concurrent\nexport function reviewedDocumentWorker(' in worker and 'new taskpool.Task(reviewedDocumentWorker,' in ui
     assert 'core.dnsLab(' not in ui + service and 'new taskpool.Task(dnsLabWorker,' in ui
     assert '@Concurrent\nexport function dnsLabWorker(' in worker and 'core.dnsLab(' in worker
     assert "core.manageCa(filesDir + '/local-certificate', encodeText(request))" in worker
@@ -122,7 +125,7 @@ def check_project():
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service + worker))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'selectionPreview', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'nodeList', 'publishNodes', 'syncProfile', 'syncPreferences', 'profileBackup', 'preferencesBackup', 'documentIdentity', 'settingsFolder', 'publishPreferences', 'manageCa', 'sample', 'trace', 'prepare', 'bindHistory', 'start', 'stop', 'snapshot', 'setRequestCapture', 'tunNetwork', 'tunMeasurements', 'selectGroup', 'traceConnection', 'dnsQuery', 'dnsLab', 'clearDnsCache', 'bindTunCapture', 'tunCapture'}
+    assert calls == decls == registered == {'inspect', 'selectionPreview', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'nodeList', 'subArtifact', 'profileConversion', 'publishNodes', 'syncProfile', 'syncPreferences', 'profileBackup', 'preferencesBackup', 'documentIdentity', 'settingsFolder', 'publishPreferences', 'manageCa', 'sample', 'trace', 'prepare', 'bindHistory', 'start', 'stop', 'snapshot', 'setRequestCapture', 'tunNetwork', 'tunMeasurements', 'selectGroup', 'traceConnection', 'dnsQuery', 'dnsLab', 'clearDnsCache', 'bindTunCapture', 'tunCapture'}
     assert 'core.tunMeasurements(' in worker and 'core.tunMeasurements(' not in ui + service
     assert 'MeasurementPanel(' in tests and 'MeasurementPanel(' not in capture
     assert all(key not in persistent_views for key in ('tunMeasurements', 'MeasurementView', 'exit_requested'))
@@ -141,7 +144,8 @@ def check_project():
     binding = (CPP / 'binding.c').read_text()
     assert 'setRequestCapture: (enabled: boolean) => boolean' in (package_path / package['types']).read_text()
     assert 'cn_tun_set_request_capture' in binding and 'cn_tun_set_request_capture' in (ROOT / 'tools/build-native.sh').read_text()
-    for symbol in ('cn_module_library_json', 'cn_module_remote_json', 'cn_ca_manage_json', 'cn_preferences_sync_json', 'cn_node_list_json', 'cn_dns_lab_json'):
+    for symbol in ('cn_module_library_json', 'cn_module_remote_json', 'cn_ca_manage_json', 'cn_preferences_sync_json',
+                   'cn_node_list_json', 'cn_sub_artifact_json', 'cn_profile_conversion_json', 'cn_dns_lab_json'):
         assert f'owned_json(env, {symbol}(' in binding and symbol in (ROOT / 'tools/build-native.sh').read_text()
     for method in ('runtime', 'settings', 'fields', 'patch', 'diff', 'save', 'sync'):
         assert f'owned_json(env, cn_profile_{method}_json(' in binding
