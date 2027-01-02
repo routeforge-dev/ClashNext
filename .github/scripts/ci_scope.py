@@ -39,7 +39,9 @@ OWNERS = (
 def targets(paths):
     affected = set()
     for path in paths:
-        if not path.startswith(UNREQUIRED):
+        if path == 'apps/linux/ci/notices.py':
+            affected.add('workspace')
+        elif not path.startswith(UNREQUIRED):
             affected.update(next((names for prefixes, names in OWNERS if path.startswith(prefixes)), TARGETS))
     return affected
 
