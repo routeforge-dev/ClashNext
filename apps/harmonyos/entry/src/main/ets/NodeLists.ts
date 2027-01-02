@@ -3,9 +3,28 @@
 const LIMIT = 8 * 1024 * 1024;
 const STALE = '预览已失效，请重新预览。';
 
+export interface NodeFormat {
+  value: string;
+  code: string;
+}
+
+const QX: NodeFormat = { value: 'Quantumult X', code: 'qx' };
+const LOON: NodeFormat = { value: 'Loon', code: 'loon' };
+export const NODE_SOURCES: NodeFormat[] = [
+  { value: 'URI 列表（含 Base64）', code: 'uri-list' }, { value: 'Clash', code: 'clash' },
+  { value: 'Surge 节点列表', code: 'surge-list' }, { value: 'sing-box', code: 'singbox' },
+  { value: '逐文件自动识别', code: 'auto' }, QX, LOON
+];
+export const NODE_TARGETS: NodeFormat[] = [NODE_SOURCES[1], NODE_SOURCES[3], { value: 'URI 列表', code: 'uri-list' }, NODE_SOURCES[2],
+  { value: 'Surge Mac', code: 'surge-mac' }, LOON, QX,
+  { value: 'Surfboard', code: 'surfboard' }, { value: 'Egern', code: 'egern' }, { value: 'Shadowrocket', code: 'shadowrocket' },
+  { value: 'Stash', code: 'stash' }, { value: 'Clash.Meta / Mihomo', code: 'mihomo' }, { value: 'JSON', code: 'json' },
+  { value: 'V2Ray / Base64', code: 'v2ray' }];
+
 export const RECIPE_LIMIT = 65536;
-export const RECIPE_OPS = ['keep', 'remove', 'prefix', 'suffix', 'rename', 'priority', 'sort', 'set'];
-export const RECIPE_LABELS = ['保留匹配', '移除匹配', '添加前缀', '添加后缀', '名称替换', '优先匹配', '排序', '设置 UDP / TFO'];
+export const RECIPE_OPS = ['keep', 'remove', 'prefix', 'suffix', 'rename', 'priority', 'sort', 'set', 'flag', 'deduplicate'];
+export const RECIPE_LABELS = ['保留匹配', '移除匹配', '添加前缀', '添加后缀', '名称替换', '优先匹配', '排序', '设置 UDP / TFO', '地区旗帜', '按配置去重'];
+export const RECIPE_REGIONS = ['HK', 'TW', 'SG', 'JP', 'US', 'KR', 'GB', 'DE', 'CA', 'FR', 'AU', 'CN'];
 const SORT_KEYS = ['name', 'protocol', 'port', 'source'];
 
 interface RecipeCondition {
@@ -17,6 +36,8 @@ interface RecipeCondition {
   tls?: boolean;
   udp?: boolean;
   ipv6?: boolean;
+  regions?: string[];
+  endpoint_valid?: boolean;
 }
 
 interface RecipeStep {
@@ -30,6 +51,8 @@ interface RecipeStep {
   descending?: boolean;
   udp?: boolean;
   tfo?: boolean;
+  remove?: boolean;
+  keep_last?: boolean;
 }
 
 interface Recipe {
@@ -88,6 +111,8 @@ export class RecipeDraft {
   tls: number = 0;
   udp: number = 0;
   ipv6: number = 0;
+  regions: string = '';
+  endpointValid: number = 0;
   setUdp: number = 0;
   setTfo: number = 0;
   text: string = '';
@@ -95,6 +120,8 @@ export class RecipeDraft {
   patterns: string[] = [''];
   sortKey: number = 0;
   descending: boolean = false;
+  remove: boolean = false;
+  keepLast: boolean = false;
 
   constructor(op: string) {
     this.op = op;
@@ -112,6 +139,8 @@ export class RecipeDraft {
       draft.tls = flagIndex(when.tls);
       draft.udp = flagIndex(when.udp);
       draft.ipv6 = flagIndex(when.ipv6);
+      draft.regions = when.regions?.join(', ') ?? '';
+      draft.endpointValid = flagIndex(when.endpoint_valid);
     }
     draft.setUdp = flagIndex(step.udp);
     draft.setTfo = flagIndex(step.tfo);
@@ -120,26 +149,37 @@ export class RecipeDraft {
     draft.patterns = step.patterns ?? [''];
     draft.sortKey = SORT_KEYS.indexOf(step.by ?? 'name');
     draft.descending = step.descending ?? false;
+    draft.remove = step.remove ?? false;
+    draft.keepLast = step.keep_last ?? false;
     return draft;
   }
 
-  private badges(): string[] {
-    return this.protocols.split(/[,，]/).map((value: string): string => value.trim());
+  private entries(text: string): string[] {
+    return text.split(/[,，]/).map((value: string): string => value.trim());
   }
 
   issue(): string {
     switch (this.op) {
       case 'keep': case 'remove': case 'set': {
-        if (!this.name && !this.protocols && !this.minPort && !this.maxPort && !this.source && !this.tls && !this.udp && !this.ipv6) {
+        if (!this.name && !this.protocols && !this.minPort && !this.maxPort && !this.source && !this.tls && !this.udp && !this.ipv6 &&
+          !this.regions && !this.endpointValid) {
           return '请设置至少一个匹配条件。';
         }
         if (!fits(this.name, 1024)) return '名称正则不能超过 1024 字节。';
         if (this.protocols) {
-          const badges = this.badges();
+          const badges = this.entries(this.protocols);
           if (badges.length > 32 || badges.some((value: string): boolean => !value || !plain(value))) {
             return '请用逗号分隔 1–32 个协议标记，每项最多 256 字节。';
           }
         }
+        if (this.regions) {
+          const codes = this.entries(this.regions);
+          if (codes.length > 32 || codes.some((code: string): boolean =>
+            !/^[A-Za-z]{2}$/.test(code) || !RECIPE_REGIONS.includes(code.toUpperCase()))) {
+            return '请用逗号分隔 1–32 个支持的两位地区代码。';
+          }
+        }
+        if (this.endpointValid !== 0 && this.endpointValid !== 1 && this.endpointValid !== 2) return '请选择端点格式条件。';
         if ((this.minPort && !positive(this.minPort, 65535)) || (this.maxPort && !positive(this.maxPort, 65535)) ||
           (this.minPort && this.maxPort && Number(this.minPort) > Number(this.maxPort))) {
           return '端口须为 1–65535 的整数，起始端口不能大于结束端口。';
@@ -156,6 +196,8 @@ export class RecipeDraft {
         return Array.isArray(this.patterns) && this.patterns.length >= 1 && this.patterns.length <= 16 &&
           this.patterns.every((value: string): boolean => !!value && fits(value, 1024)) ? '' : '请设置 1–16 条优先正则，每条最多 1024 字节。';
       case 'sort': return SORT_KEYS[this.sortKey] && typeof this.descending === 'boolean' ? '' : '请选择排序字段和方向。';
+      case 'flag': return typeof this.remove === 'boolean' ? '' : '请选择添加或移除旗帜前缀。';
+      case 'deduplicate': return typeof this.keepLast === 'boolean' ? '' : '请选择保留首个或末个节点。';
       default: return '不支持此操作。';
     }
   }
@@ -166,13 +208,15 @@ export class RecipeDraft {
       case 'keep': case 'remove': case 'set': {
         const when: RecipeCondition = {};
         if (this.name) when.name = this.name;
-        if (this.protocols) when.protocols = this.badges();
+        if (this.protocols) when.protocols = this.entries(this.protocols);
         if (this.minPort) when.min_port = Number(this.minPort);
         if (this.maxPort) when.max_port = Number(this.maxPort);
         if (this.source) when.source = Number(this.source);
         if (this.tls) when.tls = this.tls === 1;
         if (this.udp) when.udp = this.udp === 1;
         if (this.ipv6) when.ipv6 = this.ipv6 === 1;
+        if (this.regions) when.regions = this.entries(this.regions);
+        if (this.endpointValid) when.endpoint_valid = this.endpointValid === 1;
         step.when = when;
         if (this.op === 'set' && this.setUdp) step.udp = this.setUdp === 1;
         if (this.op === 'set' && this.setTfo) step.tfo = this.setTfo === 1;
@@ -182,6 +226,8 @@ export class RecipeDraft {
       case 'rename': step.pattern = this.pattern; step.replacement = this.text; break;
       case 'priority': step.patterns = this.patterns; break;
       case 'sort': step.by = SORT_KEYS[this.sortKey]; step.descending = this.descending; break;
+      case 'flag': step.remove = this.remove; break;
+      case 'deduplicate': step.keep_last = this.keepLast; break;
     }
     return step;
   }
@@ -320,18 +366,29 @@ function count(value: number, minimum: number = 0): boolean {
   return Number.isSafeInteger(value) && value >= minimum;
 }
 
-function validSteps(report: NodeReply, recipe?: Recipe): boolean {
+function validSteps(report: NodeReply, request: NodeRequest): boolean {
+  const recipe = request.recipe;
   const steps = report.steps;
   if (!recipe) return steps === undefined;
   if (!Array.isArray(steps) || steps.length !== recipe.steps.length) return false;
   let after = report.nodes;
+  let filtered = report.filtered;
+  let duplicates = report.duplicates;
   for (let i = steps.length - 1; i >= 0; i--) {
     const row = steps[i];
     if (!row || row.step !== i + 1 || row.after !== after || !count(row.before, 1) || !count(row.removed) ||
       !count(row.changed) || row.changed > after || row.before - row.removed !== after) return false;
+    const op = recipe.steps[i].op;
+    if (op === 'deduplicate') duplicates -= row.removed;
+    else if (op === 'keep' || op === 'remove') {
+      if (row.changed !== 0) return false;
+      filtered -= row.removed;
+    } else if (row.removed !== 0) return false;
     after = row.before;
   }
-  return after - report.nodes <= report.filtered;
+  // Only the merge and ordinary filters can account for removals before step one.
+  return filtered >= 0 && duplicates >= 0 && (filtered === 0 || !!request.filter || !!request.exclude) &&
+    (duplicates === 0 || request.deduplicate);
 }
 
 function failure(reply: NodeReply, recipe?: Recipe): string {
@@ -347,6 +404,8 @@ function failure(reply: NodeReply, recipe?: Recipe): string {
       const at = `处理链第 ${reply.step} 步 / `;
       if (op === 'keep' || op === 'remove') return at + '请检查匹配正则和筛选后保留的节点依赖。';
       if (op === 'priority') return at + '请检查优先正则。';
+      if (op === 'flag') return at + '请检查调整旗帜后是否出现重名、空名或超长名称。';
+      if (op === 'deduplicate') return at + '请检查去重后节点的依赖关系。';
       if (op === 'set') return at + '请检查匹配正则和 UDP / TFO 设置。';
       return at + '请检查正则，名称不能重复、为空、过长或使用保留名。';
     }
@@ -449,7 +508,7 @@ export class NodeLists {
       if (report.status !== 'preview' || report.document !== undefined || typeof report.revision !== 'string' ||
         !/^[0-9a-f]{64}$/.test(report.revision) || report.sources !== this.sources.length ||
         !count(report.nodes, 1) || !count(report.filtered) || !count(report.duplicates) ||
-        !count(report.bytes, 1) || report.bytes > LIMIT || !validSteps(report, fields.recipe)) return failure(report, fields.recipe);
+        !count(report.bytes, 1) || report.bytes > LIMIT || !validSteps(report, fields)) return failure(report, fields.recipe);
       this.review = { request: request, options: snapshot, report: report,
         operations: fields.recipe?.steps.map((step: RecipeStep): string => step.op) ?? [] };
       return '';

@@ -47,7 +47,8 @@ import { PROBE_NOTICE, ProbeConsent, START_PROBES, STOP_PROBES } from '../Health
 import { guardAction, guardOperation, NetworkReview } from '../NetworkControls';
 import { SubscriptionRow, Subscriptions } from '../Subscriptions';
 import { PrivateSubscriptions, SubscriptionDownload } from '../SubscriptionIO';
-import { NodeInput, NodeLists, NodeOptions, NodeReply, RecipeDraft, RECIPE_LABELS, RECIPE_OPS, recipeFilename } from '../NodeLists';
+import { NodeFormat, NODE_SOURCES, NODE_TARGETS, NodeInput, NodeLists, NodeOptions, NodeReply,
+  RecipeDraft, RECIPE_LABELS, RECIPE_OPS, RECIPE_REGIONS, recipeFilename } from '../NodeLists';
 
 interface PreferenceContext {
   source: BackupSource | undefined;
@@ -925,20 +926,15 @@ interface ListFormat extends SelectOption {
 
 const PROFILE_TARGETS: ListFormat[] = [{ value: 'Clash', code: 'clash' }, { value: 'sing-box', code: 'singbox' }];
 const PROFILE_SOURCES: ListFormat[] = [PROFILE_TARGETS[0], { value: 'Surge', code: 'surge' }, PROFILE_TARGETS[1]];
-const LIST_SOURCES: ListFormat[] = [
-  { value: 'URI 列表（含 Base64）', code: 'uri-list' },
-  { value: 'Clash', code: 'clash' },
-  { value: 'Surge 节点列表', code: 'surge-list' },
-  { value: 'sing-box', code: 'singbox' },
-  { value: '逐文件自动识别', code: 'auto' }
-];
-const LIST_TARGETS: ListFormat[] = [LIST_SOURCES[1], LIST_SOURCES[3], { value: 'URI 列表', code: 'uri-list' }, LIST_SOURCES[2],
-  { value: 'Surge Mac', code: 'surge-mac' }, { value: 'Loon', code: 'loon' }, { value: 'Quantumult X', code: 'qx' },
-  { value: 'Surfboard', code: 'surfboard' }, { value: 'Egern', code: 'egern' }, { value: 'Shadowrocket', code: 'shadowrocket' },
-  { value: 'Stash', code: 'stash' }, { value: 'Clash.Meta / Mihomo', code: 'mihomo' }, { value: 'JSON', code: 'json' },
-  { value: 'V2Ray / Base64', code: 'v2ray' }];
+function listOption(item: NodeFormat): ListFormat {
+  return { value: item.value, code: item.code };
+}
+const LIST_SOURCES = NODE_SOURCES.map(listOption);
+const LIST_TARGETS = NODE_TARGETS.map(listOption);
 const STEP_CHOICES = RECIPE_LABELS.map((label: string): SelectOption => { return { value: label }; });
 const MATCH_CHOICES: SelectOption[] = [{ value: '不限' }, { value: '是' }, { value: '否' }];
+const FLAG_CHOICES: SelectOption[] = [{ value: '添加前缀' }, { value: '移除前缀' }];
+const DEDUP_CHOICES: SelectOption[] = [{ value: '保留首个' }, { value: '保留末个' }];
 const SET_CHOICES: SelectOption[] = [{ value: '不修改' }, { value: '开启' }, { value: '关闭' }];
 const SORT_CHOICES: SelectOption[] = [{ value: '名称' }, { value: '协议' }, { value: '端口' }, { value: '来源顺序' }];
 
@@ -1146,6 +1142,7 @@ struct NodeConverter {
     Row({ space: 8 }) {
       Text(label).fontFamily(BODY).fontSize(14).fontColor($r('app.color.secondary')).layoutWeight(1)
       Select(choices()).menuStyle().selected(index()).value(choices()[index()].value)
+        .optionBgColor($r('app.color.surface')).optionFontColor($r('app.color.ink'))
         .layoutWeight(2).height(48).borderRadius(0).backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
         .accessibilityText(label + '，' + choices()[index()].value).enabled(!this.busy).onSelect((next: number) => update(next))
     }.width('100%')
@@ -1156,9 +1153,16 @@ struct NodeConverter {
     Detail({ value: '至少填写一项，所有条件须同时满足。协议可多选，端口含边界。' })
     this.recipeField('名称正则', () => this.draft.name, 1024, (v: string) => { this.draft.name = v; })
     this.recipeField('协议标记（如 SS, SOCKS5）', () => this.draft.protocols, 8256, (v: string) => { this.draft.protocols = v; })
+    this.recipeField('地区代码（逗号分隔，不分大小写）', () => this.draft.regions, 128, (v: string) => { this.draft.regions = v; })
+    Detail({ value: `可选：${RECIPE_REGIONS.join(' / ')}。只匹配名称中唯一的地区提示，不代表实际出口。` })
     this.recipeField('起始端口', () => this.draft.minPort, 5, (v: string) => { this.draft.minPort = v; })
     this.recipeField('结束端口', () => this.draft.maxPort, 5, (v: string) => { this.draft.maxPort = v; })
     this.recipeField('来源列表编号（从 1 开始）', () => this.draft.source, 16, (v: string) => { this.draft.source = v; })
+    this.recipeChoice('端点格式有效', () => MATCH_CHOICES, () => this.draft.endpointValid, (v: number) => {
+      this.editRecipe();
+      this.draft.endpointValid = v;
+    })
+    Detail({ value: '只检查单播 IP 或 ASCII 主机名及非零端口，不联网测试可达性。' })
     this.recipeChoice('IPv6 地址', () => MATCH_CHOICES, () => this.draft.ipv6, (v: number) => { this.editRecipe(); this.draft.ipv6 = v; })
     this.recipeChoice('启用 TLS', () => MATCH_CHOICES, () => this.draft.tls, (v: number) => { this.editRecipe(); this.draft.tls = v; })
     this.recipeChoice('启用 UDP', () => MATCH_CHOICES, () => this.draft.udp, (v: number) => { this.editRecipe(); this.draft.udp = v; })
@@ -1222,6 +1226,18 @@ struct NodeConverter {
         this.editRecipe();
         this.draft.descending = !this.draft.descending;
       } })
+    } else if (this.draft.op === 'flag') {
+      this.recipeChoice('地区旗帜', () => FLAG_CHOICES, () => this.draft.remove ? 1 : 0, (v: number) => {
+        this.editRecipe();
+        this.draft.remove = v === 1;
+      })
+      Detail({ value: '仅按名称中唯一的地区提示添加旗帜，不重复添加。移除时只去掉开头的旗帜。' })
+    } else if (this.draft.op === 'deduplicate') {
+      this.recipeChoice('按配置去重', () => DEDUP_CHOICES, () => this.draft.keepLast ? 1 : 0, (v: number) => {
+        this.editRecipe();
+        this.draft.keepLast = v === 1;
+      })
+      Detail({ value: '仅显示名不同、其余配置完全相同时才合并。凭据、TLS 或依赖不同的节点会保留。' })
     } else if (this.draft.op === 'rename') {
       this.recipeField('名称正则', () => this.draft.pattern, 1024, (v: string) => { this.draft.pattern = v; })
       this.recipeField('替换为（字面文字，可留空删除匹配）', () => this.draft.text, 256, (v: string) => { this.draft.text = v; })
@@ -1276,6 +1292,7 @@ struct NodeConverter {
   formatMenu(source: boolean, choices: ListFormat[], index: number) {
     Detail({ value: source ? '来源格式' : '目标格式' })
     Select(choices).menuStyle().selected(index).value(choices[index].value)
+      .optionBgColor($r('app.color.surface')).optionFontColor($r('app.color.ink'))
       .width('100%').height(48).borderRadius(0).backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
       .accessibilityText((source ? '来源格式，' : '目标格式，') + choices[index].value)
       .enabled(!this.busy).onSelect((next: number) => {
@@ -1334,7 +1351,7 @@ struct NodeConverter {
         EfAction({ label: this.options.sort ? '按名称排序：开' : '按名称排序：关', selected: this.options.sort,
           actionEnabled: !this.busy, onPress: () => { this.options.sort = !this.options.sort; } })
       }
-      EfAction({ label: this.options.deduplicate ? '相同节点去重：开' : '相同节点去重：关', selected: this.options.deduplicate,
+      EfAction({ label: this.options.deduplicate ? '合并时同名同配置去重：开' : '合并时同名同配置去重：关', selected: this.options.deduplicate,
         actionEnabled: !this.busy, onPress: () => { this.options.deduplicate = !this.options.deduplicate; } })
       Detail({ value: `新文件名（自动添加 ${this.options.suffix()}）` })
       TextInput({ text: this.options.name, placeholder: '不含路径和扩展名' }).fieldStyle().maxLength(60)
