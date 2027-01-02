@@ -881,18 +881,22 @@ def check_recipe(cn, root, ctrl_addr):
         press(b"a2\t\t1090\t1080\r", "第 4 步：最小端口不能大于最大端口")
         press(b"\x152000\r", "04 │ 移除")
         press(b"a4-end\r", "05 │ 后缀")
-        press(b"a8\tSOCKS5\t1080\t1080\t1\t  \t  \t  \t \t  \r", "06 │ 设置")
+        press(b"a8\tSOCKS5\t1080\t1080\t1\t  \t  \t  \tHK,JP\t \t \t  \r", "06 │ 设置")
         press(b"a7  \t \r", "07 │ 排序")
         press(b"a5-end$\t$1\r", "08 │ 改名")
+        press(b"a9\r", "09 │ 地区标记")
+        press(b"a0 \r", "10 │ 节点去重")
         press(b"s" + path_key(revised), "已私有另存处理链")
         edited = json.loads(revised.read_bytes())["steps"]
         assert edited[0]["when"]["name"] == "^(Blue|Red|Gray)$"
         assert edited[3]["when"] == {"min_port": 1090, "max_port": 2000}
         assert edited[4] == {"op": "suffix", "text": "-end"}
         assert edited[5] == {"op": "set", "when": {"protocols": ["SOCKS5"], "min_port": 1080, "max_port": 1080,
-                            "source": 1, "tls": False, "udp": False, "ipv6": False}, "udp": True, "tfo": False}
+                            "source": 1, "tls": False, "udp": False, "ipv6": False,
+                            "regions": ["HK", "JP"], "endpoint_valid": True}, "udp": True, "tfo": False}
         assert edited[6] == {"op": "sort", "by": "port", "descending": True}
         assert edited[7] == {"op": "rename", "pattern": "-end$", "replacement": "$1"}
+        assert edited[8:] == [{"op": "flag", "remove": False}, {"op": "deduplicate", "keep_last": True}]
         assert recipe.read_bytes() == original and all(text not in panel.output_text() for text in private)
         panel.send(b"\x1b")
         assert panel.wait_exit() == 0
@@ -934,6 +938,12 @@ def check_recipe(cn, root, ctrl_addr):
         try:
             press(None, home)
             press(F9, "Ctrl+R 处理链")
+            press(RECIPE + b"l" + path_key(revised), "已加载处理链")
+            press(b"a", "选择内置操作")
+            press(b"\x1b", "10 │ 节点去重")
+            press(b"cy", "处理链  0/32")
+            press(b"\x1b", "Ctrl+R 处理链")
+            print(f"NODE_FILTERS {subcmd}: endpoint, region, flag and exact alias policy reopened", flush=True)
             press(TEMPLATE, "// ARTIFACT")
             press(b"\x1b", "Ctrl+P 完整配置转换")
             press(FULL_PROFILE, "// PROFILE")
@@ -1226,6 +1236,9 @@ rules:
                     # Ctrl+N appends a source. Backward cycling from URI selects per-file detection.
                     form.send(b"\x0e" + str(extra).encode() + b"\t\t\t\t\x1b[D")
                     wait_screen(form, "逐文件自动识别", 80, 24, private=True)
+                    for key, label in [(b"\x1b[D", "Loon"), (b"\x1b[D", "Quantumult X"), (b"\x1b[C" * 2, "逐文件自动识别")]:
+                        form.send(key)
+                        wait_screen(form, label, 80, 24, private=True)
                     form.send(b"\r")
                     screen = wait_screen(form, "[y]", 80, 24, private=True)
                     assert "south.example" not in form.output_text()
