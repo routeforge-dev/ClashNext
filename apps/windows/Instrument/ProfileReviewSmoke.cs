@@ -136,7 +136,14 @@ public sealed partial class MainWindow
             report.Text.Contains("旧版 第 1 行 → 新版 第 1 行") && report.Text.Contains("待重连生效") &&
             Private(report.Text) && profilePath == path, "manual preview, redaction or premature adoption");
         await Capture(review, "source-review", theme, commit, output);
-        await ActivateReading(Command(review, "取消"));
+        var useProfile = Command(review, "使用此配置");
+        var cancelReview = Command(review, "取消");
+        Check(review.DefaultButton == ContentDialogButton.Close && useProfile.IsEnabled && cancelReview.IsEnabled,
+            "unsafe keyboard default or disabled action");
+        await CheckAction(useProfile, "OnAccentBrush", "AccentBrush");
+        await CheckAction(cancelReview, "InkBrush", "ChipBrush");
+        Console.WriteLine($"source-action/{theme}: PASS rendered contrast and safe cancel default");
+        await ActivateReading(cancelReview);
         edit = await Prompt(title);
         Check(editor.Text.Contains("private-manual") && profilePath == path && await ReadSource() == source,
             "cancelled preview lost the draft or changed the file");

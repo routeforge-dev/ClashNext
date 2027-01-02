@@ -23,6 +23,7 @@ public sealed partial class MainWindow
     {
         if (quitting || !smoke && !foreground) return ContentDialogResult.None;
         var generation = profileReviewGeneration;
+        StyleReviewActions(dialog);
         profileDialog = dialog;
         try
         {

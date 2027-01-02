@@ -20,6 +20,33 @@ public sealed partial class MainWindow
     // private pipe and filesystem are the same ones used by an interactive session.
     private Func<string?, string?>? smokeDocumentPicker;
 
+    private async Task CheckAction(Button button, string foreground, string background)
+    {
+        AssertInk(button.Foreground, (Brush)Palette[foreground], "document command text");
+        AssertInk(button.Background, (Brush)Palette[background], "document command fill");
+        var ink = ((SolidColorBrush)button.Foreground).Color;
+        var fill = ((SolidColorBrush)button.Background).Color;
+        var frame = new RenderTargetBitmap();
+        await frame.RenderAsync(button);
+        var pixels = (await frame.GetPixelsAsync()).ToArray();
+        // Ignore the cut, border and hatching: only glyphs can paint ink in this band.
+        int w = frame.PixelWidth, h = frame.PixelHeight, rows = 0, painted = 0;
+        for (int y = h / 4; y < 3 * h / 4; y++)
+        {
+            bool glyph = false;
+            for (int x = w / 6; x < 5 * w / 6; x++)
+            {
+                int i = 4 * (y * w + x);
+                if (pixels[i + 3] < 200) continue;
+                if (Math.Abs(pixels[i] - ink.B) < 55 && Math.Abs(pixels[i + 1] - ink.G) < 55 && Math.Abs(pixels[i + 2] - ink.R) < 55) glyph = true;
+                if (Math.Abs(pixels[i] - fill.B) < 40 && Math.Abs(pixels[i + 1] - fill.G) < 40 && Math.Abs(pixels[i + 2] - fill.R) < 40) painted++;
+            }
+            if (glyph) rows++;
+        }
+        if (rows < 5 * button.XamlRoot.RasterizationScale || painted <= w * h / 6)
+            throw new InvalidDataException("Review action text or fill is not visible");
+    }
+
     private async Task ExerciseDocumentReviews(string theme, string commit, string output)
     {
         var folder = Directory.CreateTempSubdirectory();
@@ -31,31 +58,6 @@ public sealed partial class MainWindow
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
             while (!ready()) await Task.Delay(16, deadline.Token);
-        }
-        async Task CheckAction(Button button, string foreground, string background)
-        {
-            AssertInk(button.Foreground, (Brush)Palette[foreground], "document command text");
-            AssertInk(button.Background, (Brush)Palette[background], "document command fill");
-            var ink = ((SolidColorBrush)button.Foreground).Color;
-            var fill = ((SolidColorBrush)button.Background).Color;
-            var frame = new RenderTargetBitmap();
-            await frame.RenderAsync(button);
-            var pixels = (await frame.GetPixelsAsync()).ToArray();
-            // Ignore the cut, border and hatching: only glyphs can paint ink in this band.
-            int w = frame.PixelWidth, h = frame.PixelHeight, rows = 0, painted = 0;
-            for (int y = h / 4; y < 3 * h / 4; y++)
-            {
-                bool glyph = false;
-                for (int x = w / 6; x < 5 * w / 6; x++)
-                {
-                    int i = 4 * (y * w + x);
-                    if (pixels[i + 3] < 200) continue;
-                    if (Math.Abs(pixels[i] - ink.B) < 55 && Math.Abs(pixels[i + 1] - ink.G) < 55 && Math.Abs(pixels[i + 2] - ink.R) < 55) glyph = true;
-                    if (Math.Abs(pixels[i] - fill.B) < 40 && Math.Abs(pixels[i + 1] - fill.G) < 40 && Math.Abs(pixels[i + 2] - fill.R) < 40) painted++;
-                }
-                if (glyph) rows++;
-            }
-            Check(rows >= 5 * button.XamlRoot.RasterizationScale && painted > w * h / 6);
         }
         async Task Exercise(bool template)
         {

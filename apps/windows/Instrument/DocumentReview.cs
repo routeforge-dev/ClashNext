@@ -28,6 +28,9 @@ public sealed partial class MainWindow
     // Scope the replacement to this dialog before WinUI materializes its buttons.
     private void StyleReviewActions(ContentDialog dialog)
     {
+        dialog.PrimaryButtonStyle = ConsoleStyle("PrimaryButton");
+        dialog.CloseButtonStyle = ConsoleStyle("CutButton");
+        if (!string.IsNullOrEmpty(dialog.SecondaryButtonText)) dialog.SecondaryButtonStyle = ConsoleStyle("CutButton");
         var resources = dialog.Resources;
         resources["AccentButtonStyle"] = dialog.CloseButtonStyle;
         resources["AccentButtonForeground"] = Palette["InkBrush"];
@@ -111,8 +114,7 @@ public sealed partial class MainWindow
         {
             Title = template ? "模板产物" : "完整配置转换", XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
             Content = new ScrollViewer { Content = body, HorizontalScrollMode = ScrollMode.Disabled },
-            PrimaryButtonText = "另存…", PrimaryButtonStyle = ConsoleStyle("PrimaryButton"),
-            CloseButtonText = "关闭", CloseButtonStyle = ConsoleStyle("CutButton"), DefaultButton = ContentDialogButton.Close
+            PrimaryButtonText = "另存…", CloseButtonText = "关闭", DefaultButton = ContentDialogButton.Close
         };
         StyleReviewActions(dialog);
         var expiry = new DispatcherTimer { Interval = ReviewedDocument.Lifetime };
