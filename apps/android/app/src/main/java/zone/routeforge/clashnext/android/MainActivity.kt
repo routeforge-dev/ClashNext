@@ -419,9 +419,10 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                     Policies(viewport, inspector, vpn, command, section, { section = it }, grid, { preferredGrid = it }, modeExpanded,
                         openProfile = { navigate(Page.Profile) }, showRequests = { requestRule = it; page = Page.Connections })
                 } else Column(viewport.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(
-                    // Closing the credential sheet returns to the sync outcome and active profile,
-                    // not the scroll position left by the compact IME viewport behind the dialog.
-                    key(page == Page.Profile && inspector.syncSession != null) { rememberScrollState() }
+                    // A completed comparison removes the bottom action row. Start the resulting
+                    // page at its receipt, even when enlarged text filled several viewports.
+                    key(page == Page.Profile && inspector.syncSession != null,
+                        page == Page.Profile && inspector.comparison != null) { rememberScrollState() }
                 ).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (vpn.note.isNotEmpty()) {
@@ -531,10 +532,18 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                                 Diff(diff, inspector.comparisonSource)
                                 Reading(if (undo) "只恢复本次编辑前的离线配置，不改动原文件或托管副本。下次连接时生效。"
                                     else "只替换离线配置，不修改原文件。下次连接时生效。")
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Action(if (undo) "确认撤销编辑" else "应用变更", Modifier.weight(1f), primary = true,
-                                        enabled = !inspector.busy && vpn.phase == Phase.Offline) { inspector.resolve(diff, true) }
-                                    Action("保留当前配置", Modifier.weight(1f), enabled = !inspector.busy) { inspector.resolve(diff, false) }
+                                val applyLabel = if (undo) "确认撤销编辑" else "应用变更"
+                                val canApply = !inspector.busy && vpn.phase == Phase.Offline
+                                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                    if (maxWidth < 300.dp * LocalDensity.current.fontScale) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Action(applyLabel, Modifier.fillMaxWidth(), primary = true, enabled = canApply) { inspector.resolve(diff, true) }
+                                            Action("保留当前配置", Modifier.fillMaxWidth(), enabled = !inspector.busy) { inspector.resolve(diff, false) }
+                                        }
+                                    } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Action(applyLabel, Modifier.weight(1f), primary = true, enabled = canApply) { inspector.resolve(diff, true) }
+                                        Action("保留当前配置", Modifier.weight(1f), enabled = !inspector.busy) { inspector.resolve(diff, false) }
+                                    }
                                 }
                             }
                         }
