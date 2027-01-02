@@ -217,7 +217,7 @@ impl Form {
                 ui::rule(),
                 row![column![title("增强功能", 16), caption("检查接管范围和 DNS 返回方式，不会自动启用。")]
                     .spacing(4).width(Length::Fill),
-                    action("接管与覆写", Tone::Panel, Some(Message::Page(Page::Settings))),
+                    action("接管与覆写", Tone::Panel, Some(Message::Page(Page::Network))),
                     action("解析统计", Tone::Panel, Some(Message::Page(Page::Dns)))].spacing(8).align_y(Alignment::Center),
             ]));
         }

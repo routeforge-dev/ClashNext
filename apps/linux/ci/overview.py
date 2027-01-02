@@ -1,6 +1,8 @@
 """Check real, no-user-profile X11 frames and the destinations reached from the two banks."""
 import hashlib
 import json
+import select
+import socket
 from itertools import groupby
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFont
@@ -268,7 +270,7 @@ def verify_dns_capture(path):
     assert offset == len(data) and pair[0] == (pair[1][1], pair[1][0], pair[1][2]), 'not one DNS exchange'
 
 
-def exercise(window, directory, theme, state):
+def exercise(window, directory, theme, state, *, probe_sink=None):
     light = theme == 'light'
     signal, paper, body = ('e5df19', 'f6f5f0', '1e2027') if light else ('d6d119', '15161c', 'ecedef')
 
@@ -523,6 +525,86 @@ def exercise(window, directory, theme, state):
         print(f'DNS_LAB_LINUX_X11 theme={theme} takeover=off redir-host=0 fake-ip=2 raw=101 '
               'dns_pair=verified private_export=0600 overwrite=refused clear=passed')
 
+    def exercise_network(home, scratch):
+        # The shortcut sits immediately to the right of the central switch.
+        # Use the same bundled-glyph and enabled-control checks as the lab.
+        left = 116 + 24 + 16
+        _, caption, button, chip, panel, _ = tool_controls(home)
+        caption(home.crop((780, 439, 840, 461)), chip, '网络增强', 14)
+        mouse(817, 450)
+
+        def control(name, label, *, confirm=False, page=None):
+            x = left + 82 if confirm else left
+            frame = capture(scratch / name, lambda im: (page is None or selected(im, page))
+                            and button(im, x, label, primary=confirm))
+            y = button(frame, x, label, primary=confirm, required=True)
+            return frame, y
+
+        initial, y = control('guard-off', '开启故障阻断')
+        verify_caption(initial.crop((138, 23, 282, 70)), paper, '网络增强', 34)
+        # Validate the independent current and next-start lines, not the
+        # explanatory text in the lower takeover or override panels.
+        caption(initial.crop((left-1, 93, left+36, 124)), panel, '当前', 18)
+        caption(initial.crop((left-1, 125, left+52, 153)), panel, '下次启动', 13)
+        initial.crop((116, 0, initial.width, y+28)).save(directory / f'network-enhancements-{theme}.png')
+        mouse(left+36, y)
+        review, cy = control('guard-review', '确认开启', confirm=True)
+        assert button(review, left, '取消', required=True) == cy
+        mouse(left+30, cy)
+        _, y = control('guard-cancel', '开启故障阻断')
+        mouse(left+36, y)
+        _, cy = control('guard-confirm', '确认开启', confirm=True)
+        mouse(left+115, cy)
+        armed, cy = control('guard-armed', '关闭故障阻断')
+        assert cy == y
+        assert ImageChops.difference(initial, armed).crop((left+14, y-11, left+44, y+11)).getbbox()
+        mouse(left+36, cy)
+        _, cy = control('guard-disarm', '确认关闭', confirm=True)
+        mouse(left+115, cy)
+        cleared, cy = control('guard-cleared', '开启故障阻断')
+        region = (left+14, y-11, left+44, y+11)
+        assert cy == y and not ImageChops.difference(initial.crop(region), cleared.crop(region)).getbbox()
+        mouse(55, 576)
+        verify_guard(capture(scratch / 'guard-check', lambda im: selected(im, 576)), light)
+        print(f'NETWORK_CONTROLS_LINUX_X11 theme={theme} overview=direct readings=current-next guard=cancel-arm-disarm')
+
+        mouse(55, 496)
+        _, y = control('auto-off', '开启定期测速', page=496)
+        mouse(left+36, y)
+        review, cy = control('auto-review', '确认本次开启', confirm=True, page=496)
+        assert button(review, left, '取消', required=True) == cy
+        subprocess.run(['xdotool', 'key', 'Escape'], check=True, timeout=4)
+        _, y = control('auto-cancel', '开启定期测速', page=496)
+        mouse(left+36, y)
+        _, cy = control('auto-confirm', '确认本次开启', confirm=True, page=496)
+        if probe_sink is not None:
+            assert not select.select([probe_sink], [], [], 0)[0]
+        mouse(left+115, cy)
+        if probe_sink is not None:
+            with probe_sink.accept()[0] as peer:
+                peer.settimeout(3)
+                assert peer.recv(3, socket.MSG_WAITALL) == b'\x05\x01\x00'
+                active = capture(scratch / 'auto-running', lambda im: selected(im, 496)
+                                 and button(im, left, '停止定期测速', primary=True))
+                mouse(left+36, button(active, left, '停止定期测速', primary=True, required=True))
+                assert not peer.recv(1), 'stop did not cancel the local probe'
+            control('auto-stopped', '开启定期测速', page=496)
+            result = 'loopback-start-stop'
+        else:
+            # The bundled select-only profile cannot grant periodic testing.
+            refused, y = control('auto-ineligible', '开启定期测速', page=496)
+            caption(refused.crop((left-1, y+30, left+52, y+53)), panel, '当前配置', 13)
+            result = 'ineligible'
+        print(f'SESSION_PROBES_LINUX_X11 theme={theme} review=cancel-confirm result={result}')
+
+    if probe_sink is not None:
+        subprocess.run(['xdotool', 'windowsize', '--sync', window, '1160', '980',
+                        'windowfocus', '--sync', window, 'mousemove', '--window', window,
+                        '125', '50'], check=True, timeout=5)
+        home = capture('network-home', lambda im: im.size == (1160, 980) and selected(im, 100) and sampled_rates(im))
+        exercise_network(home, directory)
+        return
+
     # The default 1160 x 760 window is also the geometry used by LXQt's
     # disconnect action. Park the mouse outside buttons before sampling ink.
     subprocess.run(['xdotool', 'windowfocus', '--sync', window, 'mousemove', '--window', window,
@@ -737,7 +819,10 @@ def exercise(window, directory, theme, state):
         # The earlier switch checks cancel on purpose. Disconnect only after
         # every listener-dependent check, and require the live scope readback.
         mouse(55, 100)
-        capture(Path(scratch) / 'before-stop', lambda im: selected(im, 100) and sampled_rates(im))
+        before = capture(Path(scratch) / 'before-stop', lambda im: selected(im, 100) and sampled_rates(im))
+        exercise_network(before, Path(scratch))
+        mouse(55, 100)
+        capture(Path(scratch) / 'network-return', lambda im: selected(im, 100) and sampled_rates(im))
         mouse(638, 450)
         capture(Path(scratch) / 'stop', lambda im: not selected(im, 100)
                 and pixels(im, (590, 515, 650, 540), signal, 4) > 850)
