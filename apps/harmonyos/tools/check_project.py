@@ -56,6 +56,15 @@ def check_project():
     assert tabs == [('0', '首页'), ('1', '策略'), ('2', '请求'), ('3', '增强'), ('this.profileTab', '配置')]
     assert re.search(r'if \(this\.profileTab === 4\) \{\s*TabContent\(\) \{\s*Scroll\(\) \{ this\.enhancementPage\(\)', ui)
     assert 'this.tools()' in ui and 'this.showTools = true' in ui and 'this.connections()' in ui
+    shortcuts = ui.split('  shortcuts() {', 1)[1].split('  private effectiveMode()', 1)[0]
+    assert all(f"this.openTools('{page}')" in shortcuts for page in ('测试', '抓包', '诊断', '网络增强'))
+    tests, tools = ui.split('  tests() {', 1)[1].split('  tools() {', 1)
+    assert 'this.probePanel()' in tests and 'this.dnsLookup()' in tests and 'this.trace()' in tests
+    assert 'DnsLabPanel({ sample: false' in tests and 'TunCapturePanel(' not in tests
+    capture = tools.split("this.toolPage === '测试'", 1)[0]
+    assert capture.index('TunCapturePanel(') < capture.index('DnsLabPanel({ sample: true')
+    dns_policy = ui.split('  policyContents() {', 1)[1].split("this.policyPage === 'rules'", 1)[0]
+    assert all(key not in dns_policy for key in ('openTools(', 'LabPanel(', 'CapturePanel(', 'dnsLookup('))
     live = (MAIN / 'ets/Live.ets').read_text()
     assert 'this.requestPanel()' in ui and 'view.requestCapture = captureState(s)' in live
     # The persistent heartbeat and card may not carry the one-shot request history.
@@ -113,7 +122,10 @@ def check_project():
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service + worker))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'selectionPreview', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'nodeList', 'publishNodes', 'syncProfile', 'syncPreferences', 'profileBackup', 'preferencesBackup', 'documentIdentity', 'settingsFolder', 'publishPreferences', 'manageCa', 'sample', 'trace', 'prepare', 'bindHistory', 'start', 'stop', 'snapshot', 'setRequestCapture', 'setHealthProbes', 'selectGroup', 'traceConnection', 'dnsQuery', 'dnsLab', 'clearDnsCache'}
+    assert calls == decls == registered == {'inspect', 'selectionPreview', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'nodeList', 'publishNodes', 'syncProfile', 'syncPreferences', 'profileBackup', 'preferencesBackup', 'documentIdentity', 'settingsFolder', 'publishPreferences', 'manageCa', 'sample', 'trace', 'prepare', 'bindHistory', 'start', 'stop', 'snapshot', 'setRequestCapture', 'setHealthProbes', 'selectGroup', 'traceConnection', 'dnsQuery', 'dnsLab', 'clearDnsCache', 'bindTunCapture', 'tunCapture'}
+    assert service.index('core.start(fd)') < service.index('core.bindTunCapture(this.context.cacheDir, this.session)')
+    assert 'core.tunCapture(' in worker and 'core.tunCapture(' not in ui + service
+    assert all(key not in persistent_views for key in ('tunCapture', 'pcap_hex', 'TunCapture'))
     assert (service.index('readSelections(this.context.filesDir, this.selectionScope)')
             < service.index('verifiedLaunch(saved.launch(), expectedSelections, revisionOf)')
             < service.index('checkedMtu(this.mtu)') < service.index('core.prepare(profile, selections, this.mtu)')

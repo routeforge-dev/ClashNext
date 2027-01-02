@@ -2,6 +2,7 @@ import fs from '@ohos.file.fs';
 import systemDateTime from '@ohos.systemDateTime';
 import taskpool from '@ohos.taskpool';
 import { certificateCurrent } from './LocalCertificate';
+import { CaptureLease, verifyCaptureLease } from './TunCapture';
 import util from '@ohos.util';
 import core from 'libclashnext.so';
 import { decodeText, encodeText, hashText, moduleProfile, readBoundedFile, readProfile, replaceFile, revisionOf } from './Profile';
@@ -43,21 +44,35 @@ export function dnsLabWorker(fakeIp: boolean, capture: boolean): string {
   return core.dnsLab(fakeIp, capture);
 }
 
+@Concurrent
+export function tunCaptureWorker(cache: string, session: string, request: string, issued: number): string {
+  const age = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) - issued;
+  if (taskpool.Task.isCanceled() || age < 0 || age > 3000) throw new Error('expired');
+  const data = encodeText(request);
+  try {
+    return core.tunCapture(cache, session, data);
+  } finally {
+    new Uint8Array(data).fill(0);
+  }
+}
+
 // The same exclusive directory-relative publication works for text and binary documents.
 @Concurrent
-export function writeNewFileWorker(uri: string, name: string, document: string | ArrayBuffer, size: number): void {
-  if (!uri.startsWith('file://')) throw new Error('invalid folder');
-  const directory = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+export function writeNewFileWorker(uri: string, name: string, document: string | ArrayBuffer, size: number,
+  cache: string = '', lease?: CaptureLease): void {
+  const bytes = typeof document === 'string' ? encodeText(document) : document;
   try {
-    const bytes = typeof document === 'string' ? encodeText(document) : document;
+    if (!uri.startsWith('file://') || bytes.byteLength !== size || taskpool.Task.isCanceled()) throw new Error('invalid document');
+    const directory = fs.openSync(uri, fs.OpenMode.READ_ONLY);
     try {
-      if (bytes.byteLength !== size || taskpool.Task.isCanceled()) throw new Error('invalid document');
+      if (lease) verifyCaptureLease(core.tunCapture(cache, lease.session, encodeText('{"op":"status"}')), lease);
+      if (taskpool.Task.isCanceled()) throw new Error('cancelled');
       core.publishNodes(directory.fd, name, bytes);
     } finally {
-      new Uint8Array(bytes).fill(0);
+      fs.closeSync(directory);
     }
   } finally {
-    fs.closeSync(directory);
+    new Uint8Array(bytes).fill(0);
   }
 }
 

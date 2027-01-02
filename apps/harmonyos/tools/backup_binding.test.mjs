@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createConnection, createServer } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import { closeSync, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
   readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -10,6 +13,7 @@ import { BackupDocuments, PreferenceDocuments } from '../entry/src/main/ets/Back
 import { guardStatus, kernelGuard } from '../entry/src/main/ets/ConnectionState.ts';
 import { DnsSettings, preferenceSelection, PreferenceState } from '../entry/src/main/ets/DnsSettings.ts';
 import { DnsLab } from '../entry/src/main/ets/DnsLab.ts';
+import { headerFile, TunCapture, verifyCaptureLease } from '../entry/src/main/ets/TunCapture.ts';
 import { ProfileSession } from '../entry/src/main/ets/SourceEdit.ts';
 import { NodeLists, NodeOptions } from '../entry/src/main/ets/NodeLists.ts';
 
@@ -321,6 +325,217 @@ test('CN37-DEF-39-HARMONYOS host: cancel, stale picker, bad capture and failure 
   }
   await lab.run(false, async () => capture);
   assert.ok(!view.exportable && !view.summary);
+});
+
+// The application pump receives an ordinary, private AF_UNIX stream instead
+// of a privileged device. The separate control socket and Rust engine are real.
+async function packetChannel(t) {
+  const { dir, fd } = nodeFolder(t);
+  const path = join(dir, 'frames');
+  const server = createServer({ pauseOnConnect: true });
+  server.listen(path);
+  await once(server, 'listening');
+  const ready = once(server, 'connection');
+  const host = createConnection(path);
+  const [device] = await ready;
+  const id = randomUUID();
+  const profile = bytes("mode: rule\ndns: {enable: true, nameserver: ['192.0.2.53']}\nrules: ['MATCH,REJECT']\n");
+  const open = session => {
+    core.prepare(profile, bytes('{}'), 1500);
+    assert.equal(core.bindTunCapture(dir, session), false);
+    core.start(device._handle.fd);
+    assert.equal(core.bindTunCapture(dir, session), true);
+  };
+  t.after(() => {
+    core.stop();
+    host.destroy();
+    device.destroy();
+    server.close();
+  });
+  open(id);
+  const call = async (session, request) => core.tunCapture(dir, session, bytes(request));
+  const command = request => JSON.parse(core.tunCapture(dir, id, bytes(JSON.stringify(request))));
+  return { id, dir, fd, host, open, call, command };
+}
+
+const peer = '192.0.2.88';
+const port = '42081';
+const begin = page => page.begin(peer, port, 'udp', 'out');
+const status = { op: 'status' };
+
+// IPv4 UDP, no IP options. The reject rule means the test never needs an
+// upstream. Only a fixed header may survive; original length includes body.
+function frame() {
+  const packet = Buffer.alloc(36);
+  packet[0] = 0x45;
+  packet.writeUInt16BE(packet.length, 2);
+  packet[8] = 64;
+  packet[9] = 17;
+  packet.set([192, 0, 2, 1], 12);
+  packet.set(peer.split('.').map(Number), 16);
+  packet.writeUInt16BE(54321, 20);
+  packet.writeUInt16BE(Number(port), 22);
+  packet.writeUInt16BE(packet.length - 20, 24);
+  packet.fill(0xdb, 28);
+  let checksum = 0;
+  for (let i = 0; i < 20; i += 2) checksum += packet.readUInt16BE(i);
+  while (checksum > 65535) checksum = (checksum & 65535) + (checksum >>> 16);
+  packet.writeUInt16BE(65535 - checksum, 10);
+  return packet;
+}
+
+test('CN37-F-HARMONYOS host N-API: private current TUN, consent, RAW headers, exclusive save and revoke', async t => {
+  const { id, dir, fd, host, call, command, open } = await packetChannel(t);
+  const path = join(dir, '.tun-control');
+  assert.ok(lstatSync(path).isSocket() && (lstatSync(path).mode & 0o777) === 0o600);
+  assert.equal(core.bindTunCapture(dir, randomUUID()), false);
+  await assert.rejects(call(randomUUID(), JSON.stringify(status)), /No current TUN channel/);
+  for (const data of [new ArrayBuffer(0), new ArrayBuffer(513), 'status']) {
+    assert.throws(() => core.tunCapture(dir, id, data), /Invalid TUN command/);
+  }
+  const idle = command(status);
+  assert.equal(idle.status, 'idle');
+  let view;
+  let now = 100;
+  const page = new TunCapture(call, value => { view = value; }, () => now);
+  assert.equal(begin(page), 0);
+  await page.attach(id);
+  assert.equal(view.phase, 'idle');
+  const cancelled = begin(page);
+  page.cancel(cancelled);
+  await page.confirm(cancelled, id);
+  const expired = begin(page);
+  now += 30000;
+  await page.confirm(expired, id);
+  assert.ok(view.message.includes('过期'));
+  await page.confirm(begin(page), randomUUID());
+  assert.equal(command(status).status, 'idle');
+  const accepted = begin(page);
+  assert.ok(accepted && view.busy);
+  await page.confirm(accepted, id);
+  await page.confirm(accepted, id);
+  assert.ok(view.phase === 'recording' && !view.busy && begin(page) === 0);
+  const active = command(status);
+  assert.ok(active.revision !== idle.revision && active.packets === 0);
+  assert.equal(command({ op: 'stop', revision: idle.revision }).status, 'conflict');
+  assert.equal(command({ op: 'export', revision: active.revision }).status, 'conflict');
+  let forbidden = 0;
+  const denied = async () => { forbidden++; return ''; };
+  await page.save(denied, () => id, denied);
+  assert.equal(forbidden, 0);
+  const packet = frame();
+  host.write(packet);
+  for (let i = 0; i < 100 && !view.packets; i++) {
+    await delay(10);
+    await page.refresh();
+  }
+  assert.equal(view.packets, 1);
+  await page.stop();
+  assert.ok(view.phase === 'stopped' && view.packets === 1);
+  const recording = command(status);
+  const output = command({ op: 'export', revision: recording.revision });
+  assert.equal(output.status, 'exported');
+  const exposed = JSON.stringify(view) + core.snapshot();
+  assert.ok(![active.revision, recording.revision, output.pcap_hex, 'pcap_hex'].some(value => exposed.includes(value)));
+  assert.ok(![peer, port, id].some(value => JSON.stringify(view).includes(value)));
+  const current = () => id;
+  const choose = async () => 'file://' + dir;
+  await page.save(async () => '', current, denied);
+  assert.ok(view.message.includes('取消'));
+  await page.save(choose, randomUUID, denied);
+  assert.ok(view.message.includes('未确认'));
+  assert.equal(forbidden, 0);
+  let name, transferred, lease;
+  await page.save(choose, current, async (folder, target, data, permit) => {
+    lease = permit;
+    verifyCaptureLease(await call(permit.session, JSON.stringify(status)), permit);
+    assert.ok(folder === 'file://' + dir && /^ClashNext-TUN-\d+\.pcap$/.test(target));
+    name = target;
+    transferred = new Uint8Array(data);
+    core.publishNodes(fd, name, data);
+  });
+  assert.ok(view.message.includes('已另存') && transferred.every(byte => byte === 0));
+  const saved = readFileSync(join(dir, name));
+  assert.ok(saved.toString('hex') === output.pcap_hex && saved.length === 68);
+  assert.ok(saved.readUInt32LE(20) === 101 && saved.readUInt32LE(32) === 28 && saved.readUInt32LE(36) === packet.length);
+  assert.ok(saved.subarray(40).equals(packet.subarray(0, 28)) && !saved.includes(packet.subarray(28)));
+  assert.equal(lstatSync(join(dir, name)).mode & 0o777, 0o600);
+  await page.save(choose, current, async (_, __, data) => core.publishNodes(fd, name, data));
+  assert.ok(view.message.includes('未确认') && readFileSync(join(dir, name)).equals(saved));
+  const extra = Buffer.concat([saved, packet.subarray(28)]);
+  extra.writeUInt32LE(packet.length, 32);
+  for (const hex of [saved.subarray(0, 66).toString('hex'), extra.toString('hex')]) {
+    assert.throws(() => headerFile(JSON.stringify({ ...output, pcap_hex: hex }), 1));
+  }
+  await page.clear();
+  assert.equal(view.phase, 'idle');
+  assert.equal(command({ op: 'export', revision: recording.revision }).status, 'conflict');
+  assert.throws(() => verifyCaptureLease(JSON.stringify(command(status)), lease));
+  await page.save(denied, current, denied);
+  await page.confirm(begin(page), id);
+  host.write(packet);
+  for (let i = 0; i < 100 && !view.packets; i++) {
+    await delay(10);
+    await page.refresh();
+  }
+  await page.stop();
+  assert.ok(view.phase === 'stopped' && view.packets === 1);
+  const pending = page.save(choose, current, denied);
+  // Let the real export complete in native code but detach before its promise resumes.
+  await Promise.resolve();
+  await page.attach('');
+  await pending;
+  assert.ok(!view.phase && !view.busy && command(status).status === 'idle');
+  assert.equal(forbidden, 0);
+  await page.attach(id);
+  const token = begin(page);
+  const replacement = randomUUID();
+  core.stop();
+  assert.ok(!existsSync(path));
+  open(replacement);
+  await page.confirm(token, id);
+  assert.ok(!view.phase && !view.busy);
+  await page.attach(replacement);
+  assert.equal(view.phase, 'idle');
+  await assert.rejects(call(id, JSON.stringify(status)), /No current TUN channel/);
+});
+
+test('CN37-F-HARMONYOS host N-API: rejected filter, empty stop, stale review and late start cleanup', async t => {
+  const { id, call, command } = await packetChannel(t);
+  const idle = command(status);
+  const grant = { op: 'start', revision: idle.revision, peer, port: Number(port), protocol: 'udp', direction: 'both' };
+  for (const fields of [{ peer: 'example.test' }, { port: 0 }, { protocol: 'any' }, { direction: '*' }]) {
+    assert.equal(command({ ...grant, ...fields }).status, 'invalid');
+  }
+  let view;
+  const page = new TunCapture(call, value => { view = value; }, Date.now);
+  await page.attach(id);
+  const old = begin(page);
+  assert.equal(command({ op: 'clear', revision: idle.revision }).status, 'idle');
+  await page.confirm(old, id);
+  assert.ok(!view.phase && !view.busy && command(status).status === 'idle');
+  await page.refresh();
+  await page.confirm(page.begin('2001:db8::1', '65535', 'tcp', 'in'), id);
+  await page.stop();
+  assert.ok(view.phase === 'stopped' && view.packets === 0);
+  assert.equal(command({ op: 'export', revision: command(status).revision }).status, 'conflict');
+  let picks = 0;
+  await page.save(async () => { picks++; return ''; }, () => id, assert.fail);
+  assert.equal(picks, 0);
+  await page.clear();
+  // The synchronous N-API exchange completed, but the UI has not yet received
+  // its promise. Closing now must revoke just that returned recording.
+  const late = page.confirm(begin(page), id);
+  assert.equal(command(status).status, 'recording');
+  await page.attach('');
+  await late;
+  assert.ok(!view.phase && !view.busy && command(status).status === 'idle');
+  await page.attach(id);
+  await page.confirm(begin(page), id);
+  const refresh = page.refresh();
+  await page.attach('');
+  await refresh;
+  assert.ok(!view.phase && command(status).status === 'idle');
 });
 
 // This host test owns only a prepared Rust TUN handle, never a system VPN or a packet descriptor.
