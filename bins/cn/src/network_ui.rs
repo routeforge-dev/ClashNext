@@ -17,6 +17,7 @@ const LIMIT: &str = " 非系统防火墙，内核退出后不保护。";
 
 struct View {
     scope: &'static str,
+    can_exclude: bool,
     dns: &'static str,
     dns_enabled: Option<bool>,
     sniff: Option<bool>,
@@ -53,7 +54,9 @@ impl View {
             })
         };
         let saved = if settings && controls.is_ok() { client.network_settings_review() } else { None };
-        Self { scope, dns, dns_enabled, sniff, guard, probes, controls, saved }
+        let can_exclude = snapshot["capabilities"]["mitm"] == true
+            && matches!(client, LiveClient::HttpController { secret: Some(_), .. });
+        Self { scope, dns, dns_enabled, sniff, guard, probes, controls, saved, can_exclude }
     }
 
     fn guard_action(&self) -> Option<Action> {
@@ -100,6 +103,8 @@ enum Step {
     Confirm(Action),
     Choose(usize),
     Save(NetworkEdit, String),
+    Host(zeroize::Zeroizing<String>),
+    Exclude(zeroize::Zeroizing<String>, String),
     #[cfg(target_os = "linux")]
     Desktop(u8),
 }
@@ -130,6 +135,7 @@ fn rows(view: &View, files: Option<&NetworkFiles>, step: &Step, note: &str) -> R
                 let key = if action.is_empty() { "" } else { " │ k " };
                 lines.push((Ink::Text, format!(" {}{key}{action}", view.guard.label())));
                 lines.push((Ink::Detail, LIMIT.into()));
+                if view.can_exclude { lines.push((Ink::Help, " x 撤销单域解密许可".into())); }
             }
             if files.is_none() && view.guard == RuntimeGuard::Blocked {
                 lines.push((Ink::Detail, " 内核已阻断，请先在网络增强中核对故障。".into()));
@@ -142,10 +148,21 @@ fn rows(view: &View, files: Option<&NetworkFiles>, step: &Step, note: &str) -> R
             lines.push((Ink::Text, format!(" 自动组测速 │ {}{key}", enabled_label(view.probes))));
             lines.push((Ink::Detail, PROBE_NOTICE.into()));
             lines.push((Ink::Detail, SESSION.into()));
-            let status = view.controls.as_ref().err().copied().unwrap_or(note);
+            let status = if note.is_empty() { view.controls.as_ref().err().copied().unwrap_or("") } else { note };
             if !status.is_empty() { lines.push((Ink::Focus, format!(" {status}"))); }
             lines.push((Ink::Help, if files.is_some() { " F10 DNS 缓存  r 刷新  Esc 返回" } else { " r 刷新  Esc 返回" }.into()));
             return lines;
+        }
+        Step::Host(host) => {
+            lines.push((Ink::Text, format!(" 精确域名 │ 已填 {} 字节，输入隐藏", host.len())));
+            lines.push((Ink::Detail, " 不接受通配符。不会增加解密权限。".into()));
+            lines.push((Ink::Help, " Enter 核对域名 / Esc 取消".into()));
+            return lines;
+        }
+        Step::Exclude(host, _) => {
+            lines.push((Ink::Focus, format!(" 撤销此域名许可？已核对 {} 字节", host.len())));
+            lines.push((Ink::Detail, " 本次会话内不可恢复，旧连接将中断。".into()));
+            lines.push((Ink::Detail, " 60 秒内确认。不更改系统信任。".into()));
         }
         Step::Confirm(action) => {
             let (_, label, detail) = action.details();
@@ -276,6 +293,7 @@ pub(crate) fn run(client: &LiveClient, files: Option<&NetworkFiles>, mut draw: i
                 note = "";
                 match key.code {
                     KeyCode::Char('r') => view = refresh(None),
+                    KeyCode::Char('x') if files.is_some() && view.can_exclude => step = Step::Host(Default::default()),
                     KeyCode::F(10) if files.is_some() => return Ok(Link::DnsCache),
                     #[cfg(target_os = "linux")]
                     KeyCode::F(n @ 3..=5) if files.is_some() => step = Step::Desktop(n),
@@ -301,7 +319,28 @@ pub(crate) fn run(client: &LiveClient, files: Option<&NetworkFiles>, mut draw: i
                     });
                 }
             }
+            Step::Host(mut host) => {
+                if key.code != KeyCode::Enter {
+                    crate::conversion_ui::edit_text(&mut host, key.code, false);
+                    step = Step::Host(host);
+                    continue;
+                }
+                let LiveClient::HttpController { addr, secret: Some(secret) } = client else { return Ok(Link::Refresh) };
+                step = match crate::live_cli::exclude_host(&addr.to_string(), secret, &host, None) {
+                    Ok(crate::live_cli::Exclusion::Review(revision)) => Step::Exclude(host, revision),
+                    _ => { note = "未确认域名或许可，未更改"; Step::Ready }
+                };
+            }
             _ if key.code != KeyCode::Char('y') => (),
+            Step::Exclude(host, revision) => {
+                let LiveClient::HttpController { addr, secret: Some(secret) } = client else { return Ok(Link::Refresh) };
+                note = match crate::live_cli::exclude_host(&addr.to_string(), secret, &host, Some(&revision)) {
+                    Ok(crate::live_cli::Exclusion::Removed(_)) => "已撤销单域许可，仅本次会话",
+                    _ => "撤销未确认，请重新核对",
+                };
+                view = refresh(None);
+                step = Step::Ready;
+            }
             Step::Confirm(action) => {
                 let result = view.controls.as_ref().map_err(|e| *e)
                     .and_then(|state| client.network_controls(action.details().0, Some(&state.revision)));

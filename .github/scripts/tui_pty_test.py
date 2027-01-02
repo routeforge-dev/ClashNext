@@ -867,6 +867,66 @@ def check_local_certificate(cn, root, subcmd):
     print(f'LOCAL_CERTIFICATE {subcmd}: no trust changes, cancel, fingerprint, conflict and revoke passed', flush=True)
 
 
+def check_domain_revocation(cn, profile, secret, flags):
+    # Only the control plane is used. No trust installation or client traffic.
+    ca = profile.parent / 'disposable-domain-ca'
+    host = 'retire.mitm.test'
+    init = subprocess.run([cn, 'mitm', 'init', '--state-dir', str(ca)], capture_output=True, timeout=TIMEOUT, check=True)
+    fingerprint = json.loads(init.stdout)['fingerprint_sha256']
+    daemon = subprocess.Popen([cn, 'proxy', 'serve', '--sandbox-loopback', '--listen', LOOPBACK + ':0',
+        '--http-controller', LOOPBACK + ':0', '--controller-secret', secret, '--profile', str(profile),
+        '--mitm-ca-dir', str(ca), '--mitm-host', host, '--mitm-host', 'second.mitm.test'],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=flags)
+    try:
+        ready = queue.Queue(maxsize=1)
+        threading.Thread(target=lambda: ready.put(daemon.stdout.readline()), daemon=True).start()
+        endpoint = json.loads(ready.get(timeout=TIMEOUT))['http_controller']
+        args = ['--http-controller', endpoint, '--secret', secret]
+        def current():
+            conn = http.client.HTTPConnection(endpoint, timeout=TIMEOUT)
+            try:
+                conn.request('GET', '/v2/mitm', headers={'Authorization': 'Bearer ' + secret})
+                response = conn.getresponse()
+                assert response.status == 200
+                return json.load(response)['hosts']
+            finally:
+                conn.close()
+        for subcmd, name in [('cui', host), ('tui', 'second.mitm.test')]:
+            panel = spawn_pty([cn, subcmd, *args], cols=80, rows=24)
+            def press(keys, label):
+                if keys:
+                    panel.send(keys)
+                wait_screen(panel, label, 80, 24, private=True)
+            try:
+                before = current()
+                assert name in before
+                press(None, 'Ctrl+E 网络增强')
+                press(NETWORK, 'x 撤销单域解密许可')
+                press(b'x*.mitm.test\r', '未确认域名或许可')
+                request = b'x' + name.encode() + b'\r'
+                press(request, '撤销此域名许可？')
+                press(b'\x1b', '已取消操作')
+                assert current() == before
+                press(request, '撤销此域名许可？')
+                other = subprocess.run([cn, 'mitm', 'exclude', *args, '--preview'], input=name.encode(),
+                                       timeout=TIMEOUT, capture_output=True)
+                assert other.returncode == 0
+                press(b'y', '撤销未确认，请重新核对')
+                assert current() == before
+                press(request, '撤销此域名许可？')
+                press(b'y', '已撤销单域许可，仅本次会话')
+                assert current() == [entry for entry in before if entry != name]
+                assert not any(s in panel.output_text() for s in (secret, 'mitm.test', json.loads(other.stdout)['revision']))
+            finally:
+                panel.close()
+            print(f'DOMAIN_EXCLUSION {subcmd}: wildcard denied, cancel, stale, one removal, other grants preserved', flush=True)
+    finally:
+        daemon.terminate()
+        daemon.wait(timeout=TIMEOUT)
+        subprocess.run([cn, 'mitm', 'revoke', '--state-dir', str(ca), '--expect-fingerprint', fingerprint],
+                       capture_output=True, timeout=TIMEOUT, check=True)
+
+
 def check_source_review(cn, root, subcmd):
     state = root / ('source-' + subcmd)
     state.mkdir(mode=0o700)
@@ -1336,6 +1396,7 @@ rules:
                 check_document_tools(cn, Path(tmp), subcmd)
                 check_source_review(cn, Path(tmp), subcmd)
                 check_local_certificate(cn, Path(tmp), subcmd)
+            check_domain_revocation(cn, profile, secret, flags)
 
             # No controller: review only counts and file paths. A cancelled review
             # must not publish anything; changing the source cannot swap approved bytes.
