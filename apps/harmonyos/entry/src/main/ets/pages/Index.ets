@@ -429,7 +429,7 @@ struct TunCapturePanel {
   @State peer: string = '';
   @State port: string = '';
   @State protocol: string = 'tcp';
-  @State direction: string = 'both';
+  @State flowDirection: string = 'both';
   current: () => string = (): string => '';
   private cache: string = '';
   private closed: boolean = false;
@@ -484,9 +484,9 @@ struct TunCapturePanel {
   }
 
   private review(): void {
-    const token = this.capture.begin(this.peer, this.port, this.protocol, this.direction);
+    const token = this.capture.begin(this.peer, this.port, this.protocol, this.flowDirection);
     if (!token) return;
-    const flow = this.direction === 'both' ? '双向' : this.direction === 'out' ? '出站' : '入站';
+    const flow = this.flowDirection === 'both' ? '双向' : this.flowDirection === 'out' ? '出站' : '入站';
     AlertDialog.show({
       title: '仅本次抓取 TUN 包头？',
       message: `仅限刚输入的单个对端与端口，${this.protocol.toUpperCase()} / ${flow}。` +
@@ -529,8 +529,8 @@ struct TunCapturePanel {
 
   @Builder
   flow(label: string, value: string) {
-    EfAction({ label: label, selected: this.direction === value, actionEnabled: !this.result.busy,
-      onPress: () => { this.direction = value; } }).layoutWeight(1)
+    EfAction({ label: label, selected: this.flowDirection === value, actionEnabled: !this.result.busy,
+      onPress: () => { this.flowDirection = value; } }).layoutWeight(1)
   }
 
   build() {
@@ -542,10 +542,10 @@ struct TunCapturePanel {
         Detail({ value: '当前未抓包。确认后才会开始。' })
         Detail({ value: '指定单个对端，输入将隐藏。出站指本机进入引擎，入站指返回本机。' })
         TextInput({ text: this.peer, placeholder: '对端 IP（IPv4 或 IPv6）' }).fieldStyle().type(InputType.Password)
-          .enableAutoFill(false).showPasswordIcon(false).privacySensitive(true).copyOption(CopyOptions.None)
+          .enableAutoFill(false).showPasswordIcon(false).copyOption(CopyOptions.None)
           .enabled(!this.result.busy).accessibilityText('对端 IP 地址').onChange((value: string) => { this.peer = value; })
         TextInput({ text: this.port, placeholder: '对端端口（1–65535）' }).fieldStyle().type(InputType.Password)
-          .enableAutoFill(false).showPasswordIcon(false).privacySensitive(true).copyOption(CopyOptions.None)
+          .enableAutoFill(false).showPasswordIcon(false).copyOption(CopyOptions.None)
           .enabled(!this.result.busy).accessibilityText('对端端口').onChange((value: string) => { this.port = value; })
         Row({ space: 6 }) {
           EfAction({ label: 'TCP', selected: this.protocol === 'tcp', actionEnabled: !this.result.busy,
