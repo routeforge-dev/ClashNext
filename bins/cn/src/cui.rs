@@ -1599,6 +1599,7 @@ mod imp {
                     tun_active: false,
                     network_scope: "standard".to_owned(),
                     dns_enabled: true,
+                    dns_mode: None,
                     sniff_enabled: true,
                     fake_ip_pool: None,
                     kill_switch: Some(false),

@@ -329,6 +329,8 @@ pub(crate) fn udp_target(host: &Host, port: u16) -> TargetAddr<'_> {
     TargetAddr { host, port }
 }
 
+mod network_controls;
+
 pub struct ProxyRuntime {
     policy: ArcSwap<CompiledPolicy>,
     selections: RwLock<BTreeMap<String, String>>,
@@ -354,7 +356,7 @@ pub struct ProxyRuntime {
     signed_rule_source: AtomicBool,
     supervised_outbounds: AtomicBool,
     path_probe_enabled: AtomicBool,
-    session_probes: RwLock<Option<crate::prober::SessionProbes>>,
+    session_controls: RwLock<network_controls::SessionControls>,
     kill_switch: AtomicBool,
     kill_switch_tripped: AtomicBool,
     traffic_stop: tokio::sync::watch::Sender<()>,
@@ -401,7 +403,7 @@ impl ProxyRuntime {
             signed_rule_source: AtomicBool::new(false),
             supervised_outbounds: AtomicBool::new(false),
             path_probe_enabled: AtomicBool::new(false),
-            session_probes: RwLock::default(),
+            session_controls: RwLock::default(),
             kill_switch: AtomicBool::new(false),
             kill_switch_tripped: AtomicBool::new(false),
             traffic_stop: tokio::sync::watch::channel(()).0,
@@ -468,6 +470,7 @@ impl ProxyRuntime {
         }
         let changed = self.network_context.read().as_deref() != context.as_deref();
         if changed {
+            self.session_controls.write().revoke();
             self.revoke_packet_capture();
             self.bootstrap_dns().network_changed();
             if let Some(dns) = self.dns() {
@@ -733,6 +736,7 @@ impl ProxyRuntime {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "runtime already has a Mixed listener"));
         }
         *current = Some(listener);
+        self.session_controls.write().invalidate();
         Ok(())
     }
 
@@ -741,7 +745,7 @@ impl ProxyRuntime {
         if *current == Some(listener) {
             *current = None;
             self.revoke_packet_capture();
-            self.session_probes.write().take();
+            self.session_controls.write().revoke();
             self.rewrites.write().revoke();
         }
     }
@@ -925,7 +929,7 @@ impl ProxyRuntime {
             let node_count = outbounds.proxy_node_names().count();
             // A reviewed library must not follow a subscription switch. A failed
             // reload exits above, leaving both the active policy and grant intact.
-            self.session_probes.write().take();
+            self.session_controls.write().revoke();
             self.rewrites.write().profile_changed();
             self.revoke_packet_capture();
             self.policy
@@ -1018,7 +1022,7 @@ impl ProxyRuntime {
         executor: &tokio::runtime::Handle,
     ) -> bool {
         if !enabled {
-            self.session_probes.write().take();
+            self.session_controls.write().revoke();
             return true;
         }
         let _policy_guard = self.selections.read();
@@ -1026,14 +1030,7 @@ impl ProxyRuntime {
         if listener.is_none() && !self.bootstrap.read().tun {
             return false;
         }
-        let mut task = self.session_probes.write();
-        if self.kill_switch_tripped() {
-            return false;
-        }
-        if !task.as_ref().is_some_and(crate::prober::SessionProbes::active) {
-            *task = crate::prober::SessionProbes::start(self, executor);
-        }
-        task.is_some()
+        self.session_controls.write().start(self, executor)
     }
 
     /// Host opt-in for `capabilities.path_probe`; effective only where
@@ -1051,7 +1048,8 @@ impl ProxyRuntime {
     /// Arm or disarm the optional fail-closed Kill Switch. Disarming always clears
     /// a tripped state so the user has a guaranteed recovery path.
     pub fn set_kill_switch(&self, enabled: bool) {
-        let _guard = self.session_probes.write();
+        let mut controls = self.session_controls.write();
+        controls.invalidate();
         self.kill_switch.store(enabled, Ordering::Release);
         if !enabled {
             self.resume_traffic();
@@ -1067,7 +1065,7 @@ impl ProxyRuntime {
     }
 
     pub(crate) fn kill_switch_state(&self) -> (bool, bool) {
-        let _guard = self.session_probes.read();
+        let _guard = self.session_controls.read();
         (self.kill_switch_enabled(), self.kill_switch_tripped())
     }
 
@@ -1079,17 +1077,17 @@ impl ProxyRuntime {
 
     // None means disarmed. An accepted trip can legitimately close zero sessions.
     pub(crate) fn try_trip_kill_switch(&self, reason: &str) -> Option<usize> {
-        let mut probes = self.session_probes.write();
+        let mut controls = self.session_controls.write();
         if !self.kill_switch_enabled() {
             return None;
         }
         self.kill_switch_tripped.store(true, Ordering::Release);
         self.revoke_packet_capture();
-        probes.take();
+        controls.revoke();
         self.traffic_stop.send_replace(());
         // A reset must not admit new sessions into this trip's cancellation sweep.
         let closed = self.close_all_connections();
-        drop(probes);
+        drop(controls);
         self.telemetry.record_event(
             RuntimeEventKind::NodeFailure,
             "kill_switch",
@@ -1100,7 +1098,8 @@ impl ProxyRuntime {
 
     /// Explicit user-confirmed recovery from a tripped Kill Switch while keeping it armed.
     pub fn reset_kill_switch(&self) {
-        let _guard = self.session_probes.write();
+        let mut controls = self.session_controls.write();
+        controls.invalidate();
         self.resume_traffic();
     }
 
@@ -1138,9 +1137,9 @@ impl ProxyRuntime {
 
     /// Voluntary user disconnect closes active sessions without tripping the Kill Switch.
     pub fn voluntary_disconnect(&self) -> usize {
-        let mut probes = self.session_probes.write();
+        let mut controls = self.session_controls.write();
         self.revoke_packet_capture();
-        probes.take();
+        controls.revoke();
         self.traffic_stop.send_replace(());
         self.close_all_connections()
     }
@@ -1731,8 +1730,8 @@ impl ProxyRuntime {
             }
         }
         let (health_probes, kill_switch, kill_switch_tripped) = {
-            let probes = self.session_probes.read();
-            (probes.as_ref().is_some_and(crate::prober::SessionProbes::active),
+            let controls = self.session_controls.read();
+            (controls.active(),
              self.kill_switch_enabled(), self.kill_switch_tripped())
         };
         cn_client::RuntimeSnapshotV2 {
@@ -1767,6 +1766,7 @@ impl ProxyRuntime {
                 tun_active,
                 network_scope: network_scope.to_string(),
                 dns_enabled: dns_opt.is_some(),
+                dns_mode: dns_opt.as_ref().map(|dns| dns.enhanced_mode().to_owned()),
                 sniff_enabled: self.sniff_enabled(),
                 fake_ip_pool,
                 kill_switch: Some(kill_switch),
@@ -4478,6 +4478,7 @@ mod dns_reload_tests {
         let mut profile = import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
         profile.dns.enable = true;
         profile.dns.ipv6 = true;
+        profile.dns.fake_ip_enabled = true;
         profile.dns.hosts.insert("node.test".into(), "2001:db8::1".into());
         let clone = SharedDns::from_config(&profile.dns).unwrap();
         let runtime = ProxyRuntime::from_profile_with_dns(&profile, clone.clone()).unwrap();
@@ -4486,8 +4487,11 @@ mod dns_reload_tests {
         let old = runtime.bootstrap_dns();
         assert!(old.resolve("node.test", scope).await.unwrap()[0].is_ipv6());
 
+        assert_eq!(runtime.snapshot_v2(false)["takeover"]["dns_mode"], "fake-ip");
         profile.dns.ipv6 = false;
+        profile.dns.fake_ip_enabled = false;
         runtime.reload_profile(&profile).unwrap();
+        assert_eq!(runtime.snapshot_v2(false)["takeover"]["dns_mode"], "redir-host");
         let current = runtime.bootstrap_dns();
         assert!(!Arc::ptr_eq(&old, &current));
         assert!(current.resolve("node.test", scope).await.is_err());
@@ -4496,6 +4500,7 @@ mod dns_reload_tests {
 
         let policy = runtime.policy_arc();
         profile.dns.ipv6 = true;
+        profile.dns.fake_ip_enabled = true;
         for change in ["range", "listen", "disable", "invalid"] {
             let mut rejected = profile.clone();
             match change {
@@ -4507,6 +4512,7 @@ mod dns_reload_tests {
             assert!(runtime.reload_profile(&rejected).is_err(), "{change}");
             assert!(Arc::ptr_eq(&policy, &runtime.policy_arc()));
             assert!(Arc::ptr_eq(&current, &runtime.bootstrap_dns()));
+            assert_eq!(runtime.snapshot_v2(false)["takeover"]["dns_mode"], "redir-host");
             assert_eq!(clone.resolve_ip_for_routing("node.test").await.unwrap(), None);
         }
         runtime.reload_profile(&profile).unwrap();

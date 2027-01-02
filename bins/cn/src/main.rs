@@ -588,6 +588,10 @@ struct Proxy {
     /// Allow authenticated TUN header capture requests. Does not start recording.
     #[arg(long, requires_all = ["controller_secret", "http_controller"], conflicts_with = "control")]
     allow_tun_capture: bool,
+    /// Allow authenticated guard and automatic-group probe decisions for this session only.
+    #[arg(long, requires_all = ["controller_secret", "http_controller"],
+          conflicts_with_all = ["control", "health_check_interval_secs", "health_check_url"])]
+    allow_network_control: bool,
     /// Use this private module collection for one reviewed local HTTP session.
     #[arg(long, requires = "rewrite_library_revision", conflicts_with_all = ["rewrite_modules", "map_local_dir", "mitm_ca_dir", "refresh_providers"])]
     rewrite_library_dir: Option<PathBuf>,
@@ -1740,6 +1744,7 @@ fn run() -> Result<Option<Value>, String> {
                                         allow_rewrite_control: args.allow_rewrite_control,
                                         private_request_control: args.private_request_control,
                                         allow_tun_capture: args.allow_tun_capture,
+                                        allow_network_control: args.allow_network_control,
                                         selection_store,
                                         default_profile_path: Some(args.profile.clone()),
                                         default_format: default_fmt_str,

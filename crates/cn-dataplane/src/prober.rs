@@ -729,8 +729,13 @@ mod tests {
         assert!(!set(true));
         let server = crate::MixedServer::bind_runtime("127.0.0.1:0".parse().unwrap(), rt.clone(), crate::Limits::default()).await.unwrap();
         assert!(!active());
+        let review = |value: Value| rt.network_controls(&serde_json::to_vec(&value).unwrap(), &tokio::runtime::Handle::current());
+        let status = || review(json!({"op":"status"}));
+        let decide = |op: &str, state: &Value| review(json!({"op":op, "revision":state["revision"]}));
         for stop in [true, false] {
-            assert!(set(true));
+            let initial = status();
+            assert_eq!(decide("start", &initial)["health_probes"], true);
+            assert_eq!(decide("stop", &initial)["status"], "conflict");
             assert!(active());
             let (mut peer, _) = timeout(Duration::from_secs(3), proxy.accept()).await.unwrap().unwrap();
             let mut greeting = [0; 3];
@@ -741,7 +746,13 @@ mod tests {
             invalid.allow_lan = true;
             assert!(rt.reload_profile(&invalid).is_err());
             assert!(active());
-            if stop { assert!(set(false)); } else { rt.reload_profile(&profile).unwrap(); }
+            let running = status();
+            if stop {
+                assert_eq!(decide("stop", &running)["health_probes"], false);
+            } else {
+                rt.reload_profile(&profile).unwrap();
+            }
+            assert_eq!(decide("start", &running)["status"], "conflict");
             assert!(!active());
             assert_eq!(timeout(Duration::from_secs(3), peer.read(&mut greeting)).await.unwrap().unwrap(), 0);
         }

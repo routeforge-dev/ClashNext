@@ -258,6 +258,9 @@ uint32_t cn_runtime_set_request_capture(const CNRuntimeHandle *handle, uint32_t 
  * 300s after each round. 0 stops, 1 starts; confirm capabilities.health_probes.
  * Group URLs may reach third parties or local addresses. Trust the profile first. */
 uint32_t cn_runtime_set_health_probes(const CNRuntimeHandle *handle, uint32_t enabled);
+/* Local trusted host only. Read {"op":"status"}, then submit arm/disarm/reset
+ * or start/stop with the reviewed revision. Free the result with cn_json_free. */
+char *cn_runtime_network_json(const CNRuntimeHandle *handle, const uint8_t *request, size_t len);
 
 /* Shrinks dynamic caches (such as Fake-IP mappings) under OS memory pressure. */
 uint32_t cn_runtime_memory_warning(const CNRuntimeHandle *handle, size_t *evicted_entries);
@@ -369,6 +372,8 @@ int32_t cn_tun_set_request_capture(CNTunHandle handle, uint32_t enabled);
  * Status, start, stop, clear or export fixed TCP/UDP headers. Export contains
  * private packet metadata. Never log it. Release with cn_json_free. */
 char *cn_tun_capture_json(CNTunHandle handle, const uint8_t *request, size_t len);
+/* Same consent and ownership as cn_runtime_network_json, for this live TUN. */
+char *cn_tun_network_json(CNTunHandle handle, const uint8_t *request, size_t len);
 /* Same consent semantics as cn_runtime_set_health_probes, for this TUN session. */
 int32_t cn_tun_set_health_probes(CNTunHandle handle, uint32_t enabled);
 int32_t cn_tun_select_group(CNTunHandle handle, const uint8_t *group_ptr, size_t group_len,

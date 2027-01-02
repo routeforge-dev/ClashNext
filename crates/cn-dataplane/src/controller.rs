@@ -39,6 +39,8 @@ pub struct ControllerConfig {
     pub private_request_control: bool,
     /// Explicit host grant, independent of the HTTP request log and profile secret.
     pub allow_tun_capture: bool,
+    /// Grant revision-bound guard and automatic probe control to this private session.
+    pub allow_network_control: bool,
     /// Optional default profile file path reloaded on `PUT /configs` when inline `payload` is omitted.
     pub default_profile_path: Option<PathBuf>,
     /// Default profile format (`"clash"`, `"singbox"`, `"surge"`) for `default_profile_path`.
@@ -595,6 +597,18 @@ async fn dispatch_request(
             ("200 OK", Some(json!({ "evicted": evicted })))
         }
         ("GET", "/v2/snapshot") => ("200 OK", Some(runtime.snapshot_v2(false))),
+        ("POST", "/v2/network-controls") => {
+            if !config.allow_network_control || config.secret.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                return ("403 Forbidden", None);
+            }
+            let reply = runtime.network_controls(&req.body, &tokio::runtime::Handle::current());
+            let code = match reply["status"].as_str() {
+                Some("ok") => "200 OK",
+                Some("conflict" | "unavailable" | "ineligible") => "409 Conflict",
+                _ => "400 Bad Request",
+            };
+            (code, Some(reply))
+        }
         ("POST", "/v2/tun-capture") => {
             if !config.allow_tun_capture || config.secret.as_deref().is_none_or(|s| s.trim().is_empty()) {
                 return ("403 Forbidden", None);
@@ -657,6 +671,8 @@ async fn dispatch_request(
         ),
         ("PUT", "/v2/network-context") => handle_network_context(&req.body, runtime),
         ("GET", "/v2/kill-switch") => kill_switch_status(runtime, None),
+        // A host requiring reviewed transitions must not also accept blind recovery.
+        ("PUT", "/v2/kill-switch") if config.allow_network_control => ("403 Forbidden", None),
         ("PUT", "/v2/kill-switch") => handle_kill_switch(&req.body, runtime),
         ("GET" | "PUT", "/v2/mitm") if config.secret.as_deref().is_none_or(|s| s.trim().is_empty()) =>
             ("403 Forbidden", None),
@@ -830,7 +846,12 @@ async fn mode_transaction(config: &ControllerConfig, change: Option<ModeChange>)
         None => store.query(),
         Some((runtime, mode, revision)) => store.commit(&runtime, mode, revision),
     }).await {
-        Ok(Ok(report)) => ("200 OK", Some(report)),
+        Ok(Ok(mut report)) => {
+            if !config.allow_network_control {
+                if let Some(object) = report.as_object_mut() { object.remove("network_settings"); }
+            }
+            ("200 OK", Some(report))
+        }
         Ok(Err(ModeStoreError::Conflict)) => ("409 Conflict", Some(json!({"message":"settings conflict"}))),
         _ => ("500 Internal Server Error", Some(json!({"message":"cannot confirm settings"}))),
     }
@@ -1105,6 +1126,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn network_controls_require_both_host_and_secret_and_forbid_blind_resets() {
+        let rt = ProxyRuntime::from_profile(&import_clash_yaml("rules: ['MATCH,REJECT']").unwrap()).unwrap();
+        let mut config = ControllerConfig { allow_tun_capture: true, ..Default::default() };
+        let req = HttpRequest { method: "POST".into(), path: "/v2/network-controls".into(), auth_header: None,
+            query: None, body: br#"{"op":"status"}"#.to_vec() };
+        config.allow_network_control = true;
+        assert_eq!(dispatch_request(&req, &rt, &config).await.0, "403 Forbidden");
+        config.allow_network_control = false;
+        config.secret = Some("fixture".into());
+        assert_eq!(dispatch_request(&req, &rt, &config).await.0, "403 Forbidden");
+        config.allow_network_control = true;
+        assert_eq!(dispatch_request(&req, &rt, &config).await.0, "409 Conflict");
+        rt.set_kill_switch(true);
+        rt.trip_kill_switch("test");
+        let reset = HttpRequest { method: "PUT".into(), path: "/v2/kill-switch".into(),
+            body: br#"{"action":"reset"}"#.to_vec(), ..req };
+        assert_eq!(dispatch_request(&reset, &rt, &config).await.0, "403 Forbidden");
+        assert!(rt.kill_switch_tripped());
+    }
+
+    #[tokio::test]
     async fn tun_capture_requires_a_separate_grant_and_a_live_engine() {
         let rt = ProxyRuntime::from_profile(&import_clash_yaml("rules: ['MATCH,REJECT']").unwrap()).unwrap();
         let mut config = ControllerConfig { private_request_control: true, ..Default::default() };
@@ -1246,6 +1288,7 @@ rules:
                 allow_rewrite_control: false,
                 private_request_control: false,
                 allow_tun_capture: false,
+                allow_network_control: false,
                 settings: Default::default(),
                 state_dir: None,
                 mode_store: None,
@@ -1435,6 +1478,7 @@ rules:
                 allow_rewrite_control: false,
                 private_request_control: false,
                 allow_tun_capture: false,
+                allow_network_control: false,
                 settings: Default::default(),
                 state_dir: None,
                 mode_store: None,
