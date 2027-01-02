@@ -534,7 +534,7 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
         # Only the blank form is evidence. Do not persist the URL or the review.
         import io
         left, entry = 116 + 24 + 16, frame.width - 24 - 16 - 102 - 220
-        _, _, button, _, _, _ = tool_controls(frame)
+        _, caption, button, _, _, _ = tool_controls(frame)
         mouse(entry+42, button(frame, entry, '主动测试', required=True))
         form = capture(scratch / 'manual-blank', lambda im: selected(im, 496)
                        and button(im, left, '审阅测试', disabled=True) and button(im, left, '检查出口'))
@@ -560,7 +560,8 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
                         y = confirm and button(frame, left, label, below=confirm-1, above=confirm+1)
                     elif label == '清空结果':
                         review = button(frame, left, '审阅测试', disabled=True)
-                        y = review and button(frame, left, label, below=review)
+                        # The second board's 节点路径 is also a four-glyph action.
+                        y = review and button(frame, left, label, below=review, above=review+122)
                     else:
                         y = button(frame, left+offset, label, primary=primary)
                 if y:
@@ -590,10 +591,21 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
             review = button(im, left, '审阅测试', disabled=True)
             if not review or not button(im, left, '检查出口', above=review):
                 return False
-            # The cleared status is a separate row, not merely a disabled action.
-            if button(im, left, '清空结果') or button(im, left, '停止测试', primary=True):
+            # The acknowledgement adds one 15px text row and a 10px gap to
+            # the original form. Match it and the original (empty) input.
+            delta = review - review_y
+            if not 24 <= delta <= 34:
                 return False
-            return not button(im, left, '脱敏报告', below=review)
+            try:
+                caption(im.crop((left+8, exit_y+delta-62, left+103, exit_y+delta-40)), paper, '填写测速地址', 15)
+            except AssertionError:
+                return False
+            # Only the results block can own stop, clear or report. The path
+            # board beneath it has its own independent buttons.
+            for name, primary in [('清空结果', False), ('停止测试', True), ('脱敏报告', False)]:
+                if button(im, left, name, primary=primary, below=review, above=review+122):
+                    return False
+            return True
         capture(scratch / 'manual-cleared', cleared)
         print('MEASUREMENTS_LINUX_X11 review=cancel-confirm start=loopback stop=peer-eof clear=passed')
 
