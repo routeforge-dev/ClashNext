@@ -162,6 +162,8 @@ Authenticated `PUT /v2/mitm` accepts `enabled` and/or `hosts`. A replacement lis
 only select normalized entries from the original command line. An empty selection
 suspends interception. A rejected update returns 400 and changes neither field.
 
+To revoke access to a **single exact host** for the rest of an existing session, supply its name on stdin to `cn mitm exclude --http-controller ADDR --secret TOKEN --preview`. Confirm with the same input and `--expect-revision REV` instead of `--preview` within 60 seconds. A newer preview or policy change invalidates the old review. Exclusions override wildcard matches and cannot be undone by pausing, resuming, or replacing the active list. The authenticated `POST /v2/mitm/exclude` accepts `preview` with `host` or `exclude` with `host` and `revision`. It cannot add permissions or change OS trust. Session exclusions are not persistent: remove the startup grant before restarting if the domain must remain excluded.
+
 Changing the active grant ends existing intercepted connections and discards cached
 leaf credentials. Both public copies (`ca.der` and the generated `ca.pem`) must match
 at startup. While running, including while paused, the CLI checks the private key,

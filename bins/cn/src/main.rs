@@ -191,6 +191,14 @@ enum MitmAction {
         #[arg(long)]
         expect_fingerprint: String,
     },
+    /// Retire one exact host from an existing local session, even under a wildcard. Read the name from stdin.
+    Exclude {
+        #[arg(long)] http_controller: String,
+        #[arg(long)] secret: String,
+        #[arg(long, required_unless_present = "expect_revision", conflicts_with = "expect_revision")]
+        preview: bool,
+        #[arg(long)] expect_revision: Option<String>,
+    },
     /// Read a local certificate management request from stdin; return a redacted status.
     Manage {
         #[arg(long)]
@@ -1959,6 +1967,27 @@ fn run() -> Result<Option<Value>, String> {
             }
             MitmAction::Revoke { state_dir, expect_fingerprint } => {
                 cn_dataplane::mitm::revoke_ca(&state_dir, &expect_fingerprint).map_err(|e| e.to_string()).map(Some)
+            }
+            MitmAction::Exclude { http_controller, secret, preview, expect_revision } => {
+                let mut host = String::new();
+                io::stdin().lock().take(257).read_to_string(&mut host).map_err(|_| "invalid host input")?;
+                if host.len() > 256 { return Err("invalid host input".into()); }
+                let host = cn_dataplane::mitm::normalize_mitm_pattern(&host).map_err(|_| "invalid host input")?;
+                if host.contains('*') { return Err("one exact host required".into()); }
+                let request = if preview { json!({"op":"preview","host":host}) }
+                    else { json!({"op":"exclude","host":host,"revision":expect_revision}) };
+                let unavailable = "exclusion unavailable or review changed";
+                let (code, reply) = live_cli::authenticated_http_request(&http_controller, &secret, "POST", "/v2/mitm/exclude", Some(&request))
+                    .map_err(|_| unavailable)?;
+                if code != 200 { return Err(unavailable.into()); }
+                if preview && reply["status"] == "preview" && reply["lifetime_seconds"] == 60 {
+                    let revision = reply["revision"].as_str().filter(|v| v.len() == 36 && v.bytes().enumerate().all(|(i, b)|
+                        if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() })).ok_or(unavailable)?;
+                    Ok(Some(json!({"status":"preview", "revision":revision, "lifetime_seconds":60})))
+                } else if !preview && reply["status"] == "excluded" {
+                    let count = reply["excluded_count"].as_u64().filter(|v| (1..=1024).contains(v)).ok_or(unavailable)?;
+                    Ok(Some(json!({"status":"excluded", "excluded_count":count})))
+                } else { Err(unavailable.into()) }
             }
             MitmAction::Manage { state_dir } => {
                 use cn_dataplane::mitm::{manage_ca, CA_REQUEST_LIMIT};
