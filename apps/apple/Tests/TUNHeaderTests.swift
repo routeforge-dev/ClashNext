@@ -54,9 +54,10 @@ final class TUNHeaderTests: XCTestCase {
     func testOnlyOneNumericPeerAndPort() {
         var value = filter
         for peer in ["", "host.test", "::", "ff02::1", "0.0.0.0", "224.0.0.1", "255.255.255.255",
-                     "::1%en0", "[::1]", "192.0.2.1/24", "192.0.2.1\0hidden", "127.1", "::ffff:0.0.0.0"] {
-            value.address = peer
-            XCTAssertTrue(value.number == nil)
+                     "::1%en0", "[::1]", "192.0.2.1/24", "192.0.2.1\0hidden", "127.1", "::ffff:0.0.0.0",
+                     "010.0.0.1", "::ffff:010.0.0.1", "::ffff:255.255.255.255"].enumerated() {
+            value.address = peer.element
+            XCTAssertNil(value.number, "invalid numeric peer fixture #\(peer.offset)")
         }
         value.address = "2001:db8::1"
         for port in ["", "0", "65536", "-1", "+1", "01x", "1 ", "5.0"] {

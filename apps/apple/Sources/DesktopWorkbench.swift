@@ -112,24 +112,23 @@ extension WorkbenchSection {
         // to open the consent, review or revocation UI.
         var pages: [Self] = [.overview, .connections]
         if store.snapshot?.capabilities?.traffic_history != false { pages.append(.traffic) }
-        pages += [.policies, .nodes, .rules, .dns, .test, .capture, .diagnostics, .advanced, .speed,
-                  .profiles, .subscriptions]
+        pages += [.policies, .nodes, .rules, .profiles, .subscriptions, .dns]
         if store.localModules != nil && store.offlineForEditing { pages.append(.modules) }
         if store.localRewriteSession != nil { pages.append(.rewrite) }
         #if CN_NATIVE_SCRIPTS
         pages.append(.scripts)
         #endif
-        pages += [.mitm, .settings]
+        pages += [.mitm, .test, .capture, .diagnostics, .advanced, .speed, .settings]
         return pages
     }
 
     var group: String {
         switch self {
         case .overview, .connections, .traffic: "连接与观测"
-        case .policies, .nodes, .rules, .dns: "路由"
+        case .policies, .nodes, .rules: "路由"
         case .test, .capture, .diagnostics, .advanced, .speed: "工具"
         case .profiles, .subscriptions: "配置与订阅"
-        case .modules, .rewrite, .scripts, .mitm: "网络增强"
+        case .dns, .modules, .rewrite, .scripts, .mitm: "网络增强"
         case .settings: "偏好"
         }
     }

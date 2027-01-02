@@ -17,9 +17,21 @@ struct HeaderFilter {
     var direction = Direction.out
 
     private var singlePeer: Bool {
-        guard (1...45).contains(address.utf8.count), !address.utf8.contains(0) else { return false }
-        var v4 = in_addr()
-        if inet_pton(AF_INET, address, &v4) == 1 {
+        // Require the same bare ASCII literal accepted by the engine, not a
+        // scoped address, URL host, abbreviated IPv4 or legacy octal spelling.
+        guard (1...45).contains(address.utf8.count), address.utf8.allSatisfy({ byte in
+            (48...57).contains(byte) || (65...70).contains(byte) || (97...102).contains(byte) || byte == 46 || byte == 58
+        }) else { return false }
+        if address.contains(".") {
+            guard let tail = address.split(separator: ":", omittingEmptySubsequences: false).last else { return false }
+            let parts = tail.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count == 4, parts.allSatisfy({ part in
+                !part.isEmpty && (part.count == 1 || part.first != "0") && UInt8(part) != nil
+            }) else { return false }
+        }
+        if !address.contains(":") {
+            var v4 = in_addr()
+            guard address.contains("."), inet_pton(AF_INET, address, &v4) == 1 else { return false }
             let value = UInt32(bigEndian: v4.s_addr)
             return value != 0 && value != .max && value >> 28 != 14
         }
