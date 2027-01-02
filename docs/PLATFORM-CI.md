@@ -8,6 +8,8 @@ The eight required check names stay unchanged. In the Android, Rust, Apple, Desk
 
 The Rust job checks the Store and Direct Cargo graphs separately for desktop CLI, Apple, Android and HarmonyOS targets, using its resolved lockfile before the MSRV pass changes it. `edition-licenses-<sha>` contains the run's lockfile, per-target package lists, combined third-party notices and digests. This covers normal and build dependencies, not the final linker map, native SDKs or externally installed compatibility engines. The separate Linux GUI graph uses the same notices policy in the Linux packaging job. Changes to `apps/linux/ci/notices.py` therefore also require workspace CI.
 
+The Store checks inspect native Apple, Android and HarmonyOS archives before reuse, the HarmonyOS shared library, the Linux GUI and the Windows staged runtime. They reject external worker markers and report the inspected file digest. The existing desktop CLI jobs independently check Store and Direct linker maps, startup and engine selection; marker checks alone are not a full symbol or license audit.
+
 Every push to `main` schedules all platforms. A skipped pull-request check is not test evidence for that platform. Use the `main` run at the merged SHA.
 
 **Desktop CLI** checks the default and Direct builds on Windows and Ubuntu. It checks debug linker maps and exercises compatibility workers on loopback. For each release build it checks the final link map, executable markers and command options, then starts a fresh process without an engine flag and checks `rust-native` against 100,001 rules. The optional sustained run uses the Direct executable. These checks neither publish the binaries nor certify the native app packages.

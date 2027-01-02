@@ -22,6 +22,7 @@ UNREQUIRED = (
 # sample profiles and the workspace manifest, affects every target.
 OWNERS = (
     ((SCRIPTS + 'ci_scope.py',), TARGETS),
+    ((SCRIPTS + 'store_surface.py',), ('android', 'apple')),
     (('bins/cn/', 'tools/tail-control/'), ('workspace', 'cli', 'wireguard')),
     (('apps/shared/fonts/', SCRIPTS + 'preference_return.py'), ('android', 'apple')),
     (('apps/android/', SCRIPTS + 'android_', WORKFLOWS + 'android.yml'), ('android',)),

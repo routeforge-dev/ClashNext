@@ -58,6 +58,7 @@ jobs:
               export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim="--target=arm64-apple-ios14.0-simulator -isysroot $(xcrun --sdk iphonesimulator --show-sdk-path)" ;;
           esac
           cargo +stable build --workspace --features cn-ffi/native_scripts --target "$APPLE_TARGET"
+          python3 -I .github/scripts/store_surface.py archive "target/$APPLE_TARGET/debug/libcn_ffi.a"
       - name: Exercise signed rule updates and diagnostics on macOS
         if: env.APPLE_TARGET == 'aarch64-apple-darwin'
         run: cargo +stable test -p cn --test doctor --test update_rules

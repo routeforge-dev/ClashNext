@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'apps/linux/**'
+      - '.github/scripts/store_surface.py'
       - 'apps/shared/fonts/**'
       - '.github/scripts/preference_return.py'
       - 'bins/cn/src/takeover.rs'
@@ -107,6 +108,7 @@ jobs:
           cargo +stable update -p ab_glyph --precise 0.2.32
           cargo +stable update -p owned_ttf_parser --precise 0.25.1
           cargo +1.82.0 build --locked --release
+          /usr/bin/python3 -I ../../.github/scripts/store_surface.py linux target/release/clashnext-linux
           export CN_PREFERENCE_RETURNS="$RUNNER_TEMP/preference-returns"
           mkdir -m 700 "$CN_PREFERENCE_RETURNS"
           cargo +1.82.0 test --locked --release
