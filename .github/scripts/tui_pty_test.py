@@ -627,7 +627,8 @@ def check_network(cn, subcmd, endpoint, secret, source, settings, session_probe)
         press(b"a", "确认授权启动自动组测速")
         press(b"y", "自动组测速 │ 已启用")
         before = status()
-        manual = "\n".join(line for line in original.decode().splitlines() if "session-private" not in line)
+        manual = "\n".join(line for line in original.decode().splitlines()
+                           if "session-private" not in line and "session.test,Session" not in line)
         request({"payload": manual}, reload=True)
         revoked = status()
         assert not revoked["health_probes"] and revoked["revision"] != before["revision"]
@@ -970,7 +971,8 @@ rules:
                 "dns: {enable: true, listen: '127.0.0.1:0', enhanced-mode: fake-ip, "
                 "fake-ip-range: 198.18.9.0/24, nameserver: ['127.0.0.1'], direct-nameserver: ['127.0.0.1']}\n"
                 + profile.read_text(encoding="utf-8").replace("\nrules:",
-                    "\n  - {name: Session, type: url-test, proxies: [s2-bravo], url: 'http://127.0.0.1/session-private', interval: 60}\nrules:"),
+                    "\n  - {name: Session, type: url-test, proxies: [s2-bravo], url: 'http://127.0.0.1/session-private', interval: 60}\nrules:"
+                    "\n  - DOMAIN,session.test,Session"),
                 encoding="utf-8")
             network_settings = Path(tmp) / "network.json"
             network_settings.write_text("{}", encoding="utf-8")
