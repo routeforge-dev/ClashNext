@@ -29,7 +29,11 @@ fn rejected(error: Error) -> Value {
         Error::Invalid(input) => json!({"status":"invalid", "reason":"input", "input":input}),
         Error::Duplicate { input, node } => json!({"status":"invalid", "reason":"duplicate", "input":input, "node":node}),
         Error::Empty => json!({"status":"invalid", "reason":"empty"}),
-        Error::Unsupported(node) => json!({"status":"invalid", "reason":"unsupported", "node":node}),
+        Error::Unsupported { input, node, location } => {
+            let mut report = json!({"status":"invalid", "reason":"unsupported", "input":input, "node":node});
+            if let Some(line) = location.0 { report["line"] = json!(line); }
+            report
+        }
         Error::Lossy => json!({"status":"invalid", "reason":"lossy_conversion"}),
     }
 }
@@ -44,7 +48,7 @@ pub fn request(raw: &[u8], expected: Option<&str>) -> Value {
         ProxyProviderFormat::Clash => Target::Clash,
         ProxyProviderFormat::SingBox => Target::SingBox,
         ProxyProviderFormat::UriList => Target::UriList,
-        _ => return invalid(),
+        ProxyProviderFormat::SurgeList => Target::SurgeList,
     };
     let render = || {
         let mut list = Conversion::new(req.filter.as_deref(), req.exclude.as_deref(), req.deduplicate)?;

@@ -113,6 +113,7 @@ internal object CreateLocalFile : ActivityResultContracts.CreateDocument("applic
                                         val suffix = when (lists.options.to) {
                                             NodeFormat.Clash -> "yaml"
                                             NodeFormat.Links -> "txt"
+                                            NodeFormat.Surge -> "list"
                                             else -> "json"
                                         }
                                         creator.launch("ClashNext-节点-${UUID.randomUUID().toString().take(8)}.$suffix")
@@ -166,8 +167,8 @@ internal object CreateLocalFile : ActivityResultContracts.CreateDocument("applic
     if (lists.count > 0) Action("清空列表", Modifier.fillMaxWidth(), onClick = lists::clearInputs)
     HorizontalDivider()
     Text("目标格式", Modifier.semantics { heading() }, fontWeight = FontWeight.Bold)
-    val targets = listOf(NodeFormat.Clash, NodeFormat.SingBox, NodeFormat.Links)
-    Segments(listOf("Clash", "sing-box", "URI 列表"), targets.indexOf(options.to)) {
+    val targets = listOf(NodeFormat.Clash, NodeFormat.SingBox, NodeFormat.Links, NodeFormat.Surge)
+    Segments(listOf("Clash", "sing-box", "URI 列表", "Surge"), targets.indexOf(options.to)) {
         lists.configure(lists.options.copy(to = targets[it]))
     }
     Text("按节点名称筛选（可选）", Modifier.semantics { heading() }, fontWeight = FontWeight.Bold)

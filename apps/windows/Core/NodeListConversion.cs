@@ -144,7 +144,7 @@ public sealed class NodeListConversion
             var counts = ReadSummary(reply, "preview");
             if (reply.ContainsKey("document") || counts.Sources != Count || (string?)reply["revision"] is not { Length: 64 } revision ||
                 !revision.All(char.IsAsciiHexDigitLower)) throw new InvalidDataException();
-            review = (request, revision, counts, to switch { "uri-list" => ".txt", "clash" => ".yaml", _ => ".json" });
+            review = (request, revision, counts, to switch { "uri-list" => ".txt", "surge-list" => ".list", "clash" => ".yaml", _ => ".json" });
         }
         finally { if (review?.Request != request) CryptographicOperations.ZeroMemory(request); }
     }

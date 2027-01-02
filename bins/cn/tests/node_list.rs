@@ -2,6 +2,22 @@ use cn_ir::{model::ProxyProviderFormat as Source, node_list::{Conversion, Error,
 use std::{fs, process::Command};
 
 #[test]
+fn surge_export_round_trips_quoted_secrets_transport_and_dependencies() {
+    let original = "Edge = https, host.test, 443, username=reader, password=\"fixture,a=b\", sni=web.test\n\
+        Hop = socks5, hop.test, 1080, underlying-proxy=Edge, udp-relay=true\n\
+        Gate = trojan, gate.test, 443, password=fixture, ws=true, ws-path=/unit, ws-headers=Host:edge.test\n\
+        Plain = ss, ss.test, 8388, encrypt-method=aes-128-gcm, password=fixture\n";
+    let output = Conversion::new(None, None, false).unwrap().add(Source::SurgeList, original).unwrap()
+        .finish(Target::SurgeList, false).unwrap();
+    assert_eq!(output.nodes, 4);
+    assert!(output.document.contains("password=\"fixture,a=b\"") && output.document.contains("underlying-proxy=\"Edge\""));
+    assert!(!output.document.contains("[Rule]") && !output.document.contains("[Proxy]"));
+    let unsafe_tls = "A = https, host.test, 443, skip-cert-verify=true";
+    assert!(matches!(Conversion::new(None, None, false).unwrap().add(Source::SurgeList, unsafe_tls).unwrap()
+        .finish(Target::SurgeList, false), Err(Error::Unsupported { input: 1, node: 1, .. })));
+}
+
+#[test]
 fn share_link_export_is_reviewed_private_and_never_drops_a_dialer() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("nodes.yaml");

@@ -27,8 +27,9 @@ const FROM: [(ListSource, &str); 5] = [
     (ListSource::SurgeList, "Surge"), (ListSource::Singbox, "sing-box"),
     (ListSource::Auto, "逐文件自动识别"),
 ];
-const TO: [(ListTarget, &str); 3] = [
-    (ListTarget::Clash, "Clash"), (ListTarget::Singbox, "sing-box"), (ListTarget::UriList, "URI 列表"),
+const TO: [(ListTarget, &str); 4] = [
+    (ListTarget::Clash, "Clash"), (ListTarget::Singbox, "sing-box"),
+    (ListTarget::UriList, "URI 列表"), (ListTarget::SurgeList, "Surge 列表"),
 ];
 
 #[derive(Default)]

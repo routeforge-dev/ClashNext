@@ -109,7 +109,7 @@ struct NodeListSheet: View {
 
     @ViewBuilder private var options: some View {
         formats("来源格式", choices: NodeListConversion.Format.allCases, selection: $session.options.from)
-        formats("目标格式", choices: [.clash, .singbox, .uri], selection: $session.options.to)
+        formats("目标格式", choices: [.clash, .singbox, .uri, .surge], selection: $session.options.to)
         Group {
             TextField("包含名称（可选正则）", text: $session.options.filter)
                 .focused($field, equals: .filter).accessibilityLabel("包含名称正则表达式")

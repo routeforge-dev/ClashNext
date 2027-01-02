@@ -928,7 +928,7 @@ const LIST_SOURCES: ListFormat[] = [
   { value: 'sing-box', code: 'singbox' },
   { value: '逐文件自动识别', code: 'auto' }
 ];
-const LIST_TARGETS: ListFormat[] = [LIST_SOURCES[1], LIST_SOURCES[3], { value: 'URI 列表', code: 'uri-list' }];
+const LIST_TARGETS: ListFormat[] = [LIST_SOURCES[1], LIST_SOURCES[3], { value: 'URI 列表', code: 'uri-list' }, LIST_SOURCES[2]];
 
 @Component
 struct NodeConverter {
@@ -1094,7 +1094,8 @@ struct NodeConverter {
         actionEnabled: !this.busy, onPress: () => { this.options.sort = !this.options.sort; } })
       EfAction({ label: this.options.deduplicate ? '相同节点去重：开' : '相同节点去重：关', selected: this.options.deduplicate,
         actionEnabled: !this.busy, onPress: () => { this.options.deduplicate = !this.options.deduplicate; } })
-      Detail({ value: this.options.to === 'uri-list' ? '新文件名（自动添加 .txt）' :
+      Detail({ value: this.options.to === 'surge-list' ? '新文件名（自动添加 .list）' :
+        this.options.to === 'uri-list' ? '新文件名（自动添加 .txt）' :
         this.options.to === 'clash' ? '新文件名（自动添加 .yaml）' : '新文件名（自动添加 .json）' })
       TextInput({ text: this.options.name, placeholder: '不含路径和扩展名' }).fieldStyle().maxLength(60)
         .enableAutoFill(false).accessibilityText('新文件名，不含路径和扩展名')

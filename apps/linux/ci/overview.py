@@ -385,7 +385,7 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
         source, target = bands(form, left+9, body)
         assert top < source < add < target < bottom and 65 < target-add < 95, (
             f'expected empty source list: {top=}, {source=}, {add=}, {target=}, {bottom=}')
-        for y, count in ((source, 4), (target, 2)):
+        for y, count in ((source, 4), (target, 3)):
             fill = tuple(bytes.fromhex(chip))
             runs = groupby(range(left, right), lambda x: form.getpixel((x, y-13)) == fill)
             assert sum(1 for solid, run in runs if solid and len(list(run)) > 45) == count, 'format choices clipped'
