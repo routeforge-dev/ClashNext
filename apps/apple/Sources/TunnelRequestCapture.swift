@@ -44,6 +44,15 @@ struct TunnelRequestCapture {
         return true
     }
 
+    func networkReply(_ payload: [String: Any], handle: CNTunHandle) -> Data? {
+        guard handle != 0, let observer, payload.count == 4,
+              payload["op"] as? String == NetworkEndpoint.operation,
+              payload["observer"] as? String == observer.uuidString,
+              let name = payload["action"] as? String, let action = NetworkAction(rawValue: name),
+              let token = payload["revision"] as? String, let revision = UUID(uuidString: token) else { return nil }
+        return NetworkEndpoint.tunnel(handle).change(action, revision: revision)
+    }
+
     func snapshot(_ handle: CNTunHandle) -> Data? {
         guard let raw = cn_tun_snapshot_json(handle) else { return nil }
         defer { cn_json_free(raw) }
@@ -51,6 +60,10 @@ struct TunnelRequestCapture {
         // snapshot on the packet queue. Only the system-generated UUID is interpolated.
         var result = Data(#"{"ticket":"\#(ticket.uuidString)","snapshot":"#.utf8)
         result.append(Data(bytesNoCopy: raw, count: strlen(raw), deallocator: .none))
+        if let status = NetworkEndpoint.tunnel(handle).statusData(), NetworkReading.decode(status) != nil {
+            result.append(contentsOf: ",\"network\":".utf8)
+            result.append(status)
+        }
         result.append(0x7D)
         return result
     }

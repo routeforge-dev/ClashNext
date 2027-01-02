@@ -116,6 +116,12 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testNetworkEnhancementReadsAndControlsTheCurrentConnection() {
+        XCUIDevice.shared.orientation = .portrait
+        exerciseNetworkEnhancement()
+    }
+
+    @MainActor
     func testIsolatedDNSModesConsentAndClearWithoutProfile() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
