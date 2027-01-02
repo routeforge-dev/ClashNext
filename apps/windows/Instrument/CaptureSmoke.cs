@@ -1882,6 +1882,7 @@ public sealed partial class MainWindow
                 "sync-destination" or "preference-remote" => "isolated_profile_sync",
                 "backup-document" or "preference-document" or "preference-reselect" => "isolated_profile_file",
                 "override-protocols" => "offline_settings_preview",
+                "template-review" or "profile-conversion-review" => "isolated_local_document_review",
                 "feature-groups" => "unconfigured",
                 "dns-lab-redir" or "dns-lab-capture" => "isolated_dns_self_test",
                 "overview-empty" or "navigation-empty" or "flyout-empty" or "node-conversion-entry" or "node-conversion-empty" => "unconfigured",

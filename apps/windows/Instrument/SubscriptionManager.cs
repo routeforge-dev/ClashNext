@@ -186,6 +186,7 @@ public sealed partial class MainWindow
     {
         foreground = active;
         if (active || quitting) return;
+        if (!pickingDocument) CloseDocumentReview();
         HideMeasurementSecrets(clearInputs: false);
         ClearSyncSecrets();
         ResetCertificateReview();

@@ -934,10 +934,11 @@ public sealed partial class MainWindow : Window
             PaintPath(TraceStrip, node?["path"]);
         }
     });
-    private void ShowTray(object sender, RoutedEventArgs e) { CloseNodeConversion(); CloseDnsLab(); LeaveTunCapture(); HideMeasurementSecrets(); AppWindow.Hide(); tray.ShowAtTray(); }
+    private void ShowTray(object sender, RoutedEventArgs e) { CloseNodeConversion(); CloseDocumentReview(); CloseDnsLab(); LeaveTunCapture(); HideMeasurementSecrets(); AppWindow.Hide(); tray.ShowAtTray(); }
     internal async Task Quit()
     {
         CloseNodeConversion();
+        CloseDocumentReview();
         CloseDnsLab();
         LeaveTunCapture();
         if (busy || quitting) return;
