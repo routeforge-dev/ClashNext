@@ -1046,6 +1046,75 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testNodeSourcesAndRecipeControlsInBothAppearances() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        for (theme, appearance) in [("light", "浅色"), ("dark", "深色")] {
+            app.launchArguments = ["--temporary-subscriptions-test", "-client.appearance", appearance]
+            app.launch()
+            defer { app.terminate() }
+            try selectTab("配置", in: app)
+            try tapEnabled("profile-subscriptions", in: app)
+            let convert = app.buttons["subscriptions-convert"].firstMatch
+            XCTAssertTrue(readyForTouch(convert, in: app))
+            convert.tap()
+            let options = app.scrollViews.containing(.button, identifier: "node-conversion-add").firstMatch
+            XCTAssertTrue(readyForTouch(app.buttons["node-conversion-add"].firstMatch, in: app))
+            var previous = app.buttons["来源格式，URI / Base64"].firstMatch
+            XCTAssertTrue(previous.isSelected)
+            for title in ["Quantumult X", "Loon", "逐文件自动识别"] {
+                let source = app.buttons["来源格式，" + title].firstMatch
+                XCTAssertTrue(readyForTouch(source, in: app))
+                XCTAssertTrue(options.frame.contains(source.frame))
+                source.tap()
+                XCTAssertTrue(source.isSelected)
+                XCTAssertFalse(previous.isSelected)
+                XCTAssertTrue(app.buttons["目标格式，Clash YAML"].firstMatch.isSelected)
+                previous = source
+            }
+            let recipe = app.buttons["node-conversion-recipe"].firstMatch
+            XCTAssertTrue(readyForTouch(recipe, in: app))
+            recipe.tap()
+            let editor = app.scrollViews.containing(.button, identifier: "node-recipe-load").firstMatch
+            for (operation, initial, alternative) in [("flag", "添加旗帜前缀", "移除旗帜前缀"),
+                                                       ("deduplicate", "保留首个", "保留末个"),
+                                                       ("keep", "端点格式有效，不限", "端点格式有效，是")] {
+                let add = app.buttons["node-recipe-add-" + operation].firstMatch
+                XCTAssertTrue(readyForTouch(add, in: app))
+                XCTAssertTrue(editor.frame.contains(add.frame))
+                add.tap()
+                let choice = app.buttons[alternative].firstMatch
+                XCTAssertTrue(readyForTouch(choice, in: app))
+                XCTAssertTrue(editor.frame.contains(choice.frame))
+                let original = app.buttons[initial].firstMatch
+                XCTAssertTrue(original.isSelected)
+                choice.tap()
+                XCTAssertTrue(choice.isSelected)
+                XCTAssertFalse(original.isSelected)
+            }
+            let regions = app.textFields["地区代码（英文逗号分隔）"].firstMatch
+            XCTAssertTrue(regions.exists && regions.isHittable && editor.frame.contains(regions.frame))
+            regions.tap()
+            regions.typeText("hk,JP")
+            XCTAssertTrue(regions.value as? String == "hk,JP")
+            let back = app.buttons["node-recipe-back"].firstMatch
+            XCTAssertTrue(readyForTouch(back, in: app))
+            back.tap()
+            XCTAssertTrue(readyForTouch(previous, in: app))
+            XCTAssertTrue(previous.isSelected)
+            XCTAssertTrue(app.staticTexts["处理链已启用 / 3 步。仅按步骤排序。"].exists)
+            XCTAssertFalse(app.buttons["node-conversion-preview"].firstMatch.isEnabled)
+            XCTAssertFalse(app.buttons["node-conversion-confirm"].exists)
+            let close = app.buttons["关闭节点转换"].firstMatch
+            XCTAssertTrue(readyForTouch(close, in: app))
+            close.tap()
+            XCTAssertTrue(readyForTouch(app.buttons["subscriptions-convert"].firstMatch, in: app))
+            print("CN_IOS_NODE_FILTERS_MENU_OK \(theme)")
+        }
+    }
+
+    @MainActor
     func testSubscriptionAddressPrivacySwitchRemovalAndProbeConsent() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
