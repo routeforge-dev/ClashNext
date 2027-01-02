@@ -363,6 +363,7 @@ public sealed partial class MainWindow
         {
             nodePage = 0;
             CloseNodeConversion();
+            CloseDnsLab();
             if (currentPage == "profiles") ClearSyncSecrets();
             if (currentPage is "settings" or "mitm") ResetCertificateReview();
         }
@@ -425,7 +426,7 @@ public sealed partial class MainWindow
     private static void ScrollTo(FrameworkElement target) => target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
     private void SettingsSection(object sender, RoutedEventArgs e) => ScrollTo((string)((Button)sender).Tag switch
     {
-        "takeover" => TakeoverHeader, "appearance" => AppearancePanel, _ => LocalHeader
+        "takeover" => TakeoverHeader, "appearance" => AppearancePanel, "overrides" => OverridePanel, _ => LocalHeader
     });
 
     private void FilterSessions(object sender, TextChangedEventArgs e) => PaintSessions();

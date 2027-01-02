@@ -685,6 +685,8 @@
                   <Button Grid.Column="1" x:Name="DnsQueryButton" Content="查询 DNS" Style="{StaticResource PrimaryButton}" Click="QueryDnsClick"/>
                 </Grid>
                 <TextBlock x:Name="DnsAnswer" Style="{StaticResource CodeReading}" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
+                    <Button x:Name="DnsLabEntry" Content="测试与抓包…" Style="{StaticResource CutButton}" Click="OpenDnsLab"
+                            AutomationProperties.HelpText="仅本地隔离 DNS 自测，无需连接，不抓系统流量。"/>
                     <TextBlock Text="解析设置"/>
                     <TextBlock x:Name="Diagnostics" Style="{StaticResource CodeReading}"/>
                   </StackPanel>
@@ -759,6 +761,41 @@
                 <Button Content="本机覆写" Tag="local" Click="SettingsSection" Style="{StaticResource CutButton}"/>
               </StackPanel>
               <Button Content="×" AutomationProperties.Name="返回总览" Tag="overview" Click="Jump" HorizontalAlignment="Right"/>
+            </Grid>
+            <Grid ColumnSpacing="16" RowSpacing="8">
+              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <Border x:Name="BasicFeatures" Style="{StaticResource Record}">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="// BASIC" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource PoliciesInk}"/>
+                  <TextBlock x:Name="BasicTitle" Text="普通功能" Style="{StaticResource Section}" Foreground="{ThemeResource PoliciesInk}"/>
+                  <TextBlock Text="规则、全局、直连决定流量怎么走，不会开启接管或切换 DNS。" Style="{StaticResource Caption}"/>
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button Content="配置文件" Tag="profiles" Click="Jump" Style="{StaticResource CutButton}"/>
+                    <Button Content="订阅" Tag="subscriptions" Click="Jump" Style="{StaticResource CutButton}"/>
+                    <Button Content="节点" Tag="nodes" Click="Jump" Style="{StaticResource CutButton}"/>
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button x:Name="RoutingEntry" Content="路由模式与策略" Tag="policies" Click="Jump" Style="{StaticResource CutButton}"/>
+                    <Button Content="规则" Tag="rules" Click="Jump" Style="{StaticResource CutButton}"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+              <Border x:Name="EnhancedFeatures" Style="{StaticResource Record}">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="// ENHANCED" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource DiagnosticsInk}"/>
+                  <TextBlock x:Name="EnhancedTitle" Text="增强功能" Style="{StaticResource Section}" Foreground="{ThemeResource DiagnosticsInk}"/>
+                  <TextBlock Text="TUN 决定接管范围。增强 DNS 单独设置：Fake-IP 分配映射地址，Redir-Host 返回解析地址。" Style="{StaticResource Caption}"/>
+                  <Button Content="{Binding Content, ElementName=QuickTun}" IsEnabled="{Binding IsEnabled, ElementName=QuickTun}"
+                          Style="{StaticResource CutButton}" Click="ToggleTun"/>
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button Content="增强 DNS" Tag="local" Click="SettingsSection" Style="{StaticResource CutButton}"/>
+                    <Button Content="TUN 与嗅探" Tag="overrides" Click="SettingsSection" Style="{StaticResource CutButton}"/>
+                  </StackPanel>
+                  <Button x:Name="SettingsLabEntry" Content="测试与抓包…" Style="{StaticResource CutButton}" Click="OpenDnsLab"
+                          AutomationProperties.HelpText="仅本地隔离 DNS 自测，无需连接，不抓系统流量。"/>
+                </StackPanel>
+              </Border>
             </Grid>
             <Border x:Name="AppearancePanel" Style="{StaticResource Module}">
               <StackPanel Spacing="10">

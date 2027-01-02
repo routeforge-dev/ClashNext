@@ -710,6 +710,7 @@ public sealed partial class MainWindow
         if (Directory.Exists(directory)) throw new InvalidDataException("Certificate fixture is not isolated");
         OpenPage(5);
         Surface.UpdateLayout();
+        ScrollTo(CertificatePanel);
         try
         {
             if (CertificateChange.Visibility != Visibility.Collapsed || CertificateFingerprint.Text.Length != 0)
@@ -1858,6 +1859,8 @@ public sealed partial class MainWindow
                 "sync-destination" or "preference-remote" => "isolated_profile_sync",
                 "backup-document" or "preference-document" or "preference-reselect" => "isolated_profile_file",
                 "override-protocols" => "offline_settings_preview",
+                "feature-groups" => "unconfigured",
+                "dns-lab-redir" or "dns-lab-capture" => "isolated_dns_self_test",
                 "overview-empty" or "navigation-empty" or "flyout-empty" or "node-conversion-entry" or "node-conversion-empty" => "unconfigured",
                 _ => "live_runtime" } }));
         if (!visible) throw new InvalidDataException($"Clipped or missing content in {name}");

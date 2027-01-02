@@ -1340,6 +1340,7 @@ public sealed partial class MainWindow
             AssertInk(PageLabel.Foreground, Heading.Foreground, PageLabel.Text);
             if (id == "policies") await Capture(Surface, "navigation-empty", theme, commit, directory);
             if (id == "subscriptions") await ExerciseEmptyNodeConversion(theme, commit, output);
+            if (id == "dns") await ExerciseDnsLab(theme, commit, output);
             await ActivateReading(destinations["overview"]);
         }
         tray.ShowAtTray();

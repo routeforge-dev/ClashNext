@@ -24,7 +24,11 @@ In **连接 → 请求摘要**, choose **本次开启** and confirm to observe n
 
 In **高级功能 → DNS 查询与 Fake-IP 池**, select **下次连接时启用配置中的 DNS 监听（仅回环）** before connecting to use profile DNS with the local proxy. This opens the profile’s loopback UDP/TCP DNS listener for that session only; it does not change Windows DNS settings. The profile must enable DNS and its listen port must be available. Wintun uses its own resolver without this listener. Without a resolver the connected client reports DNS unavailable, separately from a stopped runtime.
 
-Query **A** or **AAAA** for real addresses under the current DNS policy. **Fake-IP 反查** only looks up an existing mapping in this session, not a PTR record. Diagnostics never allocate Fake-IPs, contact a user-supplied resolver or fall back to Windows DNS.
+Query **A** or **AAAA** for real addresses under the current DNS policy. **Fake-IP 反查** only looks up an existing mapping in this session, not a PTR record. These live queries never allocate Fake-IPs, contact a user-supplied resolver or fall back to Windows DNS.
+
+In **设置**, **普通功能 → 路由模式与策略** controls how traffic is routed. **增强功能** separates TUN takeover from **增强 DNS**: Fake-IP allocates a mapped address, while Redir-Host returns the resolved address. Switching route mode does not grant takeover or change DNS.
+
+Open **测试与抓包** from **DNS** or **设置 → 增强功能**, even without a profile or connection. Choose Redir-Host or Fake-IP and press **开始测试**. This runs a local DNS exchange in an isolated TUN engine, not a check of your profile, system DNS or actual exit. It does not connect to the Internet or change settings. To keep the two test packets in memory, check **仅抓取本次自测的 DNS 请求与响应** before that run. **导出 PCAP…** creates a new file in the local folder you choose, never overwriting a file. Clearing, switching modes, starting another test or closing the dialog discards the previous capture.
 
 **临时切换** in the policy view, bottom bar and tray changes only the current session. Choose **保存并应用** in the policy view or **保存当前模式** in either shortcut to keep the mode for future connections across profiles. The saved preference and running mode are shown separately. While disconnected, **保存模式** takes effect on the next connection and **恢复跟随订阅** removes only the mode preference. None of these actions edits the subscription or grants system proxy or TUN access.
 
