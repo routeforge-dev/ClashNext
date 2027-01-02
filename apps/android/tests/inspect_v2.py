@@ -1310,6 +1310,12 @@ def exercise_dns(scope):
     fixture.click('返回工具')
     fixture.click('测试')
     fixture.app('离线路由模拟')
+    # Read status on the actual service or Mixed listener; no endpoint is ever entered here.
+    fixture.click('主动连通性', scroll=True)
+    fixture.app(scope + ' / 主动测试')
+    fixture.app('直连测试不经过代理节点。')
+    fixture.click('关闭测试', scroll=True)
+    print('Active measurement UI: ' + scope + ' session status verified before consent', flush=True)
     fixture.click('开启定期测速', scroll=True)
     fixture.app('仅为本次' + scope + '连接开启定期测速', scroll=True)
     fixture.click('取消测速', scroll=True)
@@ -1598,6 +1604,17 @@ def exercise_tun_capture():
         safe = re.search(r'fixture=([A-Za-z]+:TunCaptureInstrumentation.kt:\d+)', result)
         raise RuntimeError('Private TUN inspector failed: ' + (safe[1] if safe else 'no result'))
     print('TUN capture JNI/UI: review, cancellation, scoped RAW headers, stale revision, revoke and exclusive save passed', flush=True)
+
+
+def exercise_measurements():
+    # The protected window, private addresses and native replies stay in the test process.
+    result = subprocess.check_output(['adb', '-e', 'shell', 'am', 'instrument', '-w', '-r', '-e', 'measurementUi', '1',
+                                      fixture.PACKAGE + '.test/' + fixture.NAMESPACE + '.FixtureInstrumentation'],
+                                     text=True, timeout=75)
+    if 'INSTRUMENTATION_RESULT: measurements=verified' not in result or 'INSTRUMENTATION_CODE: -1' not in result:
+        safe = re.search(r'fixture=([A-Za-z]+:MeasurementInstrumentation.kt:\d+)', result)
+        raise RuntimeError('Private measurement inspector failed: ' + (safe[1] if safe else 'no result'))
+    print('Measurements JNI/UI: Mixed and TUN review, live progress, in-flight cancellation, stale denial and redacted report verified', flush=True)
 
 
 def exercise_daily_large_text():
@@ -1921,6 +1938,7 @@ def main():
     adb('shell', 'pm', 'grant', fixture.PACKAGE, 'android.permission.POST_NOTIFICATIONS')
     exercise_empty_home()
     exercise_tun_capture()
+    exercise_measurements()
     exercise_daily_large_text()
     base, rules = fixture.FIXTURE.split('\nrules: ', 1)
     profile = "hosts: {v4.example: '192.0.2.44'}\n" + base + '\nrules:\n' + ''.join(

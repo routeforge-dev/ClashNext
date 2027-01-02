@@ -21,12 +21,14 @@ class FixtureInstrumentation : Instrumentation() {
     private lateinit var filename: String
     private var dailyUi = false
     private var tunUi = false
+    private var measurementUi = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         dailyUi = arguments?.getString("dailyUi") == "1"
         tunUi = arguments?.getString("tunUi") == "1"
-        if (!dailyUi && !tunUi) payload = Base64.decode(requireNotNull(arguments?.getString("fixture")), Base64.DEFAULT)
+        measurementUi = arguments?.getString("measurementUi") == "1"
+        if (!dailyUi && !tunUi && !measurementUi) payload = Base64.decode(requireNotNull(arguments?.getString("fixture")), Base64.DEFAULT)
         filename = if (arguments?.getString("candidate") == "1") "instrument-next.yaml" else "inspector-smoke.yaml"
         start()
     }
@@ -2045,6 +2047,11 @@ class FixtureInstrumentation : Instrumentation() {
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         try {
+            if (measurementUi) {
+                exerciseMeasurements()
+                finish(Activity.RESULT_OK, Bundle().apply { putString("measurements", "verified") })
+                return
+            }
             if (tunUi) {
                 exerciseTunCapture()
                 finish(Activity.RESULT_OK, Bundle().apply { putString("tun", "headers") })
@@ -2198,7 +2205,7 @@ class FixtureInstrumentation : Instrumentation() {
         } catch (e: Exception) {
             val frame = e.stackTrace.firstOrNull { it.fileName in listOf("FixtureInstrumentation.kt", "SubscriptionInstrumentation.kt",
                 "NodeListInstrumentation.kt", "SyncInstrumentation.kt", "DailyInstrumentation.kt", "DnsLabInstrumentation.kt",
-                "TunCaptureInstrumentation.kt") }
+                "TunCaptureInstrumentation.kt", "MeasurementInstrumentation.kt") }
             finish(Activity.RESULT_CANCELED, Bundle().apply {
                 putString("fixture", "${e.javaClass.simpleName}:${frame?.fileName}:${frame?.lineNumber}")
                 if (dailyUi) {

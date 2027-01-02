@@ -336,6 +336,15 @@ JNIEXPORT jbyteArray JNICALL METHOD(network)(JNIEnv *env, jobject self, jlong h,
     release(env, command);
     return result(env, json);
 }
+JNIEXPORT jbyteArray JNICALL METHOD(measurements)(JNIEnv *env, jobject self, jlong h, jboolean local, jbyteArray request) {
+    if (!h) return NULL;
+    Bytes command = borrow(env, request, 4096);
+    if (!command.ptr) return NULL;
+    char *json = local ? cn_runtime_measurements_json((CNRuntimeHandle *)(intptr_t)h, command.ptr, command.len)
+                       : cn_tun_measurements_json((CNTunHandle)h, command.ptr, command.len);
+    release(env, command);
+    return result(env, json);
+}
 JNIEXPORT jint JNICALL METHOD(setRequestCapture)(JNIEnv *env, jobject self, jlong h, jboolean enabled) {
     return cn_tun_set_request_capture((CNTunHandle)h, enabled ? 1u : 0u);
 }

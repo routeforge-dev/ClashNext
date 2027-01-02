@@ -171,7 +171,7 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
         val takeover = snapshot.optJSONObject("takeover") ?: return null
         if (takeover.opt("tun_active") != !local || (local && takeover.opt("proxy_listening") != true)) return null
         val cached = network
-        if (cached != null && cached.matches(takeover, probes)) return cached
+        if (cached != null && Tunnel.state.value.network === cached && cached.matches(takeover, probes)) return cached
         network = NetworkControls.read(nativeHandle, local)?.takeIf { it.matches(takeover, probes) }
         return network
     }
@@ -216,6 +216,16 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
         if (!isLiveTun() && request.opt("op") != "clear") return null
         val bytes = request.toString().encodeToByteArray()
         return try { NativeProfile.tunCapture(nativeHandle, bytes) } finally { bytes.fill(0) }
+    }
+
+    // A stale ticket can only discard its own batch. Never use a replacement handle or
+    // put the private status (including the engine revision) on the public state flow.
+    @Synchronized fun measurements(ticket: NetworkControls, request: JSONObject): ByteArray? {
+        if (stopping || nativeHandle == 0L || Tunnel.session !== this) return null
+        Tunnel.expireSnapshot()
+        if (request.opt("op") != "clear" && measurementTicket(Tunnel.state.value) !== ticket) return null
+        val input = request.toString().encodeToByteArray()
+        return try { NativeProfile.measurements(nativeHandle, local, input) } finally { input.fill(0) }
     }
 
     suspend fun clearDnsCache(): Boolean = withContext(Dispatchers.IO) {

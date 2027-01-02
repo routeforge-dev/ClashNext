@@ -175,15 +175,17 @@ class MainActivity : ComponentActivity() {
                             Tunnel.reject("VPN 授权不可用，请重试。")
                         }
                     }
-                }, share = { report ->
-                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT, report), "分享脱敏诊断"))
-                })
+                }, share = { report -> shareRedacted(report) })
             }
         }
     }
 }
 
+
+internal fun android.content.Context.shareRedacted(report: String) {
+    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+        .putExtra(Intent.EXTRA_TEXT, report), "分享脱敏诊断"))
+}
 
 private val applicationTypography = Typography().run {
     val family = FontFamily(Font(R.font.hytangmeiren55w))
@@ -528,7 +530,7 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                         Page.More -> when (menu) {
                             Menu.Tools -> Panel("工具目录", "TOOLS", TitleInk.Diagnostics) {
                                 Action("测试", Modifier.fillMaxWidth()) { menu = Menu.Tests }
-                                Reading("路由模拟、DNS 自测和自动组测速。")
+                                Reading("主动连通性、批量测速、路径与规则命中、DNS 自测和定期测速。")
                                 HorizontalDivider()
                                 Action("抓包", Modifier.fillMaxWidth()) { menu = Menu.Capture }
                                 Reading("当前 TUN 固定包头或独立样例，按次授权。")
@@ -538,11 +540,27 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                             }
                             Menu.Tests -> {
                                 Estimate(inspector)
-                                Panel("解析测试", "DNS TEST", TitleInk.Dns) {
-                                    Reading("不联网，不采集包。可比较 Redir-Host 和 Fake-IP。")
-                                    DnsLabEntry(capture = false)
+                                Panel("连通性与解析测试", "CONNECTIVITY & DNS", TitleInk.Dns) {
+                                    Reading(when {
+                                        vpn.network?.guard == KernelGuard.Blocked -> "内核阻断了主动测试。可运行离线 DNS 自测。"
+                                        session?.measurementTicket(vpn) == null -> "本地端口或 VPN 就绪后可主动测试。DNS 自测无需连接。"
+                                        else -> "主动测试单个或全部节点，按次确认。DNS 自测离线比较 Redir-Host 和 Fake-IP。"
+                                    })
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Box(Modifier.weight(1f)) { MeasurementEntry(vpn) }
+                                        Box(Modifier.weight(1f)) { DnsLabEntry(capture = false) }
+                                    }
                                 }
                                 Panel("自动组测速", "SPEED TEST", TitleInk.Nodes) { ProbeControls(vpn) }
+                                Panel("路径与规则命中", "PATH & RULES", TitleInk.Trace) {
+                                    Reading(if (caps?.pathProbe == true) "在节点详情查看已采样的逐跳路径。"
+                                        else "当前没有可用的系统逐跳探测权限。可在请求中点选活动连接，查看实际转发链路；离线路由模拟只做规则估算。")
+                                    Action("查看节点路径", Modifier.fillMaxWidth(), vpn.snapshot != null) {
+                                        section = PolicySection.Nodes; page = Page.Policy
+                                    }
+                                    Action("查看活动连接链路", Modifier.fillMaxWidth(), vpn.snapshot != null) { navigate(Page.Connections) }
+                                    Action("查看规则与命中", Modifier.fillMaxWidth()) { section = PolicySection.Rules; page = Page.Policy }
+                                }
                             }
                             Menu.Capture -> CaptureTools(vpn)
                             Menu.Diagnostics -> Panel("脱敏诊断", "REDACTED DIAGNOSTICS", TitleInk.Diagnostics) {
