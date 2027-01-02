@@ -342,13 +342,17 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
                     score = caption(region, fill, label, 14)
                     # These same-width actions occupy the identical position on
                     # different pages. A coarse glyph mask alone matches both.
-                    if label in ('开始测试', '抓取样例'):
-                        other = '抓取样例' if label == '开始测试' else '开始测试'
-                        try:
-                            other_score = caption(region, fill, other, 14)
-                        except AssertionError:
-                            other_score = 0
-                        assert score > other_score, f'wrong action: {label} vs {other}'
+                    for group in [('开始测试', '抓取样例'), ('检查出口', '审阅测试', '清空结果')]:
+                        if label not in group:
+                            continue
+                        for other in group:
+                            if other == label:
+                                continue
+                            try:
+                                other_score = caption(region, fill, other, 14)
+                            except AssertionError:
+                                other_score = 0
+                            assert score > other_score, f'wrong action: {label} vs {other}'
                 except AssertionError as error:
                     candidates.append((y, str(error)))
                     continue
@@ -582,8 +586,15 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
             click('停止测试', primary=True)
             assert not peer.recv(1), 'manual test left the HTTP request open'
         click('清空结果')
-        capture(scratch / 'manual-cleared', lambda im: button(im, left, '审阅测试', disabled=True)
-                and not button(im, left, '清空结果') and not button(im, left, '停止测试', primary=True))
+        def cleared(im):
+            review = button(im, left, '审阅测试', disabled=True)
+            if not review or not button(im, left, '检查出口', above=review):
+                return False
+            # The cleared status is a separate row, not merely a disabled action.
+            if button(im, left, '清空结果') or button(im, left, '停止测试', primary=True):
+                return False
+            return not button(im, left, '脱敏报告', below=review)
+        capture(scratch / 'manual-cleared', cleared)
         print('MEASUREMENTS_LINUX_X11 review=cancel-confirm start=loopback stop=peer-eof clear=passed')
 
     def exercise_network(home, scratch):
