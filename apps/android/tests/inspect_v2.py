@@ -2448,7 +2448,9 @@ def main():
             app('断开 VPN')
             capture_heading(f'title-360-{entry}-dark', 456, True)
         click('追踪其他地址', scroll=True)
+        app('路由追踪')
         app('离线路由模拟')
+        app('域名或 IP')
         click('返回首页')
     finally:
         if previous_font == 'null':

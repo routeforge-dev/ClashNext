@@ -289,6 +289,7 @@ private enum class Page(val tab: String, val title: String, val icon: MobileIcon
 private enum class Menu(val title: String, val icon: MobileIcon, val parent: Menu? = null) {
     Tools("工具", MobileIcon.Tools),
     Tests("测试", MobileIcon.Tools, Tools),
+    RouteTest("路由追踪", MobileIcon.Policies),
     Capture("抓包", MobileIcon.Requests, Tools),
     Diagnostics("诊断", MobileIcon.Tools, Tools),
     Settings("设置", MobileIcon.Settings),
@@ -411,7 +412,7 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                         Console(inspector, vpn, homeScroll, connect, { session?.let(Tunnel::stop) }, command,
                             openProfile = { navigate(Page.Profile) }, openPolicy = { section = it; page = Page.Policy },
                             openRequests = { navigate(Page.Connections) }, openSubscriptions = { showSubscriptions = true; page = Page.Profile },
-                            tools = { openMenu(Menu.Tests) }, wide = maxWidth >= 900.dp)
+                            tools = { openMenu(Menu.RouteTest) }, wide = maxWidth >= 900.dp)
                     }
                 } else if (page == Page.Policy) {
                     val grid = preferredGrid ?: (LocalDensity.current.fontScale <= 1.2f)
@@ -540,6 +541,10 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                                 HorizontalDivider()
                                 Action("诊断", Modifier.fillMaxWidth()) { menu = Menu.Diagnostics }
                                 Reading("查看和分享脱敏的运行统计。")
+                            }
+                            Menu.RouteTest -> {
+                                Estimate(inspector)
+                                Action("查看全部测试", Modifier.fillMaxWidth()) { menu = Menu.Tests }
                             }
                             Menu.Tests -> {
                                 Panel("连通性与解析测试", "CONNECTIVITY & DNS", TitleInk.Dns) {
