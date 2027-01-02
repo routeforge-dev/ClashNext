@@ -1921,6 +1921,34 @@ pub(crate) fn authenticated_http_request(
     ))?
 }
 
+pub(crate) enum Exclusion {
+    Review(String),
+    Removed(u64),
+}
+
+/// Only narrow an existing session. Do not expose controller messages, raw hosts
+/// or the authorization ticket in an interactive terminal.
+pub(crate) fn exclude_host(endpoint: &str, secret: &str, raw: &str, expected: Option<&str>) -> Result<Exclusion, &'static str> {
+    let unavailable = "exclusion unavailable or review changed";
+    if raw.len() > 256 { return Err("invalid host input"); }
+    let host = cn_dataplane::mitm::normalize_mitm_pattern(raw).map_err(|_| "invalid host input")?;
+    if host.contains('*') { return Err("one exact host required"); }
+    let request = match expected {
+        None => json!({"op":"preview","host":host}),
+        Some(revision) if network_revision(revision) => json!({"op":"exclude","host":host,"revision":revision}),
+        _ => return Err(unavailable),
+    };
+    let (code, reply) = authenticated_http_request(endpoint, secret, "POST", "/v2/mitm/exclude", Some(&request))
+        .map_err(|_| unavailable)?;
+    match (code, expected, reply["status"].as_str()) {
+        (200, None, Some("preview")) if reply["lifetime_seconds"] == 60 => reply["revision"].as_str()
+            .filter(|v| network_revision(v)).map(|v| Exclusion::Review(v.to_owned())).ok_or(unavailable),
+        (200, Some(_), Some("excluded")) => reply["excluded_count"].as_u64().filter(|v| (1..=1024).contains(v))
+            .map(Exclusion::Removed).ok_or(unavailable),
+        _ => Err(unavailable),
+    }
+}
+
 fn settings_controller(client: &LiveClient) -> Result<(SocketAddr, &str), String> {
     match client {
         LiveClient::HttpController { addr, secret: Some(secret) }
