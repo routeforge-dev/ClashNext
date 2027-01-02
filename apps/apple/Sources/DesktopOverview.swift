@@ -446,9 +446,7 @@ struct DesktopSettings: View {
         }
         switch section {
         case 0:
-            TakeoverSettingsPlane(store: store)
-            RuntimeOverridePlane(store: store)
-            RuntimePreferencesPlane(store: store)
+            NetworkPreferencesMenu(store: store)
             TakeoverControlPlaneView(store: store)
         case 1:
             InstrumentPlane {

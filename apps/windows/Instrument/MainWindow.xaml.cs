@@ -313,6 +313,7 @@ public sealed partial class MainWindow : Window
     private async Task EndSession(bool unexpected)
     {
         ClearRequests();
+        LeaveTunCapture();
         runtime.Dispose(); hadRuntime = false; Route.Text = "等待查询";
         connectionFailure = unexpected ? "本地内核已退出。" : null;
         SelectionNote.Text = "";
@@ -450,6 +451,8 @@ public sealed partial class MainWindow : Window
             if (guard.Active) guard.VerifyOwnership(runtime);
             var next = runtime.Running ? await runtime.Snapshot() : null;
             if (session == runtime.SessionId) AdoptSample(runtime.Running ? next : null);
+            if (session == runtime.SessionId && tunCapture is { Recording: true, Busy: false })
+                await RunTunCapture("status");
         }
         catch
         {
@@ -610,6 +613,7 @@ public sealed partial class MainWindow : Window
         BackupUndo.IsEnabled = BackupRestore.IsEnabled && previousBackup != null;
         PaintPreferenceChoices();
         PaintPeriodicHealth();
+        PaintTunCapture();
         LocalModules.IsEnabled = EditCopy.IsEnabled && profilePath != null && Format(profilePath) == "clash" && ruleStore == null;
         PaintRewriteControls();
         RecoverProxy.Visibility = Show(pending);
@@ -914,10 +918,12 @@ public sealed partial class MainWindow : Window
             PaintPath(TraceStrip, node?["path"]);
         }
     });
-    private void ShowTray(object sender, RoutedEventArgs e) { CloseNodeConversion(); AppWindow.Hide(); tray.ShowAtTray(); }
+    private void ShowTray(object sender, RoutedEventArgs e) { CloseNodeConversion(); CloseDnsLab(); LeaveTunCapture(); AppWindow.Hide(); tray.ShowAtTray(); }
     internal async Task Quit()
     {
         CloseNodeConversion();
+        CloseDnsLab();
+        LeaveTunCapture();
         if (busy || quitting) return;
         await Action(async () =>
         {

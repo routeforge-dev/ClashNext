@@ -46,6 +46,20 @@ whitespace, at most 8192 UTF-8 bytes. The library rejects file-backed maps
 and more than 256 enabled rewrite rules. Neither action changes the library,
 starts a request, enables interception or grants access to files.
 
+### Session-scoped TUN header capture
+
+A host must explicitly enable `--allow-tun-capture` on its authenticated loopback HTTP controller. A profile secret or request observation setting alone never grants capture. A Mixed listener without an attached userspace TUN reports unavailable. No command opens an interface, installs routes or starts a VPN. Use only with traffic you control and are authorized to record.
+
+Run `cn capture live --http-controller ADDR --secret TOKEN status` to obtain the idle revision. Replace `status` with `start --peer IP --port PORT --protocol tcp|udp --direction in|out|both --revision IDLE_REV` to authorize one peer endpoint for at most 60 seconds or 256 packets. Out means from the host into the engine; in means the return path. Use the **new** revision with `stop --revision REV`, `export --revision REV --output NEW_FILE` and `clear --revision REV`. Stop or reach the limit before export; an empty recording cannot be exported. Clear discards the recording and invalidates the revision. A new engine, network-context change, policy reload, memory pressure, disconnect or fault revokes the old recording. Capture is best-effort; contention can drop samples, never delay forwarding.
+
+The private host API `cn_tun_capture_json(handle, request, len)` and authenticated `POST /v2/tun-capture` accept the same JSON object (up to 512 bytes, `op` plus the fields named above except `output`). Status returns `idle`, `recording` or `stopped`, with `revision`, `packets` and optional stop `reason`. Export returns private `pcap_hex`. Never log it or include it in a regular snapshot. PCAP contains fixed IPv4/IPv6 and TCP/UDP headers with original wire lengths, not packet bodies. IP options, fragments and IPv6 extensions are skipped; TCP options are omitted. Addresses and ports are sensitive; only save a new file in a private directory. This is not TLS interception or whole-device recording.
+
+### Isolated DNS test and packet capture
+
+`cn_dns_lab_json(mode, capture)` is a blocking worker call. Mode `0` tests Redir-Host, `1` tests Fake-IP; capture is `0` or `1`, never inherited. Free non-null results with `cn_json_free`. Reject other values. The test reads no profile and uses no live session. Its two IPv4 UDP packets are the actual test engine's input and output, not an HTTP summary or system interface trace.
+
+Success returns `status: ok`, `mode`, `address`, `elapsed_us`, `packets`. With explicit capture, `packets` is 2 and private `pcap_hex` encodes PCAP 2.4, little endian, microseconds, LINKTYPE_RAW (101). Otherwise the count is zero and the field is absent. On failure never offer an export. Do not log packet bytes, include them in telemetry or silently overwrite a file. `cn test dns --mode redir-host` never captures; `cn capture sample --mode fake-ip --output NEW_FILE` opts in once for an isolated sample. The WinUI child protocol may request bytes via a redirected pipe only.
+
 ### Offline node lists
 
 For files, `cn sub convert --preview` returns counts and a private `revision`. Repeat the same conversion with `--expect-revision REV --output NEW_FILE` to confirm. The CLI checks the ordered file contents (including filtered entries), input and output formats, both patterns, sort and deduplication settings, and the rendered document. A mismatch writes nothing. File names are not identities. Direct `--output` without a revision still accepts the current inputs. Do not interchange this revision with a private `cn sub render` request revision.

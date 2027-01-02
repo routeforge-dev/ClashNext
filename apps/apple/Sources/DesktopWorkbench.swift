@@ -81,6 +81,8 @@ extension WorkbenchSection {
         case .subscriptions: "subscriptions"
         case .nodes: "nodes"
         case .advanced: "trace"
+        case .test: "test"
+        case .capture: "capture"
         case .speed: "speed"
         case .diagnostics: "diag"
         case .settings: "settings"
@@ -110,18 +112,37 @@ extension WorkbenchSection {
         // to open the consent, review or revocation UI.
         var pages: [Self] = [.overview, .connections]
         if store.snapshot?.capabilities?.traffic_history != false { pages.append(.traffic) }
-        pages += [.policies, .rules, .dns]
+        pages += [.policies, .nodes, .rules, .profiles, .subscriptions, .dns]
         if store.localModules != nil && store.offlineForEditing { pages.append(.modules) }
         if store.localRewriteSession != nil { pages.append(.rewrite) }
         #if CN_NATIVE_SCRIPTS
         pages.append(.scripts)
         #endif
-        pages += [.mitm, .profiles, .subscriptions, .nodes, .advanced, .speed, .diagnostics, .settings]
+        pages += [.mitm, .test, .capture, .diagnostics, .advanced, .speed, .settings]
         return pages
     }
 
+    var group: String {
+        switch self {
+        case .overview, .connections, .traffic: "连接与观测"
+        case .policies, .nodes, .rules: "路由"
+        case .test, .capture, .diagnostics, .advanced, .speed: "工具"
+        case .profiles, .subscriptions: "配置与订阅"
+        case .dns, .modules, .rewrite, .scripts, .mitm: "网络增强"
+        case .settings: "偏好"
+        }
+    }
+
+    var image: Image {
+        switch self {
+        case .test: Image(systemName: "checklist")
+        case .capture: Image(systemName: "arrow.up.arrow.down.square")
+        default: Image("route-" + route)
+        }
+    }
+
     func icon(_ size: CGFloat) -> some View {
-        Image("route-" + route).resizable().frame(width: size, height: size).accessibilityHidden(true)
+        image.resizable().frame(width: size, height: size).accessibilityHidden(true)
     }
 }
 
@@ -216,10 +237,13 @@ struct DesktopWorkbenchView: View {
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).keyboardShortcut("o", modifiers: .command)
                     .disabled(!store.canImportProfile).accessibilityIdentifier("header-open-profile-button").accessibilityLabel("打开配置")
-                let firstEnhancement = pages.first { [.modules, .rewrite, .scripts, .mitm].contains($0) }
-                ForEach(pages) { page in
-                    if !compact && (page == firstEnhancement || [.overview, .policies, .profiles, .advanced, .settings].contains(page)) {
-                        InstrumentRule().padding(.vertical, 4)
+                ForEach(pages.indices, id: \.self) { index in
+                    let page = pages[index]
+                    if !compact && (index == 0 || page.group != pages[index - 1].group) {
+                        InstrumentRule()
+                        Text(page.group).font(InstrumentType.fixed(11, weight: .semibold))
+                            .foregroundStyle(palette.inkSecondary).accessibilityAddTraits(.isHeader)
+                            .padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 10)
                     }
                     let selected = page == store.selectedSection
                     Button { store.selectedSection = page } label: {
@@ -247,6 +271,8 @@ struct DesktopWorkbenchView: View {
         case .policies: DesktopPolicies(store: store)
         case .rules: DesktopRules(store: store)
         case .nodes: DesktopNodes(store: store)
+        case .test: NetworkTestPage(store: store)
+        case .capture: PacketCapturePage(store: store)
         case .speed: DesktopSpeed(store: store)
         case .connections: LiveConnectionsPlaneView(store: store, paneHeight: width >= 900 ? max(288, height - 176) : nil)
         case .traffic:
@@ -257,8 +283,7 @@ struct DesktopWorkbenchView: View {
             ProfileDiffPlaneView(store: store, onOpenDiffFile: onOpenDiffFile)
         case .advanced: RouteTracePlaneView(store: store)
         case .dns:
-            DNSMatrix(store: store)
-            DNSDiagnosticsPlane(store: store)
+            DNSPage(store: store)
         case .diagnostics:
             DoctorDiagnosticsPlaneView(store: store, onExportDiagnostics: onExportDiagnostics)
             RuntimeSummaryCard(store: store)
@@ -332,7 +357,7 @@ private struct DesktopDock: View {
             if width >= 640 && width <= 1100 { Spacer(minLength: 0) }
             HStack(spacing: 4) {
                 if width > 1100 { legend("TOOLS", "工具") }
-                tool(.advanced); tool(.speed); tool(.diagnostics); tool(.dns)
+                tool(.test); tool(.capture); tool(.diagnostics); tool(.advanced)
             }.fixedSize()
             if width >= 640 { Spacer(minLength: 0) }
             let traffic = store.snapshot?.traffic
@@ -374,7 +399,7 @@ private struct DesktopDock: View {
         let active = page == store.selectedSection
         return Button { store.selectedSection = page } label: {
             HStack(spacing: 4) {
-                Text(page == .dns ? "D" : String(page.desktopTitle.prefix(1)))
+                Text(String(page.desktopTitle.prefix(1)))
                     .frame(width: 24, height: 24).overlay(Rectangle().strokeBorder()).accessibilityHidden(true)
                 if width > 940 { Text(page.desktopTitle) }
             }.font(InstrumentType.fixed(12)).padding(.horizontal, 6).frame(minHeight: 36)

@@ -253,8 +253,7 @@ def exercise(binary, out, theme, rollover):
             # slate, never take its policy's colour on the measured exit dial.
             capture(window, out, theme, 'closed-exits', lambda p: p[7] > 8000 and max(p[:7]) < 1000, prefix=prefix)
             capture(window, out, theme, 'policy-wheel', lambda p: min(p) > 50, prefix=prefix)
-            # Traffic, DNS and Rules are fixed destinations in the first two
-            # groups. Visit DNS between the ledgers so no previous frame can pass.
+            # Visit DNS between the ledgers so no previous frame can pass.
             daily = capture(window, out, theme, 'daily-traffic', lambda p: p[0] > 150 and p[3] > 30
                             and sum(n > 40 for n in p) >= 4, 180, prefix=prefix)
             sample = json.loads(ledger.read_bytes())
@@ -267,7 +266,7 @@ def exercise(binary, out, theme, rollover):
             exercise_bars(window, out, theme, daily, previous, prefix)
             if rollover:
                 return
-            capture(window, out, theme, 'dns-matrix', lambda p: p[5] < 30 and sum(n >= 40 for n in p) == 7, 309)
+            capture(window, out, theme, 'dns-matrix', lambda p: p[5] < 30 and sum(n >= 40 for n in p) == 7, 447)
             # Every policy must have a nonempty hit bar, not just a legend key.
             capture(window, out, theme, 'rule-distribution', lambda p: min(p) > 200, 269)
             # The two unambiguous claims get mint/violet strips, the relay
@@ -281,7 +280,7 @@ def exercise(binary, out, theme, rollover):
                 assert pixels(im, (x - 10, 90, x + 10, 113), '161616', 48) > 18, f'{theme}: missing node icon at {x}'
                 assert pixels(im, (x - 12, 115, x + 12, 133), '161616', 64) > 12, f'{theme}: missing node label at {x}'
                 return im
-            node_view('node-grid', 216, lambda p: min(p[4], p[5], p[7]) > 400 and p[2] < 100, 438)
+            node_view('node-grid', 216, lambda p: min(p[4], p[5], p[7]) > 400 and p[2] < 100, 309)
             def select_view(x):
                 subprocess.run(['xdotool', 'mousemove', '--window', window, str(x), '105', 'click', '1',
                                 'mousemove', '--window', window, '125', '50'], check=True)

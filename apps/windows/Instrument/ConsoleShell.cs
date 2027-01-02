@@ -14,14 +14,17 @@ public sealed partial class MainWindow
 {
     // The six original indices are also used by tray commands and keyboard smoke flows.
     private static readonly string[] LegacyPages = ["overview", "policies", "requests", "profiles", "advanced", "settings"];
+    private static readonly string[] PageGroups = ["连接与观测", "路由", "配置与订阅", "网络增强", "工具", "偏好"];
+    private readonly List<TextBlock> navGroups = new();
     private static readonly (string Id, string Title, string English, int Group)[] Pages =
     [
         ("overview", "总览", "OVERVIEW", 0), ("requests", "请求", "REQUESTS", 0), ("traffic", "流量", "TRAFFIC", 0),
-        ("policies", "策略", "POLICIES", 1), ("rules", "规则", "RULES", 1), ("dns", "DNS", "DNS", 1),
-        ("modules", "模块", "MODULES", 2), ("rewrite", "改写", "REWRITE", 2), ("mitm", "MITM", "MITM", 2),
-        ("profiles", "配置文件", "PROFILES", 3), ("subscriptions", "订阅", "SUBSCRIPTIONS", 3), ("nodes", "节点", "NODES", 3),
-        ("trace", "追踪", "TRACE", 4), ("speed", "测速", "SPEED TEST", 4), ("diag", "诊断", "DIAGNOSTICS", 4),
-        ("advanced", "高级功能", "ADVANCED", 4), ("settings", "设置", "SETTINGS", 5)
+        ("policies", "策略", "POLICIES", 1), ("rules", "规则", "RULES", 1), ("nodes", "节点", "NODES", 1),
+        ("profiles", "配置文件", "PROFILES", 2), ("subscriptions", "订阅", "SUBSCRIPTIONS", 2),
+        ("dns", "DNS", "DNS", 3), ("modules", "模块", "MODULES", 3), ("rewrite", "改写", "REWRITE", 3),
+        ("mitm", "MITM", "MITM", 3), ("advanced", "高级功能", "ADVANCED", 3),
+        ("test", "测试", "TEST", 4), ("capture", "抓包", "CAPTURE", 4), ("diag", "诊断", "DIAGNOSTICS", 4),
+        ("trace", "追踪", "TRACE", 4), ("speed", "测速", "SPEED TEST", 4), ("settings", "设置", "SETTINGS", 5)
     ];
     private readonly Dictionary<string, RadioButton> destinations = new();
     private readonly Dictionary<string, (TextBlock Value, Button Button)> wingValues = new();
@@ -82,8 +85,15 @@ public sealed partial class MainWindow
             });
         };
         Notice.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => Notice.Visibility = Show(Notice.Text.Length != 0));
-        foreach (var (id, title, english, _) in Pages)
+        foreach (var (id, title, english, group) in Pages)
         {
+            if (navGroups.Count == group)
+            {
+                var heading = new TextBlock { Text = PageGroups[group], Style = ConsoleStyle("Caption"),
+                    FontSize = 12, Margin = new Thickness(11, 9, 2, 2) };
+                navGroups.Add(heading);
+                Nav.Children.Add(heading);
+            }
             var label = new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center };
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             var item = new RadioButton { Content = row, GroupName = "Destination", Tag = id, Style = ConsoleStyle("RailItem") };
@@ -92,7 +102,8 @@ public sealed partial class MainWindow
             row.Children.Add(label);
             AutomationProperties.SetName(item, id switch { "overview" => "首页", "requests" => "连接", "profiles" => "配置", _ => title });
             AutomationProperties.SetAutomationId(item, id);
-            ToolTipService.SetToolTip(item, title + " / " + english);
+            AutomationProperties.SetHelpText(item, PageGroups[group]);
+            ToolTipService.SetToolTip(item, PageGroups[group] + " / " + title + " / " + english);
             item.Checked += (_, _) => PaintDestination(item);
             item.Unchecked += (_, _) => PaintDestination(item);
             item.Checked += Navigate;
@@ -291,20 +302,24 @@ public sealed partial class MainWindow
         RailBrand.Margin = vertical ? new Thickness(0, 12, 0, 6) : new Thickness(0, 8, 0, 0);
         Nav.RowDefinitions.Clear(); Nav.ColumnDefinitions.Clear();
         for (int i = 0; i < columns; i++) Nav.ColumnDefinitions.Add(new ColumnDefinition());
+        foreach (var heading in navGroups) heading.Visibility = Show(vertical);
         int group = -1, position = 0;
         foreach (var (id, _, _, section) in Pages)
         {
             var item = destinations[id];
             if (item.Visibility != Visibility.Visible) continue;
-            bool separator = section != group;
+            if (vertical && section != group)
+            {
+                Nav.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetRow(navGroups[section], position++);
+            }
             group = section;
             if (position % columns == 0) Nav.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             Grid.SetRow(item, position / columns);
             Grid.SetColumn(item, position % columns);
             position++;
             item.Padding = vertical ? new Thickness(11, 5, 11, 5) : new Thickness(6, 4, 6, 4);
-            item.Margin = new Thickness(0, vertical && separator ? 6 : 0, 0, 0);
-            item.BorderThickness = new Thickness(0, vertical && separator ? 1 : 0, 0, 0);
+            item.BorderThickness = new Thickness(0);
         }
     }
 
@@ -363,6 +378,8 @@ public sealed partial class MainWindow
         {
             nodePage = 0;
             CloseNodeConversion();
+            CloseDnsLab();
+            LeaveTunCapture();
             if (currentPage == "profiles") ClearSyncSecrets();
             if (currentPage is "settings" or "mitm") ResetCertificateReview();
         }
@@ -388,6 +405,9 @@ public sealed partial class MainWindow
         DnsPanel.Visibility = Show(currentPage is "advanced" or "dns");
         DoctorPanel.Visibility = Show(currentPage is "advanced" or "diag");
         SettingsPage.Visibility = Show(currentPage is "settings" or "mitm");
+        TestPage.Visibility = Show(currentPage == "test");
+        TunCapturePage.Visibility = Show(currentPage == "capture");
+        PaintTunCapture();
         PageHeading.Visibility = Show(currentPage != "overview");
         ArrangePageInsets(Surface.ActualWidth - RailTrack.ActualWidth);
         Heading.Text = page.Title;
@@ -425,7 +445,7 @@ public sealed partial class MainWindow
     private static void ScrollTo(FrameworkElement target) => target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
     private void SettingsSection(object sender, RoutedEventArgs e) => ScrollTo((string)((Button)sender).Tag switch
     {
-        "takeover" => TakeoverHeader, "appearance" => AppearancePanel, _ => LocalHeader
+        "takeover" => TakeoverHeader, "appearance" => AppearancePanel, "overrides" => OverridePanel, _ => LocalHeader
     });
 
     private void FilterSessions(object sender, TextChangedEventArgs e) => PaintSessions();

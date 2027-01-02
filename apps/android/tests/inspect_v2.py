@@ -509,7 +509,8 @@ def launcher_widget(mode=None, *, from_app=True):
 
 def exercise_launcher_widget():
     # Use the launcher confirmation and real RemoteViews, not a view inflated in the test process.
-    open_tools()
+    open_settings()
+    fixture.click('系统偏好', scroll=True)
     fixture.click('添加到桌面', scroll=True)
     add = fixture.wait(lambda n: 'launcher' in n.get('package', '').lower() and
                        fixture.label(n).lower() in ('add', 'add to home screen', 'add automatically'),
@@ -599,9 +600,9 @@ def check_kernel_guard(home, reading, image):
     print(f'Kernel guard UI: {image}, {reading}, scope and unchanged session verified', flush=True)
 
 
-def open_tools():
+def open_settings():
     fixture.click('配置')
-    fixture.click('工具与设置')
+    fixture.click('设置')
     fixture.app('返回配置')
 
 
@@ -628,11 +629,9 @@ def check_cron_grant(granted):
     deadline = time.monotonic() + 35
     while time.monotonic() < deadline:
         nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
-        pane = next((n for n in nodes if n.get('scrollable') == 'true'), None)
-        if pane is None:
-            time.sleep(.3)
-            continue
-        rows = {fixture.label(n): n for n in pane.iter('node')}
+        # After revocation the endpoint disappears; the separate extensions
+        # page can fit entirely and no longer advertises a scrollable parent.
+        rows = {fixture.label(n): n for n in nodes}
         switch = rows.get('本次网络授权')
         address = any('完整 HTTPS 地址' in label for label in rows)
         if switch is not None:
@@ -642,6 +641,10 @@ def check_cron_grant(granted):
                 raise RuntimeError('Address remained visible after revocation')
             if (granted and address) or (not granted and '已停止' in rows):
                 return
+        pane = next((n for n in nodes if n.get('scrollable') == 'true'), None)
+        if pane is None:
+            time.sleep(.3)
+            continue
         # The notification switch and stopped reading follow the network row.
         # Use short gestures in the same settings pane even after the IME resizes it.
         above = switch is None and (address or '本次通知授权' in rows or '已停止' in rows or '启动脚本' in rows)
@@ -690,7 +693,8 @@ def exercise_certificate_review():
 
 def exercise_settings_replacement():
     settings = 'no_backup/runtime-settings.json'
-    open_tools()
+    open_settings()
+    fixture.click('网络增强', scroll=True)
     fixture.app('DNS 解析模式', scroll=True)
     fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == 'Fake-IP', 'Fake-IP option', scroll=True)
     fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == 'Redir-Host', 'Redir-Host option', scroll=True)
@@ -712,6 +716,8 @@ def exercise_settings_replacement():
     fixture.app('已保存到本机。')
     fixture.click('关闭')
     fixture.app('DNS 监听地址 / 跟随订阅', scroll=True)
+    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    fixture.app('普通功能')
     fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
     fixture.app('本地配置')
     print('settings replacement: editor reread, stale save rejected, file unchanged', flush=True)
@@ -860,21 +866,21 @@ def exercise_preference_cloud():
 def exercise_overrides():
     adb, click, app = fixture.adb, fixture.click, fixture.app
     settings = 'no_backup/runtime-settings.json'
-    open_tools()
-    click('仅本地端口')
-    app('保存后下次连接生效')
-    click('放弃更改')
+    open_settings()
+    click('仅本地端口', scroll=True)
+    app('保存后下次连接生效', scroll=True)
+    click('放弃更改', scroll=True)
     app('增强模式（系统 VPN）')
-    click('仅本地端口')
-    click('保存接管方式')
-    app('本地端口 / 仅前台')
-    click('端口、局域网、日志、嗅探与 TUN')
+    click('仅本地端口', scroll=True)
+    click('保存接管方式', scroll=True)
+    app('本地端口 / 仅前台', scroll=True)
+    click('端口、局域网、日志、嗅探与 TUN', scroll=True)
     for title in ('本地混合端口', '局域网访问', '日志级别', '流量嗅探', '嗅探协议', '跳过嗅探的域名', 'TUN MTU',
                   '自动路由', '自动检测接口', '严格路由'):
         app(title + ' / 跟随订阅', scroll=True)
     click('重新读取本机设置', scroll=True)
     click('关闭', scroll=True)
-    click('端口、局域网、日志、嗅探与 TUN')
+    click('端口、局域网、日志、嗅探与 TUN', scroll=True)
     click('日志级别 / 跟随订阅')
     click('警告')
     click('校验并预览')
@@ -936,8 +942,8 @@ def exercise_overrides():
     click('配置')
     fixture.choose('导入文件', 'instrument-next.yaml')
     app('节点 1 · 策略组 2 · 规则 3')
-    open_tools()
-    click('端口、局域网、日志、嗅探与 TUN')
+    open_settings()
+    click('端口、局域网、日志、嗅探与 TUN', scroll=True)
     app('本地混合端口 / 21879')
     click('局域网访问 / 仅本机')
     click('跟随订阅')
@@ -956,8 +962,8 @@ def exercise_overrides():
     click('首页')
     click('启动本地端口')
     app('连接失败：订阅要求开放局域网访问，无法启动')
-    open_tools()
-    click('端口、局域网、日志、嗅探与 TUN')
+    open_settings()
+    click('端口、局域网、日志、嗅探与 TUN', scroll=True)
     restrict_lan()
     click('关闭', scroll=True)
     click('返回配置')
@@ -1228,7 +1234,7 @@ def exercise_request_capture():
     fixture.app('本地端口 / 请求摘要已关闭')
     print('private requests UI: consent, cancellation, filters, details and clearing verified', flush=True)
     for theme, dark in [('浅色', False), ('深色', True)]:
-        open_tools()
+        open_settings()
         fixture.click(theme)
         fixture.click('首页')
         check_policy_distribution(dark)
@@ -1241,7 +1247,32 @@ def exercise_request_capture():
 
 
 def exercise_dns(scope):
-    open_tools()
+    fixture.click('首页')
+    fixture.click('工具')
+    fixture.click('抓包')
+    fixture.app('当前 TUN 抓包')
+    if scope == '本地端口':
+        fixture.app('仅本地端口不接管系统流量')
+        if any(fixture.label(n) == '打开当前抓包' for n in fixture.tree()):
+            raise RuntimeError('Loopback session offered TUN controls')
+    else:
+        # Only read the authorized service's state. Never enter an endpoint through adb.
+        fixture.click('打开当前抓包')
+        fixture.app('未抓包 / 仅限单个数值 IP')
+        fixture.click('协议 / UDP')
+        fixture.click('方向 / 入站')
+        if any(fixture.label(n) in ('停止抓包', '另存 PCAP', '同意并开始抓包') for n in fixture.tree()):
+            raise RuntimeError('Unexpected capture authorization on empty form')
+        fixture.click('关闭抓包', scroll=True)
+    fixture.click('返回工具')
+    fixture.click('测试')
+    fixture.app('离线路由模拟')
+    fixture.click('开启定期测速', scroll=True)
+    fixture.app('仅为本次' + scope + '连接开启定期测速', scroll=True)
+    fixture.click('取消测速', scroll=True)
+    print('Tools UI: ' + scope + ' scope, private TUN gate and independent speed test cancellation verified', flush=True)
+    open_settings()
+    fixture.click('网络增强', scroll=True)
     fixture.click('DNS 查询与反查', scroll=True)
     fixture.app(scope + ' / 当前 DNS 策略')
 
@@ -1515,6 +1546,17 @@ def exercise_node_search(dark, *, large=False):
     print(f'Node input / {theme}: JP miss, padded HTTP, layout switch, filter retained on clear and reset passed', flush=True)
 
 
+def exercise_tun_capture():
+    # Keep test-owned endpoints out of adb, UI dumps, screenshots and failure output.
+    result = subprocess.check_output(['adb', '-e', 'shell', 'am', 'instrument', '-w', '-r', '-e', 'tunUi', '1',
+                                      fixture.PACKAGE + '.test/' + fixture.NAMESPACE + '.FixtureInstrumentation'],
+                                     text=True, timeout=75)
+    if 'INSTRUMENTATION_RESULT: tun=headers' not in result or 'INSTRUMENTATION_CODE: -1' not in result:
+        safe = re.search(r'fixture=([A-Za-z]+:TunCaptureInstrumentation.kt:\d+)', result)
+        raise RuntimeError('Private TUN inspector failed: ' + (safe[1] if safe else 'no result'))
+    print('TUN capture JNI/UI: review, cancellation, scoped RAW headers, stale revision, revoke and exclusive save passed', flush=True)
+
+
 def exercise_daily_large_text():
     adb = fixture.adb
     previous = adb('shell', 'settings', 'get', 'system', 'font_scale').strip()
@@ -1650,6 +1692,130 @@ def exercise_breakpoint():
         fixture.adb('shell', 'wm', 'density', '360')
 
 
+def exercise_dns_lab():
+    # Only the public entry is captured. The protected dialog is checked through
+    # controls on the empty, offline installation. Do not retain its UI dump.
+    fixture.click('今日 DNS / 未采样')
+    fixture.app('DNS 与 Fake-IP')
+    fixture.app('启动本地端口或连接 VPN 后，可查询 DNS')
+    if any(fixture.label(n) in ('测试与抓包', 'DNS 自测', '抓包') for n in fixture.tree()):
+        raise RuntimeError('DNS still contains a test or capture entry')
+    fixture.click('首页')
+    fixture.click('工具')
+    fixture.app('工具目录')
+    menu = [node for node in fixture.tree() if node.get('package') == fixture.PACKAGE]
+    for title in ('测试', '抓包', '诊断'):
+        if not any(n.get('clickable') == 'true' and n.get('enabled') == 'true' and
+                   any(fixture.label(c) == title for c in n.iter('node')) for n in menu):
+            raise RuntimeError('Missing independent tool: ' + title)
+    capture('tools-directory', False, SYSTEM_CONTROLS)
+    fixture.click('测试')
+    fixture.app('离线路由模拟')
+    fixture.app('自动组测速')
+    fixture.app('DNS 自测')
+    capture('dns-lab-entry', False, SYSTEM_CONTROLS)
+    fixture.click('DNS 自测')
+    fixture.app('独立 TUN 引擎')
+
+    def controls():
+        return [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+
+    def button(nodes, text, selected=False):
+        for node in nodes:
+            if node.get('enabled') != 'true' or not any(fixture.label(c) == text for c in node.iter('node')):
+                continue
+            if selected:
+                if node.get('checked') != 'true' and node.get('selected') != 'true':
+                    continue
+            elif node.get('clickable') != 'true':
+                continue
+            left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+            if min(right - left, bottom - top) >= 48 * 2.25:
+                return node
+        raise RuntimeError('Missing accessible DNS lab control: ' + text)
+
+    def empty(mode):
+        nodes = controls()
+        button(nodes, '自测模式 / ' + mode, selected=True)
+        if any(fixture.label(n).startswith(('导出 PCAP', '自测成功', '解析地址', '耗时 /', '清除结果')) for n in nodes):
+            raise RuntimeError('Stale DNS result or capture action')
+        return nodes
+
+    def result(mode, count):
+        fixture.app('自测成功 / ' + mode)
+        nodes = controls()
+        labels = [fixture.label(n) for n in nodes]
+        if not any(re.fullmatch(r'解析地址 / (?:[0-9]{1,3}\.){3}[0-9]{1,3}', s) for s in labels):
+            raise RuntimeError('Missing local DNS answer')
+        if not any(re.fullmatch(r'耗时 / [0-9]+ 微秒\s+抓包 / ' + str(count) + ' 个', s) for s in labels):
+            raise RuntimeError('Missing DNS elapsed time or wrong packet count')
+        if any(re.search(r'[0-9a-fA-F]{48}|pcap_hex', s) for s in labels) or ('导出 PCAP' in labels) != bool(count):
+            raise RuntimeError('Unexpected DNS payload or capture authorization')
+        return nodes
+
+    if any(fixture.label(n) == '同意抓包并测试一次' for n in controls()):
+        raise RuntimeError('Test tool must not offer capture')
+    fixture.tap(button(empty('Redir-Host'), '开始测试（不抓包）'))
+    fixture.tap(button(result('Redir-Host', 0), '自测模式 / Fake-IP'))
+    fixture.tap(button(empty('Fake-IP'), '开始测试（不抓包）'))
+    fixture.tap(button(result('Fake-IP', 0), '关闭自测'))
+    fixture.click('返回工具')
+    fixture.click('抓包')
+    fixture.app('当前 TUN 抓包')
+    fixture.app('当前没有已授权且可用的 TUN')
+    fixture.app('抓取隔离样例')
+    capture('capture-offline', False, SYSTEM_CONTROLS)
+    fixture.click('抓取隔离样例')
+    fixture.app('隔离样例抓包')
+    fixture.tap(button(empty('Redir-Host'), '自测模式 / Fake-IP'))
+    fixture.tap(button(empty('Fake-IP'), '同意抓包并测试一次'))
+    fixture.tap(button(result('Fake-IP', 2), '导出 PCAP'))
+    fixture.wait(lambda n: 'documentsui' in n.get('package', ''), 'local PCAP document picker')
+    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    # The first Back may only dismiss the new-document keyboard.
+    if any('documentsui' in n.get('package', '') for n in fixture.tree()):
+        fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    fixture.app('已取消导出。')
+    fixture.click('清除结果')
+    fixture.tap(button(empty('Fake-IP'), '关闭自测'))
+    fixture.click('返回工具')
+    fixture.click('诊断')
+    fixture.app('脱敏诊断')
+    fixture.app('分享诊断')
+    fixture.click('返回首页')
+    fixture.app('今日 DNS / 未采样')
+    fixture.app('还没有配置，先导入一个才能连接。')
+    print('DNS lab UI: offline Redir-Host without capture, Fake-IP pair, cancelled export and cleared result', flush=True)
+
+
+def exercise_feature_groups(theme, dark):
+    fixture.click('设置')
+    fixture.app('普通功能')
+    fixture.app('保存路由模式')
+    fixture.app('增强功能')
+    fixture.app('增强 DNS 可单独设置')
+    capture('feature-groups-' + theme, dark, SYSTEM_CONTROLS)
+    if not dark:
+        fixture.click('直连')
+        fixture.app('跟随订阅 → 直连')
+        fixture.click('取消')
+        fixture.app('本机路由模式 / 跟随订阅')
+        fixture.click('仅本地端口', scroll=True)
+        fixture.click('放弃更改', scroll=True)
+        fixture.app('增强模式（系统 VPN）')
+        print('Feature groups UI: separate routing preview and takeover selection cancelled offline', flush=True)
+    fixture.app('端口、局域网、日志、嗅探与 TUN', scroll=True)
+    # The override action can be below the fold. Return through the same settings header.
+    if not any(fixture.label(n) == '返回首页' for n in fixture.tree()):
+        pane = next(n for n in fixture.tree() if n.get('package') == fixture.PACKAGE and n.get('scrollable') == 'true')
+        left, top, right, bottom = map(int, re.findall(r'\d+', pane.get('bounds')))
+        x = str((left + right) // 2)
+        inset = (bottom - top) // 5
+        fixture.adb('shell', 'input', 'swipe', x, str(top + inset), x, str(bottom - inset), '350')
+    fixture.click('返回首页')
+    fixture.app('便携终端')
+
+
 def exercise_empty_home():
     # Before instrumentation creates the subscription library: no profile, traffic or sample routes.
     adb = fixture.adb
@@ -1666,6 +1832,8 @@ def exercise_empty_home():
         if next(n for n in nodes if fixture.label(n) == '连接 VPN').get('enabled') != 'false':
             raise RuntimeError('An empty profile must not enable the connection action')
         capture('home-empty-' + theme, dark, output=SYSTEM_CONTROLS)
+        exercise_feature_groups(theme, dark)
+    exercise_dns_lab()
     try:
         adb('shell', 'wm', 'density', '320')
         for width, em in [(360, 76), (390, 84), (430, 92)]:
@@ -1702,6 +1870,7 @@ def main():
     adb('install', '-r', '-t', 'apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk')
     adb('shell', 'pm', 'grant', fixture.PACKAGE, 'android.permission.POST_NOTIFICATIONS')
     exercise_empty_home()
+    exercise_tun_capture()
     exercise_daily_large_text()
     base, rules = fixture.FIXTURE.split('\nrules: ', 1)
     profile = "hosts: {v4.example: '192.0.2.44'}\n" + base + '\nrules:\n' + ''.join(
@@ -1711,7 +1880,7 @@ def main():
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     from android_preference_return import receive
     receive(notes, fixture.PACKAGE)
-    for marker in ('node search:', 'node lists:', 'private requests:', 'request reasons:', 'subscription recovery:',
+    for marker in ('node search:', 'node lists:', 'DNS lab JNI:', 'private requests:', 'request reasons:', 'subscription recovery:',
                    'profile sync review:', 'profile documents:', 'session probes:',
                    'profile export:', 'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
                    'desktop preferences Windows:', 'desktop preferences Linux:',
@@ -1730,7 +1899,8 @@ def main():
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
     exercise_launcher_widget()
     exercise_subscriptions()
-    open_tools()
+    open_settings()
+    click('证书与扩展', scroll=True)
     exercise_certificate_review()
     app('本地定时脚本', scroll=True)
     click('本次网络授权', scroll=True)
@@ -1745,8 +1915,10 @@ def main():
         subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
     print('cron foreground: unscheduled network grant cleared on pause', flush=True)
     adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    app('普通功能')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
     app('本地配置')
-    click('工具与设置')
+    click('设置')
     click('跟随系统')
     click('返回配置')
     exercise_settings_replacement()
@@ -2082,7 +2254,7 @@ def main():
     click('确认保存')
     app('下次连接 / DIRECT', scroll=True)
     for name, dark in [('浅色', False), ('深色', True)]:
-        open_tools()
+        open_settings()
         click(name)
         click('首页')
         check_phone_home(True)
@@ -2101,8 +2273,9 @@ def main():
         app('掉线 未采样', scroll=True)
         app('出口 IP / ASN · 未观测', scroll=True)
         capture('metrics-' + ('dark' if dark else 'light'), dark)
-    open_tools()
+    click('首页')
     click('工具')
+    click('诊断')
     app('group_selected', scroll=True)
     click('请求')
     app('请求与实时连接')
@@ -2215,7 +2388,8 @@ def main():
     exercise_notification_actions()
     exercise_live_tile()
     exercise_live_widget()
-    open_tools()
+    open_settings()
+    click('系统偏好', scroll=True)
     click('管理 VPN 通知', scroll=True)
     for label in ('VPN 连接', 'ClashNext'):
         fixture.wait(lambda n: n.get('package') == 'com.android.settings' and fixture.label(n) == label,

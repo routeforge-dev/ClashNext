@@ -118,6 +118,20 @@ Android 三张图来自不同操作时刻。桌面小组件显示切换前的「
 
 使用独立 `--cnrb` 时，JSON `reload` 和 HTTP `PUT /configs` 沿用启动时的规则映射，并检查新配置是否包含规则所需的出站目标。缺少目标时保留原策略。更换规则文件需重启，不要原地覆盖正在映射的文件。
 
+## 找到常用操作
+
+- **连接与观测**：总览、请求和流量。**路由**：策略、规则和节点。**配置与订阅**：配置文件、来源、转换、备份和同步。
+- **网络增强**：接管、DNS、嗅探及扩展。Fake-IP、Redir-Host 只控制 DNS 如何返回地址；选中它们不会启动系统 VPN。
+- **工具**下的**测试**、**抓包**、**诊断**是三个同级入口。测试检查连通性、延迟、路径或解析，不启动抓包。抓包需要明确授权，诊断用于查看和导出脱敏的运行信息。外观、启动和通知等放在**偏好**。
+
+```bash
+cn test dns --mode redir-host
+cn test dns --mode fake-ip
+cn capture sample --mode fake-ip --output example.pcap
+```
+
+前两条在临时引擎中自测，不联网、不写出数据包。第三条单独生成隔离样例，文件必须是新文件。实际 TUN 抓包另用 `cn capture live --help`，只限已获授权的本地会话。CUI/TUI 的测试、抓包与诊断分别使用 F11、F1、Ctrl+D。详见[导航与操作边界](docs/INFORMATION-ARCHITECTURE.md#primary-destinations)。
+
 ## 转换本地节点列表
 
 从订阅或配置页打开「节点转换」，也可以运行 `cn cui --convert` 或 `cn tui --convert`，已连接时按 F9。选「逐文件自动识别」可按文件顺序合并明文或 Base64 编码的 URI 列表、Surge 节点行、Clash `proxies` 和 sing-box `outbounds`。这里只转换节点列表，不拉取订阅、不连接，也不应用结果。完整配置请用 `cn profile convert`。

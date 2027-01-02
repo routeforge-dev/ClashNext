@@ -106,6 +106,20 @@ Local scripts run only while the settings page is active in this experimental bu
 
 [Typography and controls](docs/INFORMATION-ARCHITECTURE.md#endfield-v6-text-and-readings) · Capture runs: [iPhone and iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52243980104/job/161567114724) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564631/job/161523565295) · [Windows](https://github.com/routeforge-dev/ClashNext/actions/runs/52258746788/job/161607152971) · [Linux](https://github.com/routeforge-dev/ClashNext/actions/runs/52250786492/job/161581338517) · [macOS](https://github.com/routeforge-dev/ClashNext/actions/runs/52250785372/job/161581337045) · [VTE](https://github.com/routeforge-dev/ClashNext/actions/runs/52221901038). Node search captures: [iPhone and iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52605056442/job/162780525198) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52605056496/job/162780525032). HarmonyOS NEXT has an [unsigned debug build](https://github.com/routeforge-dev/ClashNext/actions/runs/52249858727/job/161578365733), but no verified device screenshot yet.
 
+## Find a task
+
+**Connection and observation** covers overview, requests and traffic. **Routing** owns policies, rules and nodes. **Configuration and sources** owns profiles, subscriptions, conversion, backup and sync. **Network enhancements** separates system takeover from DNS, sniffing and extensions. Application preferences cover appearance, launch and notifications.
+
+**Test**, **Capture** and **Diagnostics** are peers in Tools, not DNS settings. Tests never start a recording. Diagnostics inspects and exports redacted runtime information.
+
+```bash
+cn test dns --mode redir-host
+cn test dns --mode fake-ip
+cn capture sample --mode fake-ip --output example.pcap
+```
+
+The two tests use a disposable engine with no external network I/O or saved packets. The third command explicitly saves an isolated example to a new file. For a separately authorized local tunnel, see `cn capture live --help`. In CUI/TUI use F11 for tests, F1 for capture and Ctrl+D for diagnostics. See [navigation and action boundaries](docs/INFORMATION-ARCHITECTURE.md#primary-destinations).
+
 ## Convert local node lists
 
 Choose **节点转换** under subscriptions or profiles, or open `cn cui --convert` or `cn tui --convert` (F9 while connected). Choose **逐文件自动识别** to combine URI lists (plain or Base64), Surge proxy lines, Clash `proxies` and sing-box `outbounds` in file order. These are node lists, not full profiles. Conversion does not fetch subscriptions, connect or apply the result.

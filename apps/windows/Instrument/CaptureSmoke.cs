@@ -710,6 +710,7 @@ public sealed partial class MainWindow
         if (Directory.Exists(directory)) throw new InvalidDataException("Certificate fixture is not isolated");
         OpenPage(5);
         Surface.UpdateLayout();
+        ScrollTo(CertificatePanel);
         try
         {
             if (CertificateChange.Visibility != Visibility.Collapsed || CertificateFingerprint.Text.Length != 0)
@@ -1176,6 +1177,14 @@ public sealed partial class MainWindow
         await StartVerified(true);
         if (DnsQueryButton.IsEnabled || ClearUpstreamCache.IsEnabled || !DnsAnswer.Text.Contains("DNS 不可用") || !DnsStatus.Text.Contains("未启用 DNS"))
             throw new InvalidDataException("Missing resolver confused with stopped runtime");
+        var mixedSession = runtime.SessionId;
+        await ActivateReading(destinations["capture"]);
+        AssertNoTunCapture();
+        await RunTunCapture("status");
+        AssertNoTunCapture();
+        if (!runtime.Running || runtime.SessionId != mixedSession) throw new InvalidDataException("Capture changed Mixed session");
+        await ActivateReading(destinations["advanced"]);
+        Console.WriteLine($"tun-capture/{theme}: Mixed refused, isolated sample separate, no session change");
         await StopConnection();
         if (!DnsListen.IsEnabled) throw new InvalidDataException("Cannot opt into DNS while disconnected");
         DnsListen.IsChecked = true;
@@ -1858,6 +1867,8 @@ public sealed partial class MainWindow
                 "sync-destination" or "preference-remote" => "isolated_profile_sync",
                 "backup-document" or "preference-document" or "preference-reselect" => "isolated_profile_file",
                 "override-protocols" => "offline_settings_preview",
+                "feature-groups" => "unconfigured",
+                "dns-lab-redir" or "dns-lab-capture" => "isolated_dns_self_test",
                 "overview-empty" or "navigation-empty" or "flyout-empty" or "node-conversion-entry" or "node-conversion-empty" => "unconfigured",
                 _ => "live_runtime" } }));
         if (!visible) throw new InvalidDataException($"Clipped or missing content in {name}");

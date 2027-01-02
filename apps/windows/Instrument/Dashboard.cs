@@ -120,6 +120,7 @@ public sealed partial class MainWindow
             Grid.SetRow(left, fullPage ? 0 : row);
             Grid.SetRow(right, fullPage ? 0 : wide ? row : row + 1);
         }
+        Pair(BasicFeatures, EnhancedFeatures, 0, false);
         Pair(ProfilePanel, SubscriptionPanel, 0, currentPage != "profiles");
         Pair(TracePanel, DnsPanel, 0, currentPage != "advanced");
         Pair(DoctorPanel, RulePanel, splitContent ? 1 : 2, currentPage != "advanced");

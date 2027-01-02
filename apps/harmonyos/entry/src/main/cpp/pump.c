@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "pump.h"
 #include "cn_profile.h"
 #include <errno.h>
@@ -5,6 +8,13 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 static pthread_mutex_t lifecycle = PTHREAD_MUTEX_INITIALIZER;
@@ -12,6 +22,121 @@ static pthread_t worker;
 static atomic_bool running;
 static CNTunHandle session;
 static int tunnel = -1;
+
+// The UI and extension share the entry sandbox, not necessarily a process.
+// Only an inert socket inode is visible in cache. No command, revision or
+// reply goes into a file, a Want, a public event or the VPN heartbeat.
+static int listener = -1;
+static struct sockaddr_un control;
+static pthread_t responder;
+static char owner[37];
+
+static bool capture_address(struct sockaddr_un *address, const char *directory, const char *id) {
+    struct stat st;
+    if (strlen(id) != 36 || strspn(id, "0123456789abcdefABCDEF-") != 36 ||
+        directory[0] != '/' || lstat(directory, &st) || !S_ISDIR(st.st_mode) ||
+        st.st_uid != geteuid() || (st.st_mode & S_IWOTH)) return false;
+    address->sun_family = AF_UNIX;
+    int n = snprintf(address->sun_path, sizeof(address->sun_path), "%s/.tun-control", directory);
+    return n > 0 && (size_t)n < sizeof(address->sun_path);
+}
+
+static bool trusted_peer(int fd) {
+    struct ucred peer;
+    socklen_t length = sizeof(peer);
+    struct timeval timeout = { .tv_sec = 1 };
+    return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &length) == 0 &&
+           length == sizeof(peer) && peer.uid == geteuid() &&
+           setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0 &&
+           setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0;
+}
+
+// Separate from packet forwarding. Each connection carries one exchange;
+// the client checks the current session before sending anything sensitive.
+static void *serve_capture(void *unused) {
+    (void)unused;
+    while (atomic_load(&running)) {
+        int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
+        if (fd < 0 && errno == EINTR) continue;
+        if (fd < 0) break;
+        char expected[36];
+        if (trusted_peer(fd) && recv(fd, expected, sizeof(expected), MSG_TRUNC) == 36 &&
+            !memcmp(expected, owner, 36) && send(fd, "OK", 2, MSG_NOSIGNAL) == 2) {
+            uint8_t request[512];
+            ssize_t n = recv(fd, request, sizeof(request), MSG_TRUNC);
+            if (n > 0 && (size_t)n <= sizeof(request) && atomic_load(&running)) {
+                char *json = cn_tun_capture_json(session, request, (size_t)n);
+                if (json) {
+                    if (atomic_load(&running)) send(fd, json, strlen(json), MSG_NOSIGNAL);
+                    cn_json_free(json);
+                }
+            }
+        }
+        close(fd);
+    }
+    return NULL;
+}
+
+bool pump_bind_capture(const char *directory, const char *id) {
+    bool bound = false;
+    pthread_mutex_lock(&lifecycle);
+    if (!atomic_load(&running) || listener >= 0 || !capture_address(&control, directory, id)) goto done;
+    listener = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (listener < 0) goto done;
+    struct stat st;
+    if (lstat(control.sun_path, &st) == 0) {
+        // Reclaim only our own abandoned socket after an extension crash.
+        if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) goto fail;
+        int probe = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        if (probe < 0) goto fail;
+        bool stale = connect(probe, (struct sockaddr *)&control, sizeof(control)) < 0 && errno == ECONNREFUSED;
+        close(probe);
+        if (!stale || unlink(control.sun_path)) goto fail;
+    }
+    if (bind(listener, (struct sockaddr *)&control, sizeof(control))) goto fail;
+    memcpy(owner, id, sizeof(owner));
+    if (chmod(control.sun_path, 0600) || listen(listener, 4) ||
+        pthread_create(&responder, NULL, serve_capture, NULL)) {
+        unlink(control.sun_path);
+        goto fail;
+    }
+    bound = true;
+    goto done;
+fail:
+    close(listener);
+    listener = -1;
+done:
+    pthread_mutex_unlock(&lifecycle);
+    return bound;
+}
+
+// UI taskpool only. Use the sandbox socket even if both abilities happen to
+// share one process. No fallback to a prepared or replacement TUN handle.
+char *pump_capture_request(const char *directory, const char *id, const uint8_t *request, size_t length) {
+    struct sockaddr_un address = {0};
+    if (!capture_address(&address, directory, id) || !length || length > 512) return NULL;
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (fd < 0) return NULL;
+    char ack[2], *reply = NULL;
+    struct timeval timeout = { .tv_sec = 1 };
+    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) ||
+        connect(fd, (struct sockaddr *)&address, sizeof(address)) || !trusted_peer(fd) ||
+        send(fd, id, 36, MSG_NOSIGNAL) != 36 || recv(fd, ack, sizeof(ack), MSG_TRUNC) != 2 || memcmp(ack, "OK", 2) ||
+        send(fd, request, length, MSG_NOSIGNAL) != (ssize_t)length) goto done;
+    ssize_t n = recv(fd, ack, sizeof(ack), MSG_PEEK | MSG_TRUNC);
+    if (n <= 0 || n > 40000) goto done;
+    reply = malloc((size_t)n + 1);
+    if (!reply) goto done;
+    if (recv(fd, reply, (size_t)n, MSG_TRUNC) != n) {
+        free(reply);
+        reply = NULL;
+    } else {
+        reply[n] = 0;
+    }
+done:
+    close(fd);
+    return reply;
+}
 
 static bool transient(void) {
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
@@ -128,6 +253,13 @@ void pump_stop(void) {
     if (session) {
         if (tunnel >= 0) {
             atomic_store(&running, false);
+            if (listener >= 0) {
+                unlink(control.sun_path);
+                shutdown(listener, SHUT_RDWR);
+                pthread_join(responder, NULL);
+                close(listener);
+                listener = -1;
+            }
             pthread_join(worker, NULL);
             close(tunnel);
             tunnel = -1;

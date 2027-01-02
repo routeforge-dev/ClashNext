@@ -25,6 +25,12 @@ pub const VERSION: &[u8; 4] = b"CNT4";
 // Unlike legacy X (close without a reply), Z requires a post-release receipt.
 pub(super) const RELEASE: u8 = b'Z';
 pub(super) const RELEASED: &[u8] = b"released";
+// Available only inside the authenticated, running CNT4 session. No file names
+// or interface selectors cross the privilege boundary.
+pub(super) const HEADERS: u8 = b'P';
+pub(super) const HEADER_CAPABILITY: &str = "tun-headers-v1";
+pub(super) const HEADER_REQUEST_LIMIT: usize = 512;
+pub(super) const HEADER_REPLY_LIMIT: usize = 40 * 1024;
 pub const QUERY_LIMIT: usize = 2048;
 pub const REPORT_LIMIT: usize = 256 * 1024;
 pub const SETTINGS_LIMIT: usize = 1024 * 1024;
@@ -341,14 +347,28 @@ impl Drop for Routes {
 
 // A query owns the control stream until its one reply. Even a partial frame
 // or a client that stops reading must never stall the TUN packet pump.
-fn start_query(mut socket: UnixStream, runtime: Arc<ProxyRuntime>)
+pub(super) fn start_query(mut socket: UnixStream, runtime: Arc<ProxyRuntime>, command: u8)
     -> std::sync::mpsc::Receiver<io::Result<()>>
 {
     let (tx, rx) = std::sync::mpsc::channel();
     tokio::task::spawn_blocking(move || {
         let result = (|| -> io::Result<()> {
+            if command == HEADERS {
+                let request = zeroize::Zeroizing::new(read_frame(&mut socket, HEADER_REQUEST_LIMIT)?);
+                // The engine's closed command schema rejects unknown operations,
+                // extra fields, invalid revisions and unscoped filters.
+                let mut report = runtime.packet_capture(&request);
+                let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&report)?);
+                if let Some(serde_json::Value::String(hex)) = report.get_mut("pcap_hex") {
+                    zeroize::Zeroize::zeroize(hex);
+                }
+                return write_frame(&mut socket, &bytes, HEADER_REPLY_LIMIT);
+            }
             let request = read_frame(&mut socket, QUERY_LIMIT)?;
             let report = match serde_json::from_slice::<(String, String)>(&request) {
+                Ok((name, kind)) if name.is_empty() && kind == HEADER_CAPABILITY => {
+                    serde_json::json!({"tun_headers":true})
+                }
                 Ok((name, kind)) if name.is_empty() && kind == "clear-upstreams" => {
                     let cleared = runtime.dns().map(|dns| dns.clear_dns_cache()).is_some();
                     serde_json::json!({"upstreams_cleared": cleared})
@@ -407,7 +427,7 @@ fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream
             match reply.try_recv() {
                 Ok(result) => { result?; query = None; }
                 Err(std::sync::mpsc::TryRecvError::Empty) => (),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(io::Error::other("DNS task failed")),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(io::Error::other("control task failed")),
             }
         }
         let mut fds = [
@@ -445,7 +465,7 @@ fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream
                 }
                 b'S' => (),
                 b'+' | b'-' => runtime.set_private_request_capture(command[0] == b'+'),
-                b'Q' => query = Some(start_query(control.try_clone()?, runtime.clone())),
+                b'Q' | HEADERS => query = Some(start_query(control.try_clone()?, runtime.clone(), command[0])),
                 b'R' => runtime.set_routing_mode(RoutingMode::Rule),
                 b'G' => runtime.set_routing_mode(RoutingMode::Global),
                 b'D' => runtime.set_routing_mode(RoutingMode::Direct),

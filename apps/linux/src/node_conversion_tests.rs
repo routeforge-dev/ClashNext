@@ -1,5 +1,6 @@
 use super::*;
-use std::{fs, os::unix::fs::{symlink, PermissionsExt}};
+use super::super::private_file::EXISTS;
+use std::{fs, os::unix::fs::{symlink, PermissionsExt}, path::Path};
 
 const PRIVATE: &str = "http://guest:fixture-secret@edge.example:8080#Zulu";
 

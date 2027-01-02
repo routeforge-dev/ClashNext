@@ -296,7 +296,7 @@ fn retired_top_level_commands_have_no_aliases() {
             .unwrap();
         assert!(!output.status.success(), "{old}");
     }
-    for group in ["dns", "proxy", "rules", "profile"] {
+    for group in ["dns", "test", "capture", "proxy", "rules", "profile"] {
         let output = Command::new(env!("CARGO_BIN_EXE_cn"))
             .arg(group)
             .output()

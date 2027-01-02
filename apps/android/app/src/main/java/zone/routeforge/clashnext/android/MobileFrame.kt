@@ -241,7 +241,7 @@ internal fun Modifier.hatch(ink: Color) = drawBehind {
     }
 }
 
-@Composable internal fun BrandBar(settings: () -> Unit) {
+@Composable internal fun BrandBar(tools: () -> Unit, settings: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().background(colors.inverseSurface)) {
         Row(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
@@ -253,7 +253,8 @@ internal fun Modifier.hatch(ink: Color) = drawBehind {
             Text("CLASHNEXT", Modifier.weight(1f).clearAndSetSemantics { contentDescription = "ClashNext" },
                 color = CommandText, fontFamily = BrandFace, fontWeight = FontWeight.ExtraBold,
                 fontSize = with(LocalDensity.current) { 14.dp.toSp() }, letterSpacing = 1.sp)
-            Pill("设置", Modifier.width(100.dp), small = true, onClick = settings)
+            Pill("工具", Modifier.width(84.dp), small = true, onClick = tools)
+            Pill("设置", Modifier.width(84.dp), small = true, onClick = settings)
         }
         Row(Modifier.fillMaxWidth().height(3.dp)) {
             Spacer(Modifier.weight(1f).fillMaxHeight().background(Color(0xFFFF00F0)))

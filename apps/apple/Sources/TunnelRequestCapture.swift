@@ -6,6 +6,15 @@ import Foundation
 struct TunnelRequestCapture {
     static let operation = "set_request_capture"
     private var observer: UUID?
+    private var headers = TunnelHeaderCapture()
+
+    mutating func headerReply(_ payload: [String: Any], handle: CNTunHandle) -> Data? {
+        headers.reply(payload, observer: observer, handle: handle)
+    }
+
+    mutating func discardHeaders(handle: CNTunHandle) {
+        headers.revoke(handle: handle)
+    }
     private(set) var ticket = UUID()
 
     static func message(observer: UUID, ticket: UUID, enabled: Bool) -> [String: Any] {
@@ -18,6 +27,7 @@ struct TunnelRequestCapture {
         guard let identity = payload["observer"] as? String, let host = UUID(uuidString: identity) else { return false }
         if observer != host {
             guard cn_tun_set_request_capture(handle, 0) == 0 else { return false }
+            discardHeaders(handle: handle)
             observer = host
             ticket = UUID()
         }

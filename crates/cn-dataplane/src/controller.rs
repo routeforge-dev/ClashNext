@@ -37,6 +37,8 @@ pub struct ControllerConfig {
     pub allow_rewrite_control: bool,
     /// A separate host grant. Do not infer permission from a subscription secret.
     pub private_request_control: bool,
+    /// Explicit host grant, independent of the HTTP request log and profile secret.
+    pub allow_tun_capture: bool,
     /// Optional default profile file path reloaded on `PUT /configs` when inline `payload` is omitted.
     pub default_profile_path: Option<PathBuf>,
     /// Default profile format (`"clash"`, `"singbox"`, `"surge"`) for `default_profile_path`.
@@ -593,6 +595,19 @@ async fn dispatch_request(
             ("200 OK", Some(json!({ "evicted": evicted })))
         }
         ("GET", "/v2/snapshot") => ("200 OK", Some(runtime.snapshot_v2(false))),
+        ("POST", "/v2/tun-capture") => {
+            if !config.allow_tun_capture || config.secret.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                return ("403 Forbidden", None);
+            }
+            let reply = runtime.packet_capture(&req.body);
+            let code = match reply["status"].as_str() {
+                Some("invalid") => "400 Bad Request",
+                Some("unavailable" | "conflict") => "409 Conflict",
+                Some("clock") => "503 Service Unavailable",
+                _ => "200 OK",
+            };
+            (code, Some(reply))
+        }
         ("PATCH", "/v2/request-capture") => {
             if !config.private_request_control || config.secret.as_deref().is_none_or(|s| s.trim().is_empty()) {
                 return ("403 Forbidden", None);
@@ -1090,6 +1105,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tun_capture_requires_a_separate_grant_and_a_live_engine() {
+        let rt = ProxyRuntime::from_profile(&import_clash_yaml("rules: ['MATCH,REJECT']").unwrap()).unwrap();
+        let mut config = ControllerConfig { private_request_control: true, ..Default::default() };
+        let req = HttpRequest { method: "POST".into(), path: "/v2/tun-capture".into(), auth_header: None,
+            query: None, body: br#"{"op":"status"}"#.to_vec() };
+        config.allow_tun_capture = true;
+        assert_eq!(dispatch_request(&req, &rt, &config).await.0, "403 Forbidden");
+        config.allow_tun_capture = false;
+        config.secret = Some("fixture".into());
+        assert_eq!(dispatch_request(&req, &rt, &config).await.0, "403 Forbidden");
+        config.allow_tun_capture = true;
+        assert_eq!(dispatch_request(&req, &rt, &config).await.0, "409 Conflict");
+    }
+
+    #[tokio::test]
     async fn private_request_control_needs_both_host_and_secret_and_expires_on_reload() {
         let profile = import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
         let runtime = ProxyRuntime::from_profile(&profile).unwrap();
@@ -1215,6 +1245,7 @@ rules:
                 secret: Some("s3cr3t-token".to_string()),
                 allow_rewrite_control: false,
                 private_request_control: false,
+                allow_tun_capture: false,
                 settings: Default::default(),
                 state_dir: None,
                 mode_store: None,
@@ -1403,6 +1434,7 @@ rules:
                 secret: Some("mode-secret".to_string()),
                 allow_rewrite_control: false,
                 private_request_control: false,
+                allow_tun_capture: false,
                 settings: Default::default(),
                 state_dir: None,
                 mode_store: None,

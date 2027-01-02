@@ -302,6 +302,8 @@ enum WorkbenchSection: String, CaseIterable, Identifiable, Sendable {
     case subscriptions = "订阅"
     case nodes = "节点"
     case speed = "测速"
+    case test = "测试"
+    case capture = "抓包"
     case diagnostics = "诊断"
 
     var id: String { rawValue }
@@ -520,10 +522,10 @@ final class ClashNextStore {
         get {
             switch selectedSection {
             case .overview, .traffic: 0
-            case .policies, .rules, .nodes: 1
+            case .policies, .rules, .nodes, .dns: 1
             case .connections: 2
             case .profiles, .subscriptions: 3
-            case .advanced, .settings, .dns, .speed, .diagnostics: 4
+            case .advanced, .settings, .test, .capture, .speed, .diagnostics: 4
             case .modules, .rewrite, .scripts, .mitm: 5
             }
         }
@@ -532,7 +534,7 @@ final class ClashNextStore {
             case 1: selectedSection = .policies
             case 2: selectedSection = .connections
             case 3: selectedSection = .profiles
-            case 4: if selectedSection != .settings { selectedSection = .advanced }
+            case 4: selectedSection = .test
             case 5: if selectedCompactTab != 5 { selectedSection = .modules }
             default: selectedSection = .overview
             }
@@ -1508,7 +1510,7 @@ final class ClashNextStore {
         return prefix + kernelBlock.summary
     }
     private(set) var lastMemoryTrimSummary: String?
-    @ObservationIgnored private var captureObserver = UUID()
+    private var captureObserver = UUID()
     @ObservationIgnored private var pollSequence: UInt64 = 0
     private(set) var changingCapture = false
     private(set) var captureFeedback: String?
@@ -1542,6 +1544,28 @@ final class ClashNextStore {
             probeFeedback = enabled ? "未能确认开启。请检查本次连接是否有可测速的自动组。" : "未能确认停止，请重试或断开连接。"
             if result.live == nil { await refreshLiveSnapshot() }
         }
+    }
+
+    // No authority from a profile, a Mixed listener, or a requested VPN mode.
+    // The observer belongs to a confirmed live snapshot of our own provider.
+    var headerSession: UUID? {
+        guard !vpnEntitlementRequired, isSystemTunnelConnected, let providerBundleID,
+              let manager = installedTunnelManager,
+              (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerBundleID,
+              let connected = tunnelConnectedDate, manager.connection.status == .connected,
+              manager.connection.connectedDate == connected, snapshot?.routingMode != nil,
+              snapshot?.takeover.tun_active == true, snapshot?.captureTicket != nil else { return nil }
+        return captureObserver
+    }
+
+    func sendHeaderCommand(_ command: [String: Any], observer: UUID, panel: UUID) async -> Data? {
+        let releasing = command["op"] as? String == "release"
+        guard observer == captureObserver, !Task.isCancelled,
+              releasing || (headerSession == observer && !changingTakeover) else { return nil }
+        let message = TunnelHeaderCapture.message(observer: observer, panel: panel, command: command)
+        let response = await sendTunnelIPC(message)
+        guard !Task.isCancelled, headerSession == observer, !changingTakeover else { return nil }
+        return response
     }
 
     var canChangeCapture: Bool {
@@ -1798,7 +1822,8 @@ final class ClashNextStore {
                 "home": .overview, "policy": .policies, "connections": .connections,
                 "profiles": .profiles, "advanced": .advanced, "settings": .settings, "scripts": .scripts,
                 "traffic": .traffic, "rules": .rules, "dns": .dns, "nodes": .nodes,
-                "speed": .speed, "diag": .diagnostics, "subscriptions": .subscriptions
+                "speed": .speed, "diag": .diagnostics, "subscriptions": .subscriptions,
+                "test": .test, "capture": .capture
             ]
             if let page = pages[args[index + 1]] { selectedSection = page }
         }

@@ -362,6 +362,7 @@ pub struct ProxyRuntime {
     mitm_authority: RwLock<Option<Arc<crate::mitm::MitmAuthority>>>,
     asn_table: RwLock<Arc<AsnTable>>,
     node_paths: RwLock<BTreeMap<String, (PathSummary, u64)>>,
+    pub(crate) recorder: RwLock<std::sync::Weak<crate::packet_capture::Recorder>>,
 }
 impl ProxyRuntime {
     pub fn new(rules: Arc<RuleTable>, outbounds: Arc<OutboundTable>) -> Arc<Self> {
@@ -408,6 +409,7 @@ impl ProxyRuntime {
             mitm_authority: RwLock::new(None),
             asn_table: RwLock::new(Arc::new(AsnTable::default())),
             node_paths: RwLock::new(BTreeMap::new()),
+            recorder: RwLock::default(),
         })
     }
 
@@ -466,6 +468,7 @@ impl ProxyRuntime {
         }
         let changed = self.network_context.read().as_deref() != context.as_deref();
         if changed {
+            self.revoke_packet_capture();
             self.bootstrap_dns().network_changed();
             if let Some(dns) = self.dns() {
                 dns.network_changed();
@@ -627,6 +630,7 @@ impl ProxyRuntime {
         let rule_count = hdr.rule_count;
         let sha = hdr.sha256_hex();
         let short_sha = &sha[..12.min(sha.len())];
+        self.revoke_packet_capture();
         self.policy
             .store(Arc::new(CompiledPolicy::new(Arc::new(rules), outbounds)));
         self.policy_generation.fetch_add(1, Ordering::Release);
@@ -736,6 +740,7 @@ impl ProxyRuntime {
         let mut current = self.listener_addr.write();
         if *current == Some(listener) {
             *current = None;
+            self.revoke_packet_capture();
             self.session_probes.write().take();
             self.rewrites.write().revoke();
         }
@@ -922,6 +927,7 @@ impl ProxyRuntime {
             // reload exits above, leaving both the active policy and grant intact.
             self.session_probes.write().take();
             self.rewrites.write().profile_changed();
+            self.revoke_packet_capture();
             self.policy
                 .store(Arc::new(CompiledPolicy::new(rules, outbounds)));
             self.policy_generation.fetch_add(1, Ordering::Release);
@@ -947,6 +953,7 @@ impl ProxyRuntime {
     /// Shrinks dynamic in-memory caches (Fake-IP pool and traffic ring buffer) in response to
     /// OS memory-pressure notifications (`NEPacketTunnelProvider` / `onTrimMemory`).
     pub fn on_memory_warning(&self) -> usize {
+        self.revoke_packet_capture();
         let dns_evicted = self
             .dns
             .read()
@@ -1077,6 +1084,7 @@ impl ProxyRuntime {
             return None;
         }
         self.kill_switch_tripped.store(true, Ordering::Release);
+        self.revoke_packet_capture();
         probes.take();
         self.traffic_stop.send_replace(());
         // A reset must not admit new sessions into this trip's cancellation sweep.
@@ -1131,6 +1139,7 @@ impl ProxyRuntime {
     /// Voluntary user disconnect closes active sessions without tripping the Kill Switch.
     pub fn voluntary_disconnect(&self) -> usize {
         let mut probes = self.session_probes.write();
+        self.revoke_packet_capture();
         probes.take();
         self.traffic_stop.send_replace(());
         self.close_all_connections()

@@ -230,6 +230,7 @@ public sealed class Runtime : IDisposable
                 start.RedirectStandardInput = true;
                 start.ArgumentList.Add("--windows-tun-egress");
                 start.ArgumentList.Add(routes.Egress.ToString());
+                start.ArgumentList.Add("--allow-tun-capture");
             }
             var history = TrafficHistoryRoot == null ? null : HistoryDirectory(TrafficHistoryRoot);
             if (history != null)
@@ -324,6 +325,23 @@ public sealed class Runtime : IDisposable
         var result = JsonNode.Parse(await controller!.GetStringAsync(resource))!.AsObject();
         if ((int?)result["schema_version"] is not (2 or 3) || (string?)result["origin"] != "live_runtime" ||
             (string?)result["status"] != "ok") throw new InvalidDataException();
+        return result;
+    }
+
+    public TunCaptureSession OpenTunCapture() => new(this, SessionId);
+
+    internal async Task<JsonObject> PostTunCapture(ulong session, object command, bool statusOnly = false)
+    {
+        // Only a read-only status probe can reach a Mixed child (which must refuse it).
+        if (!Running || SessionId != session || (!statusOnly && !TunActive) ||
+            controller!.DefaultRequestHeaders.Authorization is not { Scheme: "Bearer", Parameter: { Length: > 0 } })
+            throw new InvalidOperationException();
+        using var response = await Send(HttpMethod.Post, "v2/tun-capture", command);
+        response.EnsureSuccessStatusCode();
+        if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentLength is > 40000)
+            throw new InvalidDataException();
+        var result = JsonNode.Parse(await response.Content.ReadAsStreamAsync()) as JsonObject ?? throw new InvalidDataException();
+        if (!TunActive || SessionId != session) throw new InvalidOperationException();
         return result;
     }
 

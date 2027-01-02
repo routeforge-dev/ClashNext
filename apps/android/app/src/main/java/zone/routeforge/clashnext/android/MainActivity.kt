@@ -281,7 +281,18 @@ private enum class Page(val tab: String, val title: String, val icon: MobileIcon
     Connections("请求", "请求与实时连接", MobileIcon.Requests),
     Enhance("增强", "增强", MobileIcon.Enhance),
     Profile("配置", "配置管理", MobileIcon.Profiles),
-    More("设置", "工具与设置", MobileIcon.Settings),
+    More("设置", "设置", MobileIcon.Settings),
+}
+
+private enum class Menu(val title: String, val icon: MobileIcon, val parent: Menu? = null) {
+    Tools("工具", MobileIcon.Tools),
+    Tests("测试", MobileIcon.Tools, Tools),
+    Capture("抓包", MobileIcon.Requests, Tools),
+    Diagnostics("诊断", MobileIcon.Tools, Tools),
+    Settings("设置", MobileIcon.Settings),
+    Network("网络增强", MobileIcon.Dns, Settings),
+    Extensions("证书与扩展", MobileIcon.Enhance, Settings),
+    System("系统偏好", MobileIcon.Settings, Settings),
 }
 
 @Composable private fun Tabs(page: Page, enhance: Boolean, onChange: (Page) -> Unit) {
@@ -327,7 +338,7 @@ private enum class Page(val tab: String, val title: String, val icon: MobileIcon
     var preferredGrid by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var showSubscriptions by rememberSaveable { mutableStateOf(false) }
     var moreFrom by rememberSaveable { mutableStateOf(Page.Profile) }
-    var tools by rememberSaveable { mutableStateOf(false) }
+    var menu by rememberSaveable { mutableStateOf(Menu.Settings) }
     var unavailable by rememberSaveable { mutableStateOf(false) }
     var requestRule by remember(vpn.sessionId) { mutableStateOf<Long?>(null) }
     val session = Tunnel.session
@@ -347,35 +358,39 @@ private enum class Page(val tab: String, val title: String, val icon: MobileIcon
     LaunchedEffect(enhance, page) {
         if (!enhance && page == Page.Enhance) { navigate(Page.Home); unavailable = true }
     }
-    fun settings(openTools: Boolean) {
+    fun openMenu(destination: Menu) {
         moreFrom = page
-        tools = openTools
+        menu = destination
         page = Page.More
     }
-    androidx.activity.compose.BackHandler(enabled = page == Page.More) { navigate(moreFrom) }
+    fun back() {
+        val parent = menu.parent
+        if (parent == null) navigate(moreFrom) else menu = parent
+    }
+    androidx.activity.compose.BackHandler(enabled = page == Page.More, onBack = ::back)
     LaunchedEffect(session, vpn.phase) {
         if (session != null && vpn.phase == Phase.Live) inspector.subscriptions.connected(session)
     }
     val command: (Command) -> Unit = { session?.commands?.offer(it) }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            key(page) {
+            val subpage = menu.takeIf { page == Page.More }
+            key(page, subpage) {
                 if (page == Page.Home) {
-                    BrandBar { settings(false) }
+                    BrandBar(tools = { openMenu(Menu.Tools) }, settings = { openMenu(Menu.Settings) })
                     if (unavailable) Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("该功能在当前设备不可用", Modifier.weight(1f).padding(start = 16.dp))
                         TextButton(onClick = { unavailable = false }) { Text("关闭") }
                     }
-                } else PageHeader(page.icon, page.tab, page.title) {
+                } else PageHeader(subpage?.icon ?: page.icon, subpage?.title ?: page.tab, subpage?.title ?: page.title) {
                     when (page) {
-                        Page.Profile -> Pill("工具与设置", small = true) { settings(false) }
+                        Page.Profile -> Pill("设置", small = true) { openMenu(Menu.Settings) }
                         Page.Policy -> vpn.probes?.let { probes -> ProbeButton(probes) }
                         Page.Connections -> Reading(vpn.snapshot?.optJSONObject("counts")?.countValue("active_connections")
                             ?.let { "$it 个活动连接" } ?: "活动连接 / 未采样")
                         Page.Enhance -> if (caps != null) Reading(enhancementNames(caps))
                         Page.More -> {
-                            SettingsTabs(tools) { tools = it }
-                            Spacer(Modifier.weight(1f))
+                            menu.parent?.let { parent -> TextButton(onClick = ::back) { Text("返回${parent.title}") } }
                             TextButton(onClick = { navigate(moreFrom) }) {
                                 Text(if (moreFrom == Page.Profile) "返回配置" else "返回首页")
                             }
@@ -389,7 +404,7 @@ private enum class Page(val tab: String, val title: String, val icon: MobileIcon
                         Console(inspector, vpn, homeScroll, connect, { session?.let(Tunnel::stop) }, command,
                             openProfile = { navigate(Page.Profile) }, openPolicy = { section = it; page = Page.Policy },
                             openRequests = { navigate(Page.Connections) }, openSubscriptions = { showSubscriptions = true; page = Page.Profile },
-                            tools = { settings(true) }, wide = maxWidth >= 900.dp)
+                            tools = { openMenu(Menu.Tests) }, wide = maxWidth >= 900.dp)
                     }
                 } else if (page == Page.Policy) {
                     val grid = preferredGrid ?: (LocalDensity.current.fontScale <= 1.2f)
@@ -398,7 +413,7 @@ private enum class Page(val tab: String, val title: String, val icon: MobileIcon
                 } else Column(viewport.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(
                     // Closing the credential sheet returns to the sync outcome and active profile,
                     // not the scroll position left by the compact IME viewport behind the dialog.
-                    key(tools, page == Page.Profile && inspector.syncSession != null) { rememberScrollState() }
+                    key(page == Page.Profile && inspector.syncSession != null) { rememberScrollState() }
                 ).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (vpn.note.isNotEmpty()) {
@@ -508,34 +523,66 @@ private enum class Page(val tab: String, val title: String, val icon: MobileIcon
                                 }
                             }
                         }
-                        Page.More -> if (tools) {
-                            Estimate(inspector)
-                            vpn.probes?.let { Panel("测速", "SPEED TEST", TitleInk.Nodes) { ProbeControls(it) } }
-                            DnsPanel(vpn)
-                            Panel("脱敏诊断", "REDACTED DIAGNOSTICS", TitleInk.Diagnostics) {
+                        Page.More -> when (menu) {
+                            Menu.Tools -> Panel("工具目录", "TOOLS", TitleInk.Diagnostics) {
+                                Action("测试", Modifier.fillMaxWidth()) { menu = Menu.Tests }
+                                Reading("路由模拟、DNS 自测和自动组测速。")
+                                HorizontalDivider()
+                                Action("抓包", Modifier.fillMaxWidth()) { menu = Menu.Capture }
+                                Reading("当前 TUN 固定包头或独立样例，按次授权。")
+                                HorizontalDivider()
+                                Action("诊断", Modifier.fillMaxWidth()) { menu = Menu.Diagnostics }
+                                Reading("查看和分享脱敏的运行统计。")
+                            }
+                            Menu.Tests -> {
+                                Estimate(inspector)
+                                Panel("解析测试", "DNS TEST", TitleInk.Dns) {
+                                    Reading("不联网，不采集包。可比较 Redir-Host 和 Fake-IP。")
+                                    DnsLabEntry(capture = false)
+                                }
+                                Panel("自动组测速", "SPEED TEST", TitleInk.Nodes) { ProbeControls(vpn.probes) }
+                            }
+                            Menu.Capture -> CaptureTools(vpn)
+                            Menu.Diagnostics -> Panel("脱敏诊断", "REDACTED DIAGNOSTICS", TitleInk.Diagnostics) {
                                 val report = diagnostics(vpn)
                                 Text(report, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                                 Action("分享诊断") { share(report) }
                             }
-                        } else {
-                            Panel("外观与版本", "APPEARANCE", TitleInk.Diagnostics) {
-                                val choices = listOf("浅色", "深色", "跟随系统")
-                                Segments(choices, choices.indexOf(theme)) { setTheme(choices[it]) }
-                                val context = LocalContext.current
-                                val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
-                                Reading("版本 / $version")
+                            Menu.Settings -> {
+                                Panel("普通功能", "BASIC", TitleInk.Policies) {
+                                    Reading("路由决定转发路径，与接管方式和 DNS 模式无关。")
+                                    ModePreference(inspector, vpn, quick = false)
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    Text("外观与版本", fontWeight = FontWeight.Bold)
+                                    val choices = listOf("浅色", "深色", "跟随系统")
+                                    Segments(choices, choices.indexOf(theme)) { setTheme(choices[it]) }
+                                    val context = LocalContext.current
+                                    val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+                                    Reading("版本 / $version")
+                                }
+                                Panel("增强功能", "ADVANCED", TitleInk.Diagnostics) {
+                                    Text("接管方式", Modifier.semantics { heading() }, fontWeight = FontWeight.Bold)
+                                    Reading("增强模式通过系统 VPN 接管流量。增强 DNS 可单独设置：Fake-IP 或 Redir-Host。")
+                                    TakeoverChoices(inspector, vpn)
+                                    Reading(if (inspector.localOnly) "本地端口 / 仅前台" else "增强模式（系统 VPN）")
+                                    RuntimeOverrides(inspector, vpn)
+                                    Action("网络增强", Modifier.fillMaxWidth()) { menu = Menu.Network }
+                                    Action("证书与扩展", Modifier.fillMaxWidth()) { menu = Menu.Extensions }
+                                }
+                                Action("系统偏好", Modifier.fillMaxWidth()) { menu = Menu.System }
                             }
-                            Panel("接管方式", "TAKEOVER", TitleInk.Diagnostics) {
-                                TakeoverChoices(inspector, vpn)
-                                Reading(if (inspector.localOnly) "本地端口 / 仅前台" else "增强模式（系统 VPN）")
-                                RuntimeOverrides(inspector, vpn)
+                            Menu.Network -> {
+                                DnsPanel(vpn)
+                                RuntimeSettingsPanel(inspector, vpn)
                             }
-                            VpnNotificationSettings()
-                            ConnectionWidgetSettings()
-                            LocalCertificateSettings()
-                            LocalCronPanel()
-                            DnsPanel(vpn)
-                            RuntimeSettingsPanel(inspector, vpn)
+                            Menu.Extensions -> {
+                                LocalCertificateSettings()
+                                LocalCronPanel()
+                            }
+                            Menu.System -> {
+                                VpnNotificationSettings()
+                                ConnectionWidgetSettings()
+                            }
                         }
                     }
                 }
@@ -551,20 +598,6 @@ private fun enhancementNames(caps: RuntimeCapabilities) = buildList {
     if (caps.scripts) add("脚本")
     if (caps.mitm) add("MITM")
 }.joinToString(" / ")
-
-@Composable private fun SettingsTabs(tools: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (tool in listOf(false, true)) {
-            val selected = tool == tools
-            Box(Modifier.size(48.dp).then(if (selected) Modifier.signalPlate() else Modifier)
-                .selectable(selected, role = Role.Tab) { change(tool) }
-                .clearAndSetSemantics { contentDescription = if (tool) "工具" else "设置" }, contentAlignment = Alignment.Center) {
-                Glyph(if (tool) MobileIcon.Tools else MobileIcon.Settings,
-                    if (selected) CommandInk else TitleInk.Diagnostics.color)
-            }
-        }
-    }
-}
 
 @Composable private fun ProbeButton(probes: HealthProbes) {
     var open by remember(probes.session) { mutableStateOf(false) }
@@ -718,8 +751,9 @@ internal fun modeReadback(live: String?, expected: String?) = when {
 }
 
 @Composable private fun RuntimeSettingsPanel(inspector: ProfileInspector, vpn: VpnState) {
-    Panel("本机运行设置", "LOCAL SETTINGS", TitleInk.Diagnostics) {
-        ModePreference(inspector, vpn, quick = false)
+    Panel("网络与增强 DNS", "NETWORK & ENHANCED DNS", TitleInk.Dns) {
+        if (inspector.settingsFeedback.isNotEmpty()) Text(inspector.settingsFeedback,
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         val settings = inspector.runtimeSettings ?: return@Panel
         val enabled = inspector.canChooseTakeover && (vpn.phase == Phase.Live || vpn.phase == Phase.Offline)
         val status = when {
@@ -735,6 +769,7 @@ internal fun modeReadback(live: String?, expected: String?) = when {
         SettingChoice("DNS · IPv6", flags, settings.ipv6, enabled) { value -> inspector.saveSettings { it.copy(ipv6 = value) } }
         SettingChoice("DNS 开关", flags, settings.enabled, enabled) { value -> inspector.saveSettings { it.copy(enabled = value) } }
         if (settings.enabled == false) Text("系统 VPN 需要开启 DNS。", color = MaterialTheme.colorScheme.error)
+        Reading("Fake-IP 返回映射地址，Redir-Host 返回解析地址。更改解析模式不会切换路由或开启 VPN。")
         SettingChoice("DNS 解析模式", listOf("跟随订阅" to null, "Fake-IP" to "fake-ip", "Redir-Host" to "redir-host"),
             settings.mode, enabled) { value -> inspector.saveSettings { it.copy(mode = value) } }
         SettingChoice("Fake-IP 排除单标签主机名", flags, settings.excludeSimple, enabled) { value ->

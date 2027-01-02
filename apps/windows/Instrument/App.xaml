@@ -342,6 +342,8 @@
       <DataTemplate x:Key="icon-nodes"><Path Data="M9 2h6v6H9zM2 16h6v6H2zM16 16h6v6h-6zM12 8v4M5 16v-4h14v4" StrokeThickness="1.8"/></DataTemplate>
       <DataTemplate x:Key="icon-trace"><Path Data="M3 12h18M12 3v18M12 5a7 7 0 1 0 0.01 0" StrokeThickness="1.8"/></DataTemplate>
       <DataTemplate x:Key="icon-speed"><Path Data="M3 18a10 10 0 1 1 18 0zM12 15l5 -7" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-test"><Path Data="M7 3h10M9 3v7L3 20v1h18v-1l-6 -10V3M7 14h10" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-capture"><Path Data="M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5M6 9h12v6H6zM10 9v6" StrokeThickness="1.8"/></DataTemplate>
       <DataTemplate x:Key="icon-diag"><Path Data="M2 12h5l3 -8 4 16 3 -8h5" StrokeThickness="1.8"/></DataTemplate>
       <DataTemplate x:Key="icon-settings"><Path Data="M2 6h5m4 0h11M2 18h11m4 0h5M7 3h4v6H7zM13 15h4v6h-4z" StrokeThickness="1.8"/></DataTemplate>
       <DataTemplate x:Key="icon-advanced"><Path Data="M4 6h16M4 12h16M4 18h16" StrokeThickness="1.8"/></DataTemplate>

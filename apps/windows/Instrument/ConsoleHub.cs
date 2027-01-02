@@ -77,8 +77,8 @@ public sealed partial class MainWindow
         "dns" or "mitm" => "DnsInk",
         "nodes" or "speed" => "NodesInk",
         "profiles" or "subscriptions" => "SubscriptionsInk",
-        "trace" => "TraceInk",
-        "diag" or "settings" => "DiagnosticsInk",
+        "trace" or "capture" => "TraceInk",
+        "diag" or "settings" or "test" => "DiagnosticsInk",
         _ => throw new ArgumentOutOfRangeException(nameof(id))
     }];
 

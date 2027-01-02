@@ -5,23 +5,20 @@ mod tests;
 
 use super::{action, caption, desktop, feeds, hub, input, panel, record, title, ui, window_controls,
     Appearance, Dashboard, Message, Page, RecoveryPaper, Tone, CJK};
+use super::private_file::{check_path, descriptor, Export, PATH};
 use cn_client::node_list;
 use iced::widget::{canvas, column, row, scrollable, stack, Column};
 use iced::{Alignment, Element, Length, Size, Task};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    ffi::CString, fmt, fs::{File, OpenOptions}, io::{self, Read, Write},
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt}, path::{Path, PathBuf}, sync::{Arc, Weak},
+    fmt, fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::PathBuf, sync::{Arc, Weak},
 };
 use zeroize::Zeroizing;
 
 const LIMIT: usize = 8 * 1024 * 1024;
 const SIZE: &str = "列表总大小不能超过 8 MiB，单份 URI 列表不能超过 4 MiB。";
-const PATH: &str = "请填写本地文件的绝对路径，不使用符号链接。";
 const READ: &str = "无法读取，请检查文件权限并使用非空的 UTF-8 文本文件。";
-const WRITE: &str = "未能新建文件，请检查目录权限和磁盘空间。";
-const EXISTS: &str = "目标已存在，未覆盖。请换用新文件名。";
 const STALE: &str = "预览已失效，请重新预览。";
 const FAILED: &str = "未能完成转换，请检查列表格式并重试。";
 
@@ -29,21 +26,6 @@ struct Source {
     id: usize,
     path: PathBuf,
     text: Zeroizing<String>,
-}
-
-fn check_path(path: &Path) -> Result<(), &'static str> {
-    if !path.is_absolute() || path.file_name().is_none() || path.as_os_str().len() > 4096
-        || path.to_string_lossy().chars().any(char::is_control)
-        || path.components().any(|part| part == std::path::Component::ParentDir)
-        || path.as_os_str().as_encoded_bytes().ends_with(b"/")
-        || path.as_os_str().as_encoded_bytes().ends_with(b"/.") {
-        return Err(PATH);
-    }
-    Ok(())
-}
-
-fn descriptor(file: &File) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
 fn load(id: usize, path: PathBuf, remaining: usize) -> Result<Source, &'static str> {
@@ -130,22 +112,8 @@ fn preview(options: &Options, sources: &[Arc<Source>]) -> Result<Review, String>
     Ok(Review { raw, revision: Zeroizing::new(revision), summary })
 }
 
-// Never leave a named plaintext temporary file, even on cancellation or process exit.
-// Only the still-current result can link the anonymous inode into the chosen directory.
-struct Export {
-    staged: File,
-    directory: File,
-    target: PathBuf,
-}
-
 impl Export {
     fn prepare(review: &Review, target: PathBuf, ticket: &Weak<()>) -> Result<Self, String> {
-        check_path(&target)?;
-        let parent = target.parent().ok_or(PATH)?;
-        let directory = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(parent).map_err(|_| PATH)?;
-        let base = descriptor(&directory);
-        if base.read_link().map_err(|_| PATH)? != parent { return Err(PATH.into()); }
         let mut reply = node_list::request(&review.raw, Some(&review.revision));
         if reply["status"] != "rendered" || reply["revision"].as_str() != Some(review.revision.as_str()) {
             return Err(refusal(&reply));
@@ -153,26 +121,7 @@ impl Export {
         let Value::String(document) = reply["document"].take() else { return Err(FAILED.into()); };
         let document = Zeroizing::new(document);
         if ticket.upgrade().is_none() { return Err(STALE.into()); }
-        let mut staged = OpenOptions::new().write(true).mode(0o600).custom_flags(libc::O_TMPFILE)
-            .open(base).map_err(|err| match err.raw_os_error() {
-                Some(libc::EOPNOTSUPP) => "此目录不支持匿名临时文件，请改用支持安全新建的本地目录。",
-                _ => WRITE,
-            })?;
-        staged.write_all(document.as_bytes()).and_then(|_| staged.sync_all()).map_err(|_| WRITE)?;
-        Ok(Self { staged, directory, target })
-    }
-
-    fn publish(&self) -> Result<(), &'static str> {
-        let base = descriptor(&self.directory);
-        if base.read_link().map_err(|_| PATH)? != self.target.parent().ok_or(PATH)? { return Err(PATH); }
-        let source = CString::new(descriptor(&self.staged).as_os_str().as_encoded_bytes()).map_err(|_| WRITE)?;
-        let name = CString::new(self.target.file_name().ok_or(PATH)?.as_encoded_bytes()).map_err(|_| PATH)?;
-        // SAFETY: both descriptors and both NUL-terminated paths live through linkat.
-        // Follow only our own /proc descriptor. An existing destination always fails.
-        let result = unsafe { libc::linkat(libc::AT_FDCWD, source.as_ptr(), self.directory.as_raw_fd(),
-            name.as_ptr(), libc::AT_SYMLINK_FOLLOW) };
-        if result == 0 { return Ok(()); }
-        if io::Error::last_os_error().kind() == io::ErrorKind::AlreadyExists { Err(EXISTS) } else { Err(WRITE) }
+        Self::stage(target, document.as_bytes()).map_err(String::from)
     }
 }
 
