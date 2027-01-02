@@ -671,9 +671,7 @@ async fn dispatch_request(
         ),
         ("PUT", "/v2/network-context") => handle_network_context(&req.body, runtime),
         ("GET", "/v2/kill-switch") => kill_switch_status(runtime, None),
-        // A host requiring reviewed transitions must not also accept blind recovery.
-        ("PUT", "/v2/kill-switch") if config.allow_network_control => ("403 Forbidden", None),
-        ("PUT", "/v2/kill-switch") => handle_kill_switch(&req.body, runtime),
+        ("PUT", "/v2/kill-switch") => handle_kill_switch(&req.body, runtime, config.allow_network_control),
         ("GET" | "PUT", "/v2/mitm") if config.secret.as_deref().is_none_or(|s| s.trim().is_empty()) =>
             ("403 Forbidden", None),
         ("GET", "/v2/mitm") => handle_get_mitm(runtime),
@@ -916,6 +914,7 @@ fn kill_switch_status(runtime: &ProxyRuntime, closed: Option<usize>) -> (&'stati
 fn handle_kill_switch(
     raw_body: &[u8],
     runtime: &ProxyRuntime,
+    reviewed: bool,
 ) -> (&'static str, Option<Value>) {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -931,6 +930,11 @@ fn handle_kill_switch(
     let Ok(req) = serde_json::from_slice::<KillSwitchRequest>(raw_body) else {
         return invalid();
     };
+    // Host fault notifications and disconnects remain possible; a stale
+    // unversioned client must never re-enable forwarding after a fault.
+    if reviewed && (req.enabled.is_some() || req.action.as_deref() == Some("reset")) {
+        return ("403 Forbidden", None);
+    }
     match (req.enabled, req.action.as_deref()) {
         (Some(enabled), None) if req.reason.is_none() => {
             runtime.set_kill_switch(enabled);
@@ -1108,7 +1112,7 @@ mod tests {
     fn stale_armed_observation_cannot_turn_a_rejected_trip_into_an_empty_success() {
         let profile = import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
         let runtime = ProxyRuntime::from_profile(&profile).unwrap();
-        let put = |body: &[u8]| handle_kill_switch(body, &runtime);
+        let put = |body: &[u8]| handle_kill_switch(body, &runtime, false);
         let trip = br#"{"action":"trip"}"#;
         runtime.set_kill_switch(true);
         assert_eq!(runtime.kill_switch_state(), (true, false));
@@ -1139,7 +1143,7 @@ mod tests {
         config.allow_network_control = true;
         assert_eq!(dispatch_request(&req, &rt, &config).await.0, "409 Conflict");
         rt.set_kill_switch(true);
-        rt.trip_kill_switch("test");
+        assert_eq!(handle_kill_switch(br#"{"action":"trip"}"#, &rt, true).0, "200 OK");
         let reset = HttpRequest { method: "PUT".into(), path: "/v2/kill-switch".into(),
             body: br#"{"action":"reset"}"#.to_vec(), ..req };
         assert_eq!(dispatch_request(&reset, &rt, &config).await.0, "403 Forbidden");

@@ -470,8 +470,12 @@ impl ProxyRuntime {
         }
         let changed = self.network_context.read().as_deref() != context.as_deref();
         if changed {
-            self.session_controls.write().revoke();
-            self.revoke_packet_capture();
+            // An initial unknown network is not a fault. Losing an observed
+            // underlay while armed is; a later report must not auto-resume it.
+            if context.is_some() || self.try_trip_kill_switch("network context lost").is_none() {
+                self.session_controls.write().revoke();
+                self.revoke_packet_capture();
+            }
             self.bootstrap_dns().network_changed();
             if let Some(dns) = self.dns() {
                 dns.network_changed();
