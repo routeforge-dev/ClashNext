@@ -33,6 +33,11 @@ impl Metadata {
     pub fn age(&self) -> u64 {
         now().saturating_sub(self.fetched_at)
     }
+    pub fn current_for(&self, spec: &ProxyProviderSpec) -> bool {
+        let time = now();
+        self.fetched_at != 0 && self.fetched_at <= time && self.source_sha256 == providers::fingerprint(spec)
+            && (spec.interval_secs == 0 || time - self.fetched_at < spec.interval_secs)
+    }
     pub fn load(state: &Path, name: &str, spec: &ProxyProviderSpec) -> Option<Self> {
         providers::validate(name, spec).ok()?;
         let dir = state.join("providers");

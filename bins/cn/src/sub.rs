@@ -52,6 +52,18 @@ pub(crate) enum Action {
         #[arg(long)]
         expect_revision: Option<String>,
     },
+    /// Review or privately export one fresh cached provider. Never downloads or publishes a URL.
+    Export {
+        #[arg(long)] profile: PathBuf,
+        #[arg(long)] state_dir: PathBuf,
+        #[arg(long)] provider: String,
+        #[arg(long, value_enum)] to: ListTarget,
+        #[arg(long, required_unless_present = "output", conflicts_with = "output")] preview: bool,
+        #[arg(long, requires_all = ["expect_revision", "allow_credentials"])] output: Option<PathBuf>,
+        #[arg(long, requires = "output")] expect_revision: Option<String>,
+        /// Authorize writing the reviewed cleartext credentials to this new file only.
+        #[arg(long, requires = "output")] allow_credentials: bool,
+    },
     /// Fetch subscriptions directly and atomically replace validated caches.
     Update {
         #[arg(long)]
@@ -105,6 +117,28 @@ pub(crate) struct ListJob {
     pub sort: bool,
 }
 
+impl ListTarget {
+    fn target(self) -> cn_ir::node_list::Target {
+        use cn_ir::node_list::Target;
+        match self {
+            Self::Clash => Target::Clash,
+            Self::Singbox => Target::SingBox,
+            Self::UriList => Target::UriList,
+            Self::SurgeList => Target::SurgeList,
+            Self::SurgeMac => Target::SurgeMac,
+            Self::Loon => Target::Loon,
+            Self::Qx => Target::Qx,
+            Self::Surfboard => Target::Surfboard,
+            Self::Egern => Target::Egern,
+            Self::Shadowrocket => Target::Shadowrocket,
+            Self::Stash => Target::Stash,
+            Self::Mihomo => Target::Mihomo,
+            Self::Json => Target::Json,
+            Self::V2ray => Target::V2ray,
+        }
+    }
+}
+
 impl ListJob {
     pub fn render(&self, inline: Option<&cn_ir::node_list::recipe::Recipe>) -> Result<cn_ir::node_list::Converted, String> {
         self.render_reviewed(None, inline)
@@ -128,7 +162,7 @@ impl ListJob {
             ctx.update(&[self.deduplicate as u8, self.sort as u8]);
             ctx.update(&(self.input.len() as u64).to_be_bytes());
         }
-        use cn_ir::{model::ProxyProviderFormat as Format, node_list::{Conversion, Source, Target}};
+        use cn_ir::{model::ProxyProviderFormat as Format, node_list::{Conversion, Source}};
         let from = match self.from {
             ListSource::UriList => Source::Fixed(Format::UriList),
             ListSource::Clash => Source::Fixed(Format::Clash),
@@ -136,22 +170,7 @@ impl ListJob {
             ListSource::Singbox => Source::Fixed(Format::SingBox),
             ListSource::Auto => Source::Auto,
         };
-        let target = match self.to {
-            ListTarget::Clash => Target::Clash,
-            ListTarget::Singbox => Target::SingBox,
-            ListTarget::UriList => Target::UriList,
-            ListTarget::SurgeList => Target::SurgeList,
-            ListTarget::SurgeMac => Target::SurgeMac,
-            ListTarget::Loon => Target::Loon,
-            ListTarget::Qx => Target::Qx,
-            ListTarget::Surfboard => Target::Surfboard,
-            ListTarget::Egern => Target::Egern,
-            ListTarget::Shadowrocket => Target::Shadowrocket,
-            ListTarget::Stash => Target::Stash,
-            ListTarget::Mihomo => Target::Mihomo,
-            ListTarget::Json => Target::Json,
-            ListTarget::V2ray => Target::V2ray,
-        };
+        let target = self.to.target();
         let mut conversion = Conversion::new(self.filter.as_deref(), self.exclude.as_deref(), self.deduplicate)
             .map_err(|e| e.to_string())?;
         for path in &self.input {
@@ -241,8 +260,57 @@ fn list(state: &Path) -> Result<Value, String> {
     Ok(json!({"providers":providers}))
 }
 
+fn export_cached(profile: &Path, state: &Path, provider: &str, to: ListTarget,
+                 expected: Option<&str>, output: Option<&Path>) -> Result<Value, String> {
+    use crate::sync_cli::{publish_document, read_document};
+    use cn_ir::providers::{Cache, LIMIT};
+    let source = read_document(profile, LIMIT as u64)?;
+    let profile = cn_ir::clash::import_clash_yaml(std::str::from_utf8(&source).map_err(|_| "invalid profile")?)
+        .map_err(|_| "cannot read provider configuration")?;
+    let spec = profile.proxy_providers.get(provider).ok_or("unknown provider")?;
+    cn_ir::providers::validate(provider, spec).map_err(|_| "invalid provider")?;
+    let dir = state.join("providers");
+    let lock = fs::File::open(dir.join(format!("{provider}.lock"))).map_err(|_| "refresh provider before export")?;
+    fs2::FileExt::try_lock_shared(&lock).map_err(|_| "provider refresh in progress")?;
+    if dir.join(format!("{provider}.error")).try_exists().map_err(|_| "cannot verify provider health")? {
+        return Err("provider requires a successful refresh before export".into());
+    }
+    let metadata = read_document(&dir.join(format!("{provider}.json")), 65536)?;
+    let meta: Metadata = serde_json::from_slice(&metadata).map_err(|_| "invalid provider metadata")?;
+    let expired = || !meta.current_for(spec);
+    if expired() { return Err("provider refresh due; no export authorized".into()); }
+    let raw = read_document(&dir.join(format!("{provider}.yaml")), (LIMIT * 6 + 1024) as u64)?;
+    let cache = Cache::reviewed(&raw, spec, &meta.sha256).map_err(|_| "provider payload or source changed")?;
+    let result = cn_ir::node_list::Conversion::new(spec.filter.as_deref(), spec.exclude_filter.as_deref(), false)
+        .and_then(|c| c.add(spec.format, &cache.payload)).and_then(|c| c.finish(to.target(), false))
+        .map_err(|e| e.to_string())?;
+    let mut review = Context::new(&SHA256);
+    for input in [b"cn-provider-export-v1".as_slice(), source.as_slice(), provider.as_bytes(), metadata.as_slice(),
+                  to.to_possible_value().unwrap().get_name().as_bytes(), result.document.as_bytes()] {
+        review.update(&(input.len() as u64).to_be_bytes());
+        review.update(input);
+    }
+    let revision = hex::encode(review.finish());
+    let mut reply = json!({"status":"preview", "nodes":result.nodes, "filtered":result.filtered,
+        "bytes":result.document.len(), "interval_secs":spec.interval_secs, "age_secs":meta.age(), "contains_credentials":true});
+    match (expected, output) {
+        (None, None) => reply["revision"] = json!(revision),
+        (Some(previous), Some(path)) if previous == revision && !expired() => {
+            let parent = crate::parent_id(path).map_err(|_| "cannot identify output directory")?;
+            publish_document(path, result.document.as_bytes(), parent)?;
+            reply["status"] = json!("saved");
+        }
+        _ => return Err("provider review changed; preview again".into()),
+    }
+    Ok(reply)
+}
+
 pub(crate) fn run(action: Action) -> Result<Value, String> {
     match action {
+        Action::Export { profile, state_dir, provider, to, preview, output, expect_revision, allow_credentials } => {
+            if !preview && !allow_credentials { return Err("explicit credential export required".into()); }
+            export_cached(&profile, &state_dir, &provider, to, expect_revision.as_deref(), output.as_deref())
+        }
         Action::Artifact { template, preview, output, expect_revision } => {
             let raw = crate::sync_cli::read_document(&template, cn_client::node_list::REQUEST_LIMIT as u64)?;
             let mut result = cn_client::sub_artifact::request(&raw, expect_revision.as_deref());

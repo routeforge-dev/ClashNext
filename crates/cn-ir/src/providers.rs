@@ -158,10 +158,26 @@ impl Cache {
             .map_err(|_| invalid("missing provider cache; run cn sub update"))?;
         let cache: Self = serde_yaml::from_reader(file.take((LIMIT * 6 + 1024) as u64))
             .map_err(|_| invalid("invalid provider cache"))?;
-        if cache.source_sha256 != fingerprint(spec) {
+        cache.verify(spec)?;
+        parse(spec, &cache.payload).map_err(|_| invalid("invalid provider payload"))
+    }
+
+    fn verify(&self, spec: &ProxyProviderSpec) -> Result<()> {
+        if self.source_sha256 != fingerprint(spec) || self.payload.len() > LIMIT {
             return Err(invalid("provider source changed; run cn sub update"));
         }
-        parse(spec, &cache.payload).map_err(|_| invalid("invalid provider payload"))
+        Ok(())
+    }
+
+    /// A private export must use the exact bytes whose metadata was reviewed,
+    /// not the payload of another source or a partially committed refresh.
+    pub fn reviewed(raw: &[u8], spec: &ProxyProviderSpec, sha256: &str) -> Result<Self> {
+        let cache: Self = serde_yaml::from_slice(raw).map_err(|_| invalid("invalid provider cache"))?;
+        cache.verify(spec)?;
+        if format!("{:x}", Sha256::digest(cache.payload.as_bytes())) != sha256 {
+            return Err(invalid("provider cache changed"));
+        }
+        Ok(cache)
     }
 }
 
