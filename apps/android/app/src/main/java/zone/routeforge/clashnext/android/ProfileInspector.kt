@@ -142,6 +142,10 @@ internal class Profile(val format: Int, val bytes: ByteArray, val counts: JSONOb
     val managedSourceId: String? = if (managedRevision != null) sourceId else null,
     val moduleBase: ByteArray? = null, val documentName: String? = null)
 internal class SelectionEdit(val before: SelectionSnapshot, val choice: Command.Select?, val session: Session?)
+private class EditReview(val source: Profile, report: JSONObject, val generation: Long, val undo: Boolean) {
+    val before = report.getString("old_profile_id")
+    val after = report.getString("new_profile_id")
+}
 private class InputFailure(val feedback: String) : Exception()
 internal const val LIMIT = 8 * 1024 * 1024
 internal const val EDIT_LIMIT = 256 * 1024
@@ -833,6 +837,7 @@ internal class ProfileInspector internal constructor(application: Application, p
             syncSession = null
             syncRecovery = null
             preferenceRecovery = null
+            editRecovery = null
             selectedProfile = value
             closeModules()
             selections = null
@@ -845,6 +850,18 @@ internal class ProfileInspector internal constructor(application: Application, p
     var comparison by mutableStateOf<JSONObject?>(null)
         private set
     private var candidate: Profile? = null
+    private var editReview: EditReview? = null
+    private var editRecovery by mutableStateOf<EditReview?>(null)
+    val canUndoEdit get() = editRecovery != null && canOpenPreferences
+    val reviewingEditUndo get() = editReview?.undo == true
+    val comparisonSource: String get() = when {
+        reviewingEditUndo -> "编辑前原文"
+        editReview != null -> "编辑草稿"
+        reviewingManagedFile -> "托管副本"
+        renderedReview != null -> "模块生成的配置"
+        candidate?.sampleOnly == true -> "示例配置"
+        else -> "导入文件 / ${profileFormats[checkNotNull(candidate).format]}"
+    }
     var estimate by mutableStateOf<String?>(null)
         private set
     var feedback by mutableStateOf("选择 Clash YAML、Surge conf 或 sing-box JSON 文件，最大 8 MiB。")
@@ -1745,32 +1762,36 @@ internal class ProfileInspector internal constructor(application: Application, p
             } catch (_: Exception) { throw InputFailure("规则无效、未变化或无法安全修改，草稿已保留。") }
         }
         if (!current()) throw InputFailure("草稿已变化，请重新读取规则列表。")
-        previousFieldDraft = page.source
-        fieldPage = null
-        draft = updated.source
+        replaceDraft(updated.source, page.source)
         rulePage = updated
         feedback = "规则已写入草稿，请校验并比较。"
     }
 
-    private var previousFieldDraft by mutableStateOf<String?>(null)
-    val canUndoField: Boolean get() = previousFieldDraft != null && draft != null && !busy && Tunnel.session == null
+    // Keep exactly one prior text value in this editor, never in saved state or the clipboard.
+    private var previousDraft by mutableStateOf<String?>(null)
+    val canUndoDraft get() = previousDraft != null && draft != null && !busy && Tunnel.session == null
 
-    fun undoLastField() {
-        if (!canUndoField) return
-        updateDraft(previousFieldDraft ?: return)
-        feedback = "已撤销上次字段修改。"
+    private fun replaceDraft(value: String?, previous: String? = null) {
+        fieldPage = null
+        rulePage = null
+        previousDraft = previous
+        draft = value
+    }
+
+    fun undoDraft(expected: String) {
+        if (!canUndoDraft || draft !== expected) return
+        replaceDraft(previousDraft ?: return)
+        feedback = "已撤销上次修改，原文件未改变。"
     }
 
     fun updateDraft(value: String?) {
-        if (busy || draft == null) return
+        val current = draft ?: return
+        if (busy || current == value) return
         if (value != null && value.length > EDIT_LIMIT) {
             feedback = "源文本编辑上限为 256 KiB。"
             return
         }
-        fieldPage = null
-        rulePage = null
-        previousFieldDraft = null
-        draft = value
+        replaceDraft(value, if (value == null) null else current)
         feedback = if (value == null) "已放弃编辑。" else "仅编辑当前会话，不修改原文件。"
     }
 
@@ -1800,10 +1821,7 @@ internal class ProfileInspector internal constructor(application: Application, p
             catch (_: Exception) { throw InputFailure("字段缺失、值未变化或无法安全替换，草稿已保留。") }
         }
         if (profile !== old || draft != source || comparison != null || Tunnel.session != null) return@work
-        fieldPage = null
-        rulePage = null
-        previousFieldDraft = source
-        draft = next
+        replaceDraft(next, source)
         feedback = "已更新草稿，请校验并比较。"
     }
 
@@ -1811,6 +1829,7 @@ internal class ProfileInspector internal constructor(application: Application, p
         val old = profile ?: return@work
         val source = draft ?: return@work
         if (comparison != null || Tunnel.session != null) return@work
+        val generation = Tunnel.generation
         withContext(Dispatchers.IO) {
             try { checkManagedVersion(old) }
             catch (_: SettingsConflict) {
@@ -1823,18 +1842,61 @@ internal class ProfileInspector internal constructor(application: Application, p
             try { editedProfile(old, source) }
             catch (_: Exception) { throw InputFailure("配置校验失败，原配置未更改。") }
         }
-        if (profile !== old || draft != source || comparison != null || Tunnel.session != null) return@work
+        if (profile !== old || draft !== source || comparison != null || Tunnel.session != null || generation != Tunnel.generation) return@work
+        editReview = EditReview(old, diff, generation, undo = false)
         candidate = next
         comparison = diff
-        fieldPage = null
-        rulePage = null
-        previousFieldDraft = null
-        draft = null
+        replaceDraft(null)
         feedback = "配置已校验，等待确认。仅替换当前会话配置。"
     }
 
-    fun resolve(apply: Boolean) {
-        if (busy || comparison == null || (apply && Tunnel.session != null)) return
+    fun previewUndoEdit(current: Profile) {
+        val recovery = editRecovery ?: return
+        if (!canUndoEdit || current !== profile) return
+        val previous = recovery.source
+        val generation = Tunnel.generation
+        work {
+            val diff = withContext(Dispatchers.IO) {
+                try { checkManagedVersion(current) }
+                catch (_: SettingsConflict) { throw InputFailure("托管副本已被外部替换，未撤销。请重新打开托管副本。") }
+                NativeProfile.diff(current.format, current.bytes, previous.format, previous.bytes).contract(2, "offline_profile")
+            }
+            val review = EditReview(current, diff, generation, undo = true)
+            if (editRecovery !== recovery || current !== profile || !subscriptionOffline || generation != Tunnel.generation ||
+                review.before != recovery.after || review.after != recovery.before) {
+                throw InputFailure("配置或连接状态已变化，未撤销。请重新核对。")
+            }
+            editReview = review
+            candidate = previous
+            comparison = diff
+            feedback = "请核对编辑前原文的差异。撤销只恢复当前离线配置。"
+        }
+    }
+
+    fun resolve(report: JSONObject, apply: Boolean) {
+        if (busy || comparison !== report || (apply && Tunnel.session != null)) return
+        val edit = editReview
+        if (apply && edit != null) {
+            val reviewed = candidate ?: return
+            work {
+                val valid = withContext(Dispatchers.IO) {
+                    try {
+                        checkManagedVersion(edit.source)
+                        syncRevision(edit.source.bytes) == edit.before && syncRevision(reviewed.bytes) == edit.after
+                    } catch (_: SettingsConflict) { false }
+                    catch (_: InputFailure) { false }
+                }
+                synchronized(Tunnel) {
+                    val accepted = valid && edit.source === profile && candidate === reviewed && comparison === report &&
+                        Tunnel.generation == edit.generation && Tunnel.session == null && Tunnel.state.value.phase == Phase.Offline
+                    finishReview(accepted)
+                    if (!accepted) feedback = "配置或连接状态已变化，未应用。请重新核对。"
+                    else if (edit.undo) feedback = "已撤销上次编辑，未改动原文件。下次连接时生效。"
+                    else editRecovery = edit
+                }
+            }
+            return
+        }
         val render = renderedReview
         if (apply && render != null) {
             val reviewed = candidate ?: return
@@ -1873,6 +1935,7 @@ internal class ProfileInspector internal constructor(application: Application, p
     }
 
     private fun finishReview(apply: Boolean) {
+        editReview = null
         renderedReview = null
         reviewingManagedFile = false
         if (apply) { profile = candidate ?: return; estimate = null }

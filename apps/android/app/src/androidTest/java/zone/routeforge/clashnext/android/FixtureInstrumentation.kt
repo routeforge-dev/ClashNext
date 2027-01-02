@@ -1400,6 +1400,11 @@ class FixtureInstrumentation : Instrumentation() {
             }
             error("Offline profile operation timed out")
         }
+        fun act(block: () -> Unit) {
+            runOnMainSync { block() }
+            awaitIdle()
+        }
+        fun resolve(apply: Boolean) = act { model.resolve(checkNotNull(model.comparison), apply) }
         val directory = java.io.File(targetContext.cacheDir, "review-" + java.util.UUID.randomUUID())
         runOnMainSync {
             model = ProfileInspector(targetContext.applicationContext as android.app.Application, directory)
@@ -1439,6 +1444,18 @@ class FixtureInstrumentation : Instrumentation() {
         runOnMainSync {
             check(model.draft == "proxies: [" && model.comparison == null)
             check(model.connectableProfile == null && !model.feedback.contains("proxies"))
+            val invalid = checkNotNull(model.draft)
+            model.updateDraft(invalid)
+            model.updateDraft("x".repeat(EDIT_LIMIT + 1))
+            check(model.canUndoDraft && model.draft === invalid)
+            model.undoDraft(invalid)
+            check(!model.canUndoDraft && model.draft == payload.decodeToString())
+            model.updateDraft(manual)
+            model.updateDraft(changed)
+            model.undoDraft(invalid)
+            check(model.draft == changed && model.canUndoDraft)
+            model.undoDraft(checkNotNull(model.draft))
+            check(model.draft == manual && !model.canUndoDraft && model.comparison == null)
         }
         val paged = "# 手工修改\r\nsecret: private\r\ndns:\r\n  ipv6: false\r\nrules:\r\n" +
             "  - DOMAIN,private.example,DIRECT\r\n".repeat(33)
@@ -1471,9 +1488,9 @@ class FixtureInstrumentation : Instrumentation() {
         awaitIdle()
         runOnMainSync {
             check(model.draft == paged.replaceFirst("false", "true") && model.fieldPage == null)
-            check(model.canUndoField)
-            model.undoLastField()
-            check(!model.canUndoField && model.draft == paged && model.fieldPage == null)
+            check(model.canUndoDraft)
+            model.undoDraft(checkNotNull(model.draft))
+            check(!model.canUndoDraft && model.draft == paged && model.fieldPage == null)
             check(model.comparison == null && model.connectableProfile == null)
             model.loadFields()
         }
@@ -1503,7 +1520,7 @@ class FixtureInstrumentation : Instrumentation() {
         awaitIdle()
         runOnMainSync {
             check(model.rulePage?.total == 32 && model.rulePage?.offset == 0)
-            model.undoLastField()
+            model.undoDraft(checkNotNull(model.draft))
             check(model.draft == paged && model.rulePage == null)
             model.updateDraft(manual)
             model.editRule(staleRules, RuleAction.Delete, 0)
@@ -1528,15 +1545,22 @@ class FixtureInstrumentation : Instrumentation() {
                 check(model.draft == null && model.connectableProfile == null)
                 check(model.comparison?.getString("new_mode") == "global")
                 check(checkNotNull(model.profile).bytes.contentEquals(payload))
-                model.resolve(apply)
+                check(!model.canUndoDraft && model.comparisonSource == "编辑草稿")
+            }
+            resolve(apply)
+            runOnMainSync {
                 if (apply) check(model.consumeConsent(true) == null)
+                check(model.canUndoEdit == apply)
                 val expected = if (apply) changed.encodeToByteArray() else payload
                 check(checkNotNull(model.connectableProfile).bytes.contentEquals(expected))
             }
         }
         runOnMainSync { model.saveManaged(checkNotNull(model.profile)) }
         awaitIdle()
-        runOnMainSync { check(model.profile?.managedRevision?.length == 64 && model.profile?.sourceId == importedSource) }
+        runOnMainSync {
+            check(model.profile?.managedRevision?.length == 64 && model.profile?.sourceId == importedSource)
+            check(!model.canUndoEdit)
+        }
         val saved = java.io.File(directory, "profile.yaml")
         check(saved.readBytes().contentEquals(changed.encodeToByteArray()))
         runOnMainSync { model.openManaged() }
@@ -1544,7 +1568,7 @@ class FixtureInstrumentation : Instrumentation() {
         saved.writeBytes(payload)
         runOnMainSync {
             check(model.comparison != null)
-            model.resolve(true)
+            model.resolve(checkNotNull(model.comparison), true)
         }
         awaitIdle()
         runOnMainSync {
@@ -1553,21 +1577,65 @@ class FixtureInstrumentation : Instrumentation() {
             model.openManaged()
         }
         awaitIdle()
-        runOnMainSync { model.resolve(true) }
-        awaitIdle()
-        runOnMainSync {
-            val reopened = checkNotNull(model.connectableProfile)
-            check(reopened.bytes.contentEquals(payload) && reopened.sourceId == importedSource)
-        }
-        // Another writer replaces the managed copy. The editor reviews the file on disk before editing.
+        resolve(true)
+        val reopened = checkNotNull(model.connectableProfile)
+        check(reopened.bytes.contentEquals(payload) && reopened.sourceId == importedSource)
         val external = "# 外部替换\n" + payload.decodeToString()
+        val annotated = "# private-sentinel\r\n" + payload.decodeToString()
+        fun compareComment() {
+            act { model.beginEdit() }
+            act { model.updateDraft(annotated); model.previewEdit() }
+            val range = sourceRangeReading(checkNotNull(model.comparison))
+            check("原范围 / 0 行（插入）" in range && "private-sentinel" !in range && model.profile === reopened)
+        }
+        compareComment()
+        saved.writeText(external)
+        resolve(true)
+        check(model.profile === reopened && !model.canUndoEdit && "未应用" in model.feedback && saved.readText() == external)
+        saved.writeBytes(payload)
+        compareComment()
+        resolve(true)
+        val edited = checkNotNull(model.connectableProfile)
+        check(edited.bytes.decodeToString() == annotated && model.canUndoEdit && saved.readBytes().contentEquals(payload))
+        fun reviewUndo() {
+            act { model.previewUndoEdit(edited) }
+            check(model.reviewingEditUndo && model.comparisonSource == "编辑前原文" && model.connectableProfile == null)
+            check("新范围 / 0 行（删除）" in sourceRangeReading(checkNotNull(model.comparison)))
+        }
+        reviewUndo()
+        val cancelled = checkNotNull(model.comparison)
+        resolve(false)
+        check(model.profile === edited && model.canUndoEdit && saved.readBytes().contentEquals(payload))
+        reviewUndo()
+        val pending = checkNotNull(model.comparison)
+        act { model.resolve(cancelled, true) }
+        check(model.comparison === pending && model.profile === edited)
+        val live = checkNotNull(Tunnel.begin(edited, local = true))
+        try {
+            act { model.resolve(pending, true) }
+            check(Tunnel.session === live && !live.stopping && model.profile === edited && model.comparison === pending)
+        } finally { Tunnel.finish(live, "") }
+        resolve(true)
+        check(model.profile === edited && model.canUndoEdit && "未应用" in model.feedback)
+        reviewUndo()
+        saved.writeText(external)
+        resolve(true)
+        check(model.profile === edited && "未应用" in model.feedback && saved.readText() == external)
+        act { model.previewUndoEdit(edited) }
+        check(model.comparison == null && model.profile === edited && "未撤销" in model.feedback)
+        saved.writeBytes(payload)
+        reviewUndo()
+        resolve(true)
+        check(model.connectableProfile === reopened && !model.canUndoEdit && saved.readBytes().contentEquals(payload))
+        check("下次连接" in model.feedback && Tunnel.session == null && Tunnel.state.value.phase == Phase.Offline)
+        // Another writer replaces the managed copy. The editor reviews the file on disk before editing.
         saved.writeText(external)
         runOnMainSync { model.beginEdit() }
         awaitIdle()
         runOnMainSync {
             check(model.draft == null && model.comparison != null && model.feedback.contains("外部替换"))
             check(checkNotNull(model.profile).bytes.contentEquals(payload))
-            model.resolve(true)
+            model.resolve(checkNotNull(model.comparison), true)
         }
         awaitIdle()
         runOnMainSync { model.beginEdit() }
@@ -1584,6 +1652,7 @@ class FixtureInstrumentation : Instrumentation() {
             check(model.feedback == "托管副本已被外部替换，草稿未保存。请放弃编辑并重新打开托管副本。")
             check(model.comparison == null && model.draft == "$external# 草稿\n")
             model.updateDraft(null)
+            check(!model.canUndoDraft && !model.canUndoEdit)
             model.saveManaged(checkNotNull(model.profile))
         }
         awaitIdle()
@@ -1592,13 +1661,13 @@ class FixtureInstrumentation : Instrumentation() {
         }
         check(saved.readText() == newer)
         check(checkNotNull(targetContext.contentResolver.openInputStream(uri)).use { it.readBytes() }.contentEquals(payload))
+        android.util.Log.i("ClashNextVPN", "profile edit undo: text, fields, rules, cancellation, stale reviews, live session and managed conflicts verified")
         // Exercise the shared home/tile/widget gate without ever requesting system permission.
         for (enabled in listOf(false, true)) {
             saved.writeText("# private.example\ntun: {strict-route: $enabled}\nrules: ['MATCH,DIRECT']\n")
             runOnMainSync { model.openManaged() }
             awaitIdle()
-            runOnMainSync { model.resolve(true) }
-            awaitIdle()
+            resolve(true)
             kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Main) {
                 val selected = checkNotNull(model.connectableProfile)
                 val result = model.preflightVpn()
@@ -1954,6 +2023,64 @@ class FixtureInstrumentation : Instrumentation() {
         } finally { root.deleteRecursively() }
     }
 
+    private fun exerciseSourceRanges() {
+        fun compare(old: String, next: String) = NativeProfile.diff(0, old.encodeToByteArray(), 0, next.encodeToByteArray())
+            .contract(2, "offline_profile")
+        val text = "mode: rule\nsecret: private-sentinel\n"
+        val comment = "# hidden-comment\n$text"
+        val changed = compare(comment, comment.replace("hidden", "other"))
+        check(!changed.getBoolean("mode_changed") && changed.getJSONObject("rules").getBoolean("equal"))
+        val reading = sourceRangeReading(changed)
+        check("原文有变更 / 3 → 3 行" in reading && "首处差异 / 第 1 行" in reading)
+        check("hidden-comment" !in reading && "private-sentinel" !in reading && "secret" !in reading)
+        val insertion = sourceRangeReading(compare(text, comment))
+        check("原范围 / 0 行（插入）" in insertion && "新范围 / 第 1 行" in insertion)
+        val deletion = sourceRangeReading(compare(comment, text))
+        check("原范围 / 第 1 行" in deletion && "新范围 / 0 行（删除）" in deletion)
+        check("首处差异 / 第 1 行" in sourceRangeReading(compare(text, text.replaceFirst("\n", "\r\n"))))
+        check("首处差异 / 第 2 行" in sourceRangeReading(compare(text, text.dropLast(1))))
+        val enclosing = sourceRangeReading(compare(comment, "# other\n${text.dropLast(1)}"))
+        check("原范围 / 第 1 至 3 行" in enclosing && "新范围 / 第 1 至 3 行" in enclosing)
+        val equal = compare(text, text)
+        check(sourceRangeReading(equal) == "原文一致 / 共 2 行")
+        fun unavailable(report: org.json.JSONObject) {
+            val result = sourceRangeReading(report)
+            check("不可用" in result && "原文一致" !in result && "private-sentinel" !in result)
+        }
+        val invalidId = org.json.JSONObject(equal.toString())
+        invalidId.put("old_profile_id", "x".repeat(64)).put("new_profile_id", "x".repeat(64))
+        unavailable(invalidId)
+        val range = equal.getJSONObject("source_range")
+        equal.remove("source_range")
+        unavailable(equal)
+        equal.put("source_range", range)
+        range.remove("first_line")
+        unavailable(equal)
+        range.put("first_line", org.json.JSONObject.NULL)
+        for (bad in listOf(-1, 1, 0.5, "0", "private-sentinel", org.json.JSONObject.NULL)) {
+            range.put("old_span", bad)
+            unavailable(equal)
+        }
+        val delta = changed.getJSONObject("source_range")
+        for (bad in listOf(0, 4, "1", true, org.json.JSONObject.NULL)) {
+            delta.put("first_line", bad)
+            unavailable(changed)
+        }
+        delta.put("first_line", 1).put("new_span", 2)
+        unavailable(changed)
+        for ((format, original) in listOf(
+            1 to "[Rule]\nDOMAIN,review.test,DIRECT\nFINAL,REJECT",
+            2 to """{"outbounds":[{"type":"socks","tag":"edge","server":"127.0.0.1","server_port":1080}],"route":{"final":"edge"}}"""
+        )) {
+            val profile = Profile(format, original.encodeToByteArray(), org.json.JSONObject(), documentName = "private-sentinel")
+            val (edited, diff) = editedProfile(profile, "$original\n")
+            check(edited.format == format && edited.documentName == profile.documentName)
+            val summary = sourceRangeReading(diff)
+            check("首处差异 / 第 ${original.lines().size} 行" in summary && "private-sentinel" !in summary && "127.0.0.1" !in summary)
+        }
+        android.util.Log.i("ClashNextVPN", "profile source range: three formats, comments, zero spans, CRLF, EOF, enclosing ranges, legacy and malformed input verified")
+    }
+
     private fun exerciseRules() {
         val header = "# 样例\r\nsecret: private\r\nrules: # keep\r\n"
         val first = "  - 'DOMAIN,one.test,DIRECT' # 标签"
@@ -2179,6 +2306,7 @@ class FixtureInstrumentation : Instrumentation() {
             exerciseOverrides()
             exerciseVpnRoutes()
             exerciseLanAccess()
+            exerciseSourceRanges()
             exerciseRules()
             exerciseModules()
             exerciseModeRejection()

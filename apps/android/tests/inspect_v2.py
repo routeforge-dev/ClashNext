@@ -992,12 +992,31 @@ def exercise_managed_replacement(profile):
     # The editor never opens on the stale copy. It reviews the file on disk first.
     fixture.click('编辑源文本', scroll=True)
     page_feedback('托管副本已被外部替换，请先确认差异再编辑。')
+    fixture.app('原文对照', scroll=True)
+    fixture.app('当前配置 → 托管副本', scroll=True)
+    line = len(profile.splitlines()) + 1
+    summary = fixture.label(fixture.app('原文有变更', scroll=True))
+    if not all(label in summary for label in (f'首处差异 / 第 {line} 行', '原范围 / 0 行（插入）', f'新范围 / 第 {line} 行')):
+        raise RuntimeError('Comment-only insertion was not located in the managed review')
+    if any('external 1' in fixture.label(n) or 'v4.example' in fixture.label(n) for n in fixture.tree()):
+        raise RuntimeError('Managed review exposed raw source text')
+    fixture.app('规则 3 → 3 · 未变', scroll=True)
     fixture.click('应用变更', scroll=True)
     page_feedback('已替换当前配置，未启动连接。')
     fixture.click('编辑源文本', scroll=True)
     fixture.app('# external 1')
-    fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
-                             n.get('class') == 'android.widget.EditText', 'source draft'))
+
+    def focus_source():
+        fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                                 n.get('class') == 'android.widget.EditText', 'source draft'))
+
+    focus_source()
+    fixture.adb('shell', 'input', 'text', 'x')
+    fixture.click('撤销')
+    fixture.app('已撤销上次修改，原文件未改变。')
+    fixture.click('校验并比较')
+    fixture.app('配置未修改。')
+    focus_source()
     fixture.adb('shell', 'input', 'text', 'unsaved-draft')
     fixture.app('unsaved-draft')
     second = profile.rstrip('\n') + '\n# external 2'
@@ -1016,6 +1035,56 @@ def exercise_managed_replacement(profile):
     fixture.click('应用变更', scroll=True)
     page_feedback('已替换当前配置，未启动连接。')
     print('managed replacement: draft rejected, managed copy unchanged', flush=True)
+
+    fixture.click('编辑源文本', scroll=True)
+    fixture.click('规则列表')
+    fixture.click('2 / DOMAIN,example.org,B')
+    fixture.click('删除规则')
+    fixture.click('确认从草稿删除')
+    fixture.app('规则总数 / 2')
+    fixture.click('校验并比较')
+    page_feedback('配置已校验，等待确认。')
+    fixture.app('当前配置 → 编辑草稿', scroll=True)
+    fixture.app('新范围 / 0 行（删除）', scroll=True)
+    fixture.click('应用变更', scroll=True)
+    page_feedback('已替换当前配置，未启动连接。')
+    fixture.app('节点 1 · 策略组 2 · 规则 2')
+    def undo_review():
+        fixture.click('撤销上次编辑', scroll=True)
+        page_feedback('请核对编辑前原文的差异。')
+        fixture.app('当前配置 → 编辑前原文', scroll=True)
+        fixture.app('原范围 / 0 行（插入）', scroll=True)
+        fixture.app('规则 2 → 3 · 内容改变', scroll=True)
+
+    undo_review()
+    fixture.click('保留当前配置', scroll=True)
+    page_feedback('已保留当前配置。')
+    fixture.app('节点 1 · 策略组 2 · 规则 2')
+    if private_file(managed) != second:
+        raise RuntimeError('Offline edit or cancelled undo changed the managed file')
+    # Recreate the activity with the same offline document. No editor, IME or source capture.
+    adb = fixture.adb
+    previous = adb('shell', 'settings', 'get', 'system', 'font_scale').strip()
+    try:
+        adb('shell', 'cmd', 'uimode', 'night', 'no')
+        adb('shell', 'wm', 'density', '480')
+        adb('shell', 'settings', 'put', 'system', 'font_scale', '1.5')
+        fixture.app('节点 1 · 策略组 2 · 规则 2')
+        undo_review()
+        fixture.click('确认撤销编辑', scroll=True)
+        page_feedback('已撤销上次编辑，未改动原文件。下次连接时生效。')
+        fixture.app('节点 1 · 策略组 2 · 规则 3')
+        if private_file(managed) != second:
+            raise RuntimeError('Offline undo changed the managed file')
+    finally:
+        if previous == 'null':
+            adb('shell', 'settings', 'delete', 'system', 'font_scale')
+        else:
+            adb('shell', 'settings', 'put', 'system', 'font_scale', previous)
+        adb('shell', 'wm', 'density', '360')
+        adb('shell', 'cmd', 'uimode', 'night', 'yes')
+    fixture.app('节点 1 · 策略组 2 · 规则 3')
+    print('profile source UI: comment range, text undo, reviewed edit, cancellation and offline undo at 360 dp / 1.5x verified', flush=True)
 
 
 def conversion_button(node, label, enabled=True):
@@ -1231,6 +1300,7 @@ def exercise_subscriptions():
     click('关闭自动更新')
     click('审阅新版本', scroll=True)
     app('审阅订阅 1')
+    app('没有当前配置，无法对照原文。', scroll=True)
     click('取消审阅订阅', scroll=True)
     click('订阅 2')
     click('审阅新版本', scroll=True)
@@ -1239,6 +1309,8 @@ def exercise_subscriptions():
     app('已切换至订阅 2，尚未连接。')
     click('订阅 1')
     click('审阅新版本', scroll=True)
+    app('当前配置 → 订阅 1', scroll=True)
+    app('新范围 / 0 行（删除）', scroll=True)
     app('模式 全局 → 规则', scroll=True)
     click('确认切换订阅', scroll=True)
     app('已切换至订阅 1，尚未连接。')
@@ -2124,6 +2196,7 @@ def main():
     receive(notes, fixture.PACKAGE)
     for marker in ('node search:', 'node lists:', 'node recipes:', 'node filters JNI:', 'DNS lab JNI:',
                    'private requests:', 'request reasons:', 'subscription recovery:',
+                   'profile source range:', 'profile edit undo:',
                    'profile sync review:', 'profile documents:', 'reviewed documents:', 'session probes:',
                    'network controls JNI:', 'automatic groups UI:',
                    'profile export:', 'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
@@ -2322,6 +2395,8 @@ def main():
     exercise_managed_replacement(profile)
     fixture.choose('比较新配置', 'instrument-next.yaml')
     page_feedback('请先核对差异，再决定是否替换当前配置。')
+    app('当前配置 → 导入文件 / Clash YAML', scroll=True)
+    app('首处差异 / 第 1 行', scroll=True)
     app('模式 规则 → 全局', scroll=True)
     app('规则 3 → 3 · 内容改变', scroll=True)
     print('profile diff UI: same-count rule replacement visible before adoption', flush=True)
