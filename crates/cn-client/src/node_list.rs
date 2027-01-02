@@ -43,6 +43,7 @@ pub fn request(raw: &[u8], expected: Option<&str>) -> Value {
     let target = match req.to {
         ProxyProviderFormat::Clash => Target::Clash,
         ProxyProviderFormat::SingBox => Target::SingBox,
+        ProxyProviderFormat::UriList => Target::UriList,
         _ => return invalid(),
     };
     let render = || {

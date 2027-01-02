@@ -12,7 +12,7 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy)]
-pub enum Target { Clash, SingBox }
+pub enum Target { Clash, SingBox, UriList }
 
 // Detection belongs to offline conversion, never to persisted provider formats.
 #[derive(Clone, Copy, Deserialize)]
@@ -142,6 +142,17 @@ impl Conversion {
         #[derive(Serialize)]
         struct SingBox { outbounds: Vec<serde_json::Value> }
         let (format, rendered) = match target {
+            Target::UriList => {
+                let mut links = Zeroizing::new(String::new());
+                for (index, node) in self.nodes.iter().enumerate() {
+                    let start = links.len();
+                    crate::subscription::share::write_link(node, &mut links).ok_or(Error::Unsupported(index + 1))?;
+                    if links.len() - start > 16384 { return Err(Error::Unsupported(index + 1)); }
+                    links.push('\n');
+                    if links.len() > LIMIT { return Err(Error::Size); }
+                }
+                (ProxyProviderFormat::UriList, std::mem::take(&mut *links))
+            }
             Target::Clash => {
                 let proxies = self.nodes.iter().enumerate().map(|(i, n)| {
                     export_clash_node(n, i).map_err(|_| Error::Unsupported(i + 1))
