@@ -116,6 +116,33 @@ fn transport(error: reqwest::Error) -> FailureKind {
     }
 }
 
+/// A validated private address is not permission to issue a request. The
+/// host must supply the exact reviewed digest again for each download.
+#[cfg(feature = "remote-modules")]
+pub struct DownloadPlan {
+    url: reqwest::Url,
+    revision: String,
+}
+
+#[cfg(feature = "remote-modules")]
+impl DownloadPlan {
+    pub fn review(bytes: &[u8]) -> Result<Self, &'static str> {
+        let invalid = "expected one private HTTPS subscription address";
+        let raw = std::str::from_utf8(bytes).map_err(|_| invalid)?.trim_end_matches(['\r','\n']);
+        let url = crate::module_library::remote::subscription_endpoint(raw).map_err(|_| invalid)?;
+        let revision = hex::encode(digest(&SHA256, bytes));
+        Ok(Self { url, revision })
+    }
+
+    pub fn revision(&self) -> &str { &self.revision }
+
+    pub async fn fetch(&self, approved: &str) -> Result<String, &'static str> {
+        if approved != self.revision { return Err("subscription address changed or not approved"); }
+        tokio::time::timeout(Duration::from_secs(20), crate::module_library::remote::download(&self.url, true))
+            .await.map_err(|_| "subscription request timed out")?.map_err(|_| "private subscription unavailable or expired")
+    }
+}
+
 /// Never propagate HTTP errors: reqwest diagnostics may include subscription credentials.
 pub async fn update(
     state: &Path,

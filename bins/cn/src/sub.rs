@@ -31,6 +31,12 @@ pub(crate) enum Action {
     Convert {
         #[command(flatten)]
         list: ListJob,
+        /// Append one private HTTPS subscription after local inputs. File contains only the URL.
+        #[arg(long, value_name = "FILE", conflicts_with = "target_report")]
+        append_url_file: Option<PathBuf>,
+        /// Permit one direct HTTPS request for this exact address digest.
+        #[arg(long, value_name = "SHA256", requires = "append_url_file")]
+        allow_download: Option<String>,
         /// Local JavaScript producing a bounded recipe. Preview first for its exact SHA-256.
         #[arg(long, value_name = "FILE", conflicts_with_all = ["recipe", "sort"])]
         processor: Option<PathBuf>,
@@ -120,8 +126,8 @@ pub(crate) struct ListJob {
     pub from: ListSource,
     #[arg(long, value_enum, required_unless_present = "target_report")]
     pub to: Option<ListTarget>,
-    /// Repeat in merge order. Use --from auto to detect each file independently.
-    #[arg(long, required = true)]
+    /// Repeat in merge order. Use - once for private piped text, --from auto for mixed formats.
+    #[arg(long, required_unless_present = "append_url_file")]
     pub input: Vec<PathBuf>,
     /// Keep names matching this regular expression.
     #[arg(long)]
@@ -164,11 +170,11 @@ impl ListTarget {
 
 impl ListJob {
     pub fn render(&self, inline: Option<&cn_ir::node_list::recipe::Recipe>) -> Result<cn_ir::node_list::Converted, String> {
-        self.prepare(None, inline, None)?.finish(self.to.ok_or("choose an output target")?.target(), self.sort).map_err(|e| e.to_string())
+        self.prepare(None, inline, None, None)?.finish(self.to.ok_or("choose an output target")?.target(), self.sort).map_err(|e| e.to_string())
     }
 
     fn prepare(&self, mut review: Option<&mut Context>, inline: Option<&cn_ir::node_list::recipe::Recipe>,
-               processor: Option<&[u8]>) -> Result<cn_ir::node_list::Conversion, String> {
+               processor: Option<&[u8]>, remote: Option<(&cn_client::providers::DownloadPlan, &str)>) -> Result<cn_ir::node_list::Conversion, String> {
         if let Some(ctx) = review.as_deref_mut() {
             ctx.update(b"cn-node-list-review-v1");
             field(ctx, self.from.to_possible_value().unwrap().get_name().as_bytes());
@@ -192,11 +198,28 @@ impl ListJob {
         };
         let mut conversion = Conversion::new(self.filter.as_deref(), self.exclude.as_deref(), self.deduplicate)
             .map_err(|e| e.to_string())?;
+        let mut piped = false;
         for path in &self.input {
-            let bytes = crate::sync_cli::read_document(path, conversion.remaining_bytes() as u64)?;
+            let bytes = if path == Path::new("-") {
+                if piped || std::io::IsTerminal::is_terminal(&std::io::stdin()) { return Err("expected one private input pipe".into()); }
+                piped = true;
+                let mut data = zeroize::Zeroizing::new(Vec::new());
+                std::io::stdin().lock().take(conversion.remaining_bytes() as u64 + 1).read_to_end(&mut data)
+                    .map_err(|_| "cannot read private input")?;
+                data
+            } else { crate::sync_cli::read_document(path, conversion.remaining_bytes() as u64)? };
             let text = std::str::from_utf8(&bytes).map_err(|_| "node list is not UTF-8")?;
             if let Some(ctx) = review.as_deref_mut() { field(ctx, &bytes); }
             conversion = conversion.add_source(from, text).map_err(|e| e.to_string())?;
+        }
+        if let Some((plan, approval)) = remote {
+            let text = zeroize::Zeroizing::new(crate::live_cli::block_on_cli(plan.fetch(approval))??);
+            if let Some(ctx) = review.as_deref_mut() {
+                field(ctx, b"cn-explicit-subscription-v1");
+                field(ctx, plan.revision().as_bytes());
+                field(ctx, text.as_bytes());
+            }
+            conversion = conversion.add_source(from, &text).map_err(|e| e.to_string())?;
         }
         let recipe = if let Some(script) = processor {
             let source = std::str::from_utf8(script).map_err(|_| "invalid local processor")?;
@@ -379,10 +402,20 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
         }
         #[cfg(not(target_os = "ios"))]
         Action::Recipe { recipe } => crate::cui::edit_recipe(recipe.as_deref()),
-        Action::Convert { list, output, preview, target_report, expect_revision, processor, allow_processor, resolve_via, resolve_ipv6, allow_resolve } => {
+        Action::Convert { list, output, preview, target_report, expect_revision, processor, allow_processor, resolve_via, resolve_ipv6, allow_resolve, append_url_file, allow_download } => {
             if target_report {
-                return list.prepare(None, None, None)?.target_report(list.sort).map_err(|e| e.to_string());
+                return list.prepare(None, None, None, None)?.target_report(list.sort).map_err(|e| e.to_string());
             }
+            let remote = if let Some(path) = append_url_file {
+                if !preview && expect_revision.is_none() { return Err("review subscription before export".into()); }
+                let bytes = crate::sync_cli::read_document(&path, 8194)?;
+                let plan = cn_client::providers::DownloadPlan::review(&bytes)?;
+                if preview && allow_download.is_none() {
+                    return Ok(json!({"status":"download_permission_required", "address_sha256":plan.revision()}));
+                }
+                if allow_download.as_deref() != Some(plan.revision()) { return Err("subscription address changed or not approved".into()); }
+                Some(plan)
+            } else { None };
             let script = if let Some(path) = processor {
                 if !preview && expect_revision.is_none() { return Err("preview the processor result before export".into()); }
                 let name = path.to_string_lossy();
@@ -398,7 +431,8 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
                 Some(bytes)
             } else { None };
             let mut review = (preview || expect_revision.is_some()).then(|| Context::new(&SHA256));
-            let mut prepared = list.prepare(review.as_mut(), None, script.as_ref().map(|s| s.as_slice()))?;
+            let mut prepared = list.prepare(review.as_mut(), None, script.as_ref().map(|s| s.as_slice()),
+                remote.as_ref().zip(allow_download.as_deref()))?;
             let mut resolved = 0;
             if let Some(addr) = resolve_via {
                 if addr.port() == 0 || addr.ip().is_unspecified() || addr.ip().is_multicast() || addr.ip() == std::net::Ipv4Addr::BROADCAST {
@@ -434,7 +468,7 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
                     .map_err(|_| "cannot identify output directory")?)?;
             }
             let mut report = json!({"status":if preview {"preview"} else {"saved"},
-                "sources":list.input.len(), "nodes":result.nodes, "filtered":result.filtered,
+                "sources":list.input.len() + usize::from(remote.is_some()), "nodes":result.nodes, "filtered":result.filtered,
                 "duplicates":result.duplicates, "bytes":result.document.len()});
             if !result.steps.is_empty() { report["steps"] = json!(result.steps); }
             if resolved != 0 { report["resolved_domains"] = json!(resolved); }

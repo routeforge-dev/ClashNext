@@ -195,6 +195,45 @@ fn mixed_files_keep_order_and_reject_the_entire_batch_on_loss() {
 }
 
 #[test]
+fn append_requires_a_matching_address_grant_and_pipe_input_remains_private() {
+    use std::{io::Write, process::{Command, Stdio}};
+    let dir = tempfile::tempdir().unwrap();
+    let address = dir.path().join("private-url");
+    let output = dir.path().join("new");
+    fs::write(&address, "https://feeds.test/sub?key=fixture\n").unwrap();
+    let request = |options: &[&str]| {
+        let response = Command::new(env!("CARGO_BIN_EXE_cn")).args(["sub","convert","--from","auto","--to","clash","--append-url-file"])
+            .arg(&address).args(options).output().unwrap();
+        for bytes in [&response.stdout, &response.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains("fixture") && !text.contains("feeds.test") && !text.contains("private-url"));
+        }
+        response
+    };
+    let first = request(&["--preview"]);
+    let plan: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(plan["status"], "download_permission_required");
+    let grant = plan["address_sha256"].as_str().unwrap();
+    fs::write(&address, "https://feeds.test/sub?key=fixture2\n").unwrap();
+    let denied = request(&["--allow-download",grant,"--preview"]);
+    assert!(!denied.status.success() && String::from_utf8_lossy(&denied.stderr).contains("not approved"));
+    assert!(!request(&["--expect-revision",grant,"--output",output.to_str().unwrap()]).status.success());
+    for raw in ["http://feeds.test/", "https://127.0.0.1/", "https://feeds.test:8443/", "https://user:fixture@feeds.test/"] {
+        fs::write(&address, raw).unwrap();
+        assert!(!request(&["--preview"]).status.success());
+    }
+    assert!(!output.exists());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cn")).args(["sub","convert","--from","auto","--to","clash","--input","-","--preview"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"http://reader:fixture@feeds.test#edge").unwrap();
+    let reply = child.wait_with_output().unwrap();
+    assert!(reply.status.success() && reply.stderr.is_empty());
+    let result: serde_json::Value = serde_json::from_slice(&reply.stdout).unwrap();
+    assert_eq!(result["nodes"], 1);
+    assert!(!result.to_string().contains("fixture") && !result.to_string().contains("feeds.test"));
+}
+
+#[test]
 fn isolated_node_documents_round_trip_without_adding_a_route() {
     let source = Conversion::new(None, None, false).unwrap()
         .add(Source::SurgeList, "second=http,edge.example,8080").unwrap()
