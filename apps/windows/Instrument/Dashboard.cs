@@ -121,6 +121,8 @@ public sealed partial class MainWindow
             Grid.SetRow(right, fullPage ? 0 : wide ? row : row + 1);
         }
         Pair(BasicFeatures, EnhancedFeatures, 0, false);
+        Pair(NetworkAccess, NetworkBlock, 0, false);
+        Pair(NetworkDns, NetworkSniff, 2, false);
         Pair(ProfilePanel, SubscriptionPanel, 0, currentPage != "profiles");
         Pair(TracePanel, DnsPanel, 0, currentPage != "advanced");
         Pair(DoctorPanel, RulePanel, splitContent ? 1 : 2, currentPage != "advanced");
@@ -295,7 +297,7 @@ public sealed partial class MainWindow
         PaintHub();
         PaintGroupRows();
         var takeover = SampleTakeover; var pool = takeover?["fake_ip_pool"];
-        string dnsState = runtime.DnsListener?.ToString() ?? ((bool?)takeover?["dns_enabled"] switch
+        string dnsState = runtime.DnsListener?.ToString() ?? (Runtime.NetworkFlag(takeover, "dns_enabled") switch
             { true => "已启用", false => "已关闭", _ => "—" });
         PoolUsage.Text = pool == null ? Unsampled : $"IPv4　{Number(pool["ipv4_used"])} / {Number(pool["ipv4_capacity"])}\nIPv6　{Number(pool["ipv6_used"])} / {Number(pool["ipv6_capacity"])}";
         Diagnostics.Text = $"DNS 监听 │ {dnsState}\nFake-IP 池 │ {PoolUsage.Text}";

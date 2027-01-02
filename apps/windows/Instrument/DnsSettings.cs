@@ -23,7 +23,8 @@ public sealed partial class MainWindow
     private DnsCheck? reviewedDns;
     private string DnsSummary => reviewedDns?.Summary ?? (dns.Empty ? "跟随订阅" : "已读取本机偏好");
     private const string LanBlocked = "订阅要求开放局域网访问，内核无法启动。请在本机覆写中将“局域网访问”设为“仅本机”。";
-    private sealed record DnsCheck(string Revision, string Summary, string Preview, bool RequiresLan, string? TunBlock)
+    private sealed record DnsCheck(string Revision, string Summary, string Preview, bool RequiresLan, string? TunBlock,
+        bool? DnsEnabled, string? Mode, bool? Sniffing)
     {
         public string Description => TunBlock == null ? Summary : $"{Summary}\n{TunBlock}";
     }
@@ -46,7 +47,8 @@ public sealed partial class MainWindow
             "sniffer.skip-domain" => $"{effective[key]?.AsArray().Count ?? 0} 项",
             _ => summary
         };
-        return new(composed.Revision, summary, preview, requiresLan, composed.TunBlock);
+        return new(composed.Revision, summary, preview, requiresLan, composed.TunBlock,
+            (bool?)effective["dns.enable"], (string?)effective["dns.enhanced-mode"], (bool?)effective["sniffer.enable"]);
     }
 
     private string dnsBaseline = "";
@@ -175,7 +177,7 @@ public sealed partial class MainWindow
         DnsDiscard.IsEnabled = offline;
         DnsStatus.Text = dnsUnreadable ? "无法读取应用偏好，已阻止连接。请检查应用设置文件。" :
             profilePath == null ? "选择配置后可校验覆写。" : dirty ? "尚未保存。保存或放弃后可切换选项和连接。" :
-            runtime.Running ? (bool?)SampleTakeover?["dns_enabled"] switch
+            runtime.Running ? Runtime.NetworkFlag(FreshTakeover, "dns_enabled") switch
             {
                 true => "当前连接的 DNS 已生效。断开后可修改。",
                 false => "当前连接未启用 DNS。断开后可修改。",

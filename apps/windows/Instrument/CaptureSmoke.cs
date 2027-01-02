@@ -355,6 +355,9 @@ public sealed partial class MainWindow
     private async Task ExerciseSessionHealth(string fixture, string theme, string commit, string output)
     {
         OpenPage(5);
+        await ActivateReading(PeriodicEntry);
+        if (currentPage != "test" || TestPage.Visibility != Visibility.Visible || BlockChange.IsEnabled ||
+            PeriodicChange.Visibility != Visibility.Collapsed) throw new InvalidDataException("Offline test shortcut");
         static Task<bool> Yes(string _) => Task.FromResult(true);
         if (ClashNext.Windows.Runtime.HealthProbes(new System.Text.Json.Nodes.JsonObject()) != null || !PeriodicStart.IsEnabled)
             throw new InvalidDataException("Legacy health capability or initial controls");
@@ -364,8 +367,10 @@ public sealed partial class MainWindow
         using var endpoint = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
         endpoint.Start();
         var port = ((System.Net.IPEndPoint)endpoint.LocalEndpoint).Port;
-        string profile = $"mode: rule\nproxies:\n  - {{name: local-node, type: socks5, server: 127.0.0.1, port: {port}}}\n" +
-            "proxy-groups:\n  - {name: auto, type: url-test, proxies: [local-node], url: 'http://127.0.0.1:8080/health', interval: 60}\n" +
+        string profile = "mode: rule\nsniffer: {enable: true, protocols: [tls, http]}\n" +
+            $"dns: {{enable: true, listen: '127.0.0.1:0', enhanced-mode: redir-host, nameserver: ['127.0.0.1:{port}']}}\n" +
+            $"proxies:\n  - {{name: local-node, type: socks5, server: 127.0.0.1, port: {port}}}\n" +
+            $"proxy-groups:\n  - {{name: auto, type: url-test, proxies: [local-node], url: 'http://127.0.0.1:{port}/health', interval: 60}}\n" +
             "rules:\n  - MATCH,auto\n";
         if (!await PreviewEdit(await ReadSource(), profile, Yes)) throw new InvalidDataException("Health profile not reviewed");
         bool reviewed = false;
@@ -395,6 +400,7 @@ public sealed partial class MainWindow
         await Action(StopConnection);
         if (runtime.Running || !child.HasExited || PeriodicStop.Visibility != Visibility.Collapsed)
             throw new InvalidDataException("Revocation left the probe process alive");
+        DnsListen.IsChecked = true;
         await StartVerified(true);
         if (ClashNext.Windows.Runtime.HealthProbes(sample) != false || endpoint.Pending() || !PeriodicStatus.Text.Contains("未开启"))
             throw new InvalidDataException("Ordinary reconnect inherited probe consent");
@@ -407,6 +413,7 @@ public sealed partial class MainWindow
             throw new InvalidDataException("Unprobed loopback node or alias displayed as measured");
         await Capture(Surface, "nodes", theme, commit, output);
         await ActivateReading(GridViewTab);
+        await ExerciseNetworkControls(endpoint, theme, commit, output);
         await StopConnection();
         if (!await Preview(fixture, confirm: Yes)) throw new InvalidDataException("Health fixture not restored");
         Console.WriteLine($"session-health/{theme}: missing capability, empty group, cancel, stale grant, loopback probe, revoke and reconnect passed");
@@ -1177,6 +1184,8 @@ public sealed partial class MainWindow
         await StartVerified(true);
         if (DnsQueryButton.IsEnabled || ClearUpstreamCache.IsEnabled || !DnsAnswer.Text.Contains("DNS 不可用") || !DnsStatus.Text.Contains("未启用 DNS"))
             throw new InvalidDataException("Missing resolver confused with stopped runtime");
+        if (NetworkDnsReading.Text != "当前 DNS │ 未启用" || !NetworkDnsSaved.Text.Contains("已保存 / Fake-IP") ||
+            !NetworkDnsSaved.Text.Contains("待重启")) throw new InvalidDataException("Saved mode passed off as a resolver");
         var mixedSession = runtime.SessionId;
         await ActivateReading(destinations["capture"]);
         AssertNoTunCapture();
@@ -1190,6 +1199,9 @@ public sealed partial class MainWindow
         DnsListen.IsChecked = true;
         await StartVerified(true);
         if (!DnsQueryButton.IsEnabled || DnsListen.IsEnabled) throw new InvalidDataException("Live DNS controls unavailable");
+        if (NetworkDnsReading.Text != "当前 DNS │ Fake-IP" || NetworkDnsSaved.Text.Contains("待重启") ||
+            NetworkSniffReading.Text != "当前嗅探 │ 关闭") throw new InvalidDataException("Live DNS or sniffing mismatch");
+        Console.WriteLine($"network-dns/{theme}: saved Fake-IP distinct from disabled, active resolver and sniffing confirmed");
         DnsName.Text = "override.test";
         await RunDnsQuery();
         if (!DnsAnswer.Text.Contains("192.0.2.45") || !DnsAnswer.Text.Contains("本地记录"))

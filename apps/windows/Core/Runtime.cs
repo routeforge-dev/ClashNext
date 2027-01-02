@@ -11,7 +11,7 @@ using System.Text.Json.Nodes;
 
 namespace ClashNext.Windows;
 
-public sealed class Runtime : IDisposable
+public sealed partial class Runtime : IDisposable
 {
     private Process? process;
     private HttpClient? controller;
@@ -152,7 +152,7 @@ public sealed class Runtime : IDisposable
             RedirectStandardOutput = true, RedirectStandardError = true
         };
         foreach (string arg in new[] { "proxy", "serve", "--profile", Path.GetFullPath(profile), "--format", format,
-            "--http-controller", "127.0.0.1:0", "--controller-secret", token, "--private-request-control" })
+            "--http-controller", "127.0.0.1:0", "--controller-secret", token, "--private-request-control", "--allow-network-control" })
             start.ArgumentList.Add(arg);
         if (sessionHealthProbes)
         {
