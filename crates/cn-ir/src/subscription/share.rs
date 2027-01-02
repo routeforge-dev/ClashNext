@@ -1,0 +1,246 @@
+//! Strict share-link codecs. Treat the entire output (including names) as private.
+//! Conversion performs a second, full IR comparison before publishing the file.
+use super::{b64, decode64, decoded, Engine, Mapping, OutboundNode, Value};
+use crate::model::{OutboundSettings as Node, TransportOpts as Transport};
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use std::{collections::BTreeMap, fmt::Write};
+use zeroize::Zeroizing;
+
+const ESCAPE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+fn escape(text: &str) -> impl std::fmt::Display + '_ { utf8_percent_encode(text, ESCAPE) }
+
+fn parameters(query: &str) -> Option<BTreeMap<String, String>> {
+    let mut result = BTreeMap::new();
+    for item in query.split('&') {
+        let (k, v) = item.split_once('=')?;
+        let name = decoded(k)?;
+        if name.is_empty() || result.insert(name, decoded(v)?).is_some() { return None; }
+    }
+    Some(result)
+}
+
+pub(super) fn query(kind: &str, text: &str, m: &mut Mapping) -> Option<()> {
+    let mut p = parameters(text)?;
+    let transport = matches!(kind, "trojan" | "vless" | "vmess");
+    if transport {
+        let network = p.remove("type").unwrap_or_else(|| "tcp".into());
+        match network.as_str() {
+            "tcp" => (),
+            "ws" | "xhttp" => {
+                let mut opts = Mapping::new();
+                if let Some(path) = p.remove("path") { opts.insert("path".into(), path.into()); }
+                if let Some(host) = p.remove("host") {
+                    if network == "ws" {
+                        let mut headers = Mapping::new();
+                        headers.insert("Host".into(), host.into());
+                        opts.insert("headers".into(), headers.into());
+                    } else { opts.insert("host".into(), host.into()); }
+                }
+                if network == "xhttp" {
+                    if let Some(mode) = p.remove("mode") { opts.insert("mode".into(), mode.into()); }
+                }
+                m.insert(format!("{network}-opts").into(), opts.into());
+            }
+            "grpc" => {
+                if p.remove("mode").is_some_and(|v| v != "gun") { return None; }
+                let mut opts = Mapping::new();
+                if let Some(service) = p.remove("serviceName") { opts.insert("grpc-service-name".into(), service.into()); }
+                m.insert("grpc-opts".into(), opts.into());
+            }
+            _ => return None,
+        }
+        m.insert("network".into(), network.into());
+    }
+    match p.remove("security").as_deref() {
+        Some("reality") if kind == "vless" => {
+            let mut reality = Mapping::new();
+            reality.insert("public-key".into(), p.remove("pbk").filter(|v| !v.is_empty())?.into());
+            if let Some(sid) = p.remove("sid") { reality.insert("short-id".into(), sid.into()); }
+            m.insert("reality-opts".into(), reality.into());
+            m.insert("tls".into(), true.into());
+        }
+        Some("tls") => { m.insert("tls".into(), true.into()); }
+        Some("none") if matches!(kind, "vmess" | "vless") => (),
+        None => (),
+        _ => return None,
+    }
+    for (key, value) in p {
+        let field = match (key.as_str(), value.as_str()) {
+            ("encryption", "none") if kind == "vless" => continue,
+            ("allowInsecure" | "insecure" | "allow_insecure", "0" | "false") => continue,
+            ("sni", _) => "sni",
+            ("fp", _) if transport => "client-fingerprint",
+            ("flow", _) if kind == "vless" => "flow",
+            ("obfs" | "obfs-password", _) if kind == "hysteria2" => &key,
+            ("congestion_control", _) if matches!(kind, "tuic" | "juicity") => "congestion-controller",
+            ("pinned_certchain_sha256", _) if kind == "juicity" => "pinned-certchain-sha256",
+            ("udp_relay_mode", _) if kind == "tuic" => "udp-relay-mode",
+            ("alpn", _) => {
+                let items: Vec<_> = value.split(',').map(Value::from).collect();
+                if value.split(',').any(str::is_empty) { return None; }
+                m.insert("alpn".into(), Value::Sequence(items));
+                continue;
+            }
+            _ => return None,
+        };
+        if value.is_empty() || m.insert(field.into(), value.into()).is_some() { return None; }
+    }
+    Some(())
+}
+
+pub(super) fn ssr(encoded: &str, index: usize) -> Option<Mapping> {
+    let body = Zeroizing::new(decode64(encoded)?);
+    let (base, query) = body.split_once("/?").unwrap_or((body.trim_end_matches('/'), ""));
+    let mut parts = base.rsplitn(6, ':');
+    let password = decode64(parts.next()?)?;
+    let obfs = parts.next()?;
+    let cipher = parts.next()?;
+    let protocol = parts.next()?;
+    let port = parts.next()?.parse::<u16>().ok()?;
+    let server = parts.next()?;
+    let mut m = Mapping::new();
+    for (field, text) in [("type", "ssr"), ("server", server), ("protocol", protocol), ("cipher", cipher),
+                          ("obfs", obfs), ("password", password.as_str())] {
+        if text.is_empty() || text.chars().any(char::is_control) { return None; }
+        m.insert(field.into(), text.into());
+    }
+    m.insert("port".into(), port.into());
+    let mut name = format!("node-{}", index + 1);
+    if !query.is_empty() {
+        for (key, value) in parameters(query)? {
+            let text = decode64(&value)?;
+            if text.chars().any(char::is_control) { return None; }
+            match key.as_str() {
+                "remarks" => name = text,
+                "obfsparam" => { m.insert("obfs-param".into(), text.into()); }
+                "protoparam" => { m.insert("protocol-param".into(), text.into()); }
+                _ => return None,
+            }
+        }
+    }
+    m.insert("name".into(), name.into());
+    Some(m)
+}
+
+pub(crate) fn write_link(n: &OutboundNode, out: &mut String) -> Option<()> {
+    if n.dialer_proxy.is_some() || n.tfo || n.mptcp || n.routing_mark.is_some() || n.interface_name.is_some()
+        || n.tls.as_ref().is_some_and(|t| t.skip_cert_verify || t.ech_config.is_some()) { return None; }
+    let tls = n.tls.as_ref().filter(|t| t.enabled);
+    let mut options = Vec::new();
+    let mut transport = None;
+    let mut auth = Zeroizing::new(String::new());
+    let encoding = b64::URL_SAFE_NO_PAD;
+    let scheme = match &n.settings {
+        Node::Http { username, password } | Node::Socks { username, password, .. } => {
+            if let Some(user) = username { write!(auth, "{}", escape(user)).ok()?; }
+            if let Some(pass) = password { write!(auth, ":{}", escape(pass)).ok()?; }
+            match n.settings {
+                Node::Http { .. } => if tls.is_some() { "https" } else { "http" },
+                Node::Socks { version: 4, .. } => "socks4",
+                Node::Socks { version: 5, .. } => "socks5",
+                _ => return None,
+            }
+        }
+        Node::Socks4a { username } => {
+            if let Some(user) = username { write!(auth, "{}", escape(user)).ok()?; }
+            "socks4a"
+        }
+        Node::Shadowsocks { cipher, password, plugin: None, .. } => {
+            if cipher.starts_with("2022-") { write!(auth, "{}:{}", escape(cipher), escape(password)).ok()?; }
+            else { encoding.encode_string(Zeroizing::new(format!("{cipher}:{password}")).as_bytes(), &mut auth); }
+            "ss"
+        }
+        Node::ShadowsocksR { cipher, password, protocol, protocol_param, obfs, obfs_param } => {
+            let text = Zeroizing::new(format!("{}:{}:{protocol}:{cipher}:{obfs}:{}/?remarks={}&protoparam={}&obfsparam={}",
+                n.server, n.port, encoding.encode(password), encoding.encode(&n.name), encoding.encode(protocol_param), encoding.encode(obfs_param)));
+            out.push_str("ssr://");
+            encoding.encode_string(text.as_bytes(), out);
+            return Some(());
+        }
+        Node::Vmess { uuid, alter_id, cipher, transport: net } if cipher == "auto" => {
+            let mut data = serde_json::json!({"v":"2", "ps":n.name, "add":n.server, "port":n.port.to_string(),
+                "id":uuid, "aid":alter_id.to_string(), "scy":"auto", "type":"none", "net":"tcp", "tls":""});
+            if let Some(t) = tls {
+                data["tls"] = "tls".into();
+                if let Some(name) = &t.sni { data["sni"] = name.as_str().into(); }
+            }
+            match net {
+                Transport::Tcp => (),
+                Transport::Ws { path, headers, .. } => {
+                    data["net"] = "ws".into(); data["path"] = path.as_str().into();
+                    if let Some(host) = headers.get("Host") { data["host"] = host.as_str().into(); }
+                }
+                _ => return None,
+            }
+            out.push_str("vmess://");
+            b64::STANDARD.encode_string(Zeroizing::new(data.to_string()).as_bytes(), out);
+            return Some(());
+        }
+        Node::Vless { uuid, flow, transport: net, .. } => {
+            write!(auth, "{}", escape(uuid)).ok()?;
+            transport = Some(net);
+            options.push(("encryption", "none"));
+            if let Some(flow) = flow { options.push(("flow", flow)); }
+            "vless"
+        }
+        Node::Trojan { password, transport: net } => {
+            write!(auth, "{}", escape(password)).ok()?;
+            transport = Some(net);
+            "trojan"
+        }
+        Node::AnyTls { password, .. } => { write!(auth, "{}", escape(password)).ok()?; "anytls" }
+        Node::Hysteria2 { password, obfs_salamander, .. } => {
+            write!(auth, "{}", escape(password)).ok()?;
+            if let Some(obfs) = obfs_salamander { options.extend([("obfs", "salamander"), ("obfs-password", obfs.as_str())]); }
+            "hysteria2"
+        }
+        Node::Tuic { uuid: Some(id), password: Some(pass), congestion_control, udp_relay_mode, .. } => {
+            write!(auth, "{}:{}", escape(id), escape(pass)).ok()?;
+            options.push(("congestion_control", congestion_control));
+            options.push(("udp_relay_mode", udp_relay_mode));
+            "tuic"
+        }
+        Node::Juicity { uuid, password, congestion_control, pinned_certchain_sha256 } => {
+            write!(auth, "{}:{}", escape(uuid), escape(password)).ok()?;
+            options.push(("congestion_control", congestion_control));
+            if let Some(pin) = pinned_certchain_sha256 { options.push(("pinned_certchain_sha256", pin)); }
+            "juicity"
+        }
+        _ => return None,
+    };
+    if let Some(net) = transport {
+        match net {
+            Transport::Tcp => (),
+            Transport::Ws { path, headers, .. } => {
+                options.push(("type", "ws")); options.push(("path", path));
+                if let Some(host) = headers.get("Host") { options.push(("host", host)); }
+            }
+            Transport::Grpc { service_name: path } | Transport::GrpcPath { path } => {
+                options.push(("type", "grpc")); options.push(("serviceName", path));
+            }
+            Transport::Xhttp { path, host, mode, download: None } => {
+                options.push(("type", "xhttp")); options.push(("path", path)); options.push(("mode", mode));
+                if let Some(host) = host { options.push(("host", host)); }
+            }
+            _ => return None,
+        }
+    }
+    let alpn;
+    if let Some(t) = tls {
+        if let Some(r) = &t.reality {
+            options.push(("security", "reality")); options.push(("pbk", &r.public_key));
+            if !r.short_id.is_empty() { options.push(("sid", &r.short_id)); }
+        } else if scheme == "vless" { options.push(("security", "tls")); }
+        if let Some(sni) = &t.sni { options.push(("sni", sni)); }
+        if let Some(fp) = &t.utls_fingerprint { options.push(("fp", fp)); }
+        if !t.alpn.is_empty() { alpn = t.alpn.join(","); options.push(("alpn", &alpn)); }
+    }
+    write!(out, "{scheme}://").ok()?;
+    if !auth.is_empty() { out.push_str(&auth); out.push('@'); }
+    if n.server.contains(':') { write!(out, "[{}]", n.server).ok()?; } else { out.push_str(&n.server); }
+    write!(out, ":{}", n.port).ok()?;
+    for (i, (key, value)) in options.into_iter().enumerate() {
+        write!(out, "{}{key}={}", if i == 0 { '?' } else { '&' }, escape(value)).ok()?;
+    }
+    write!(out, "#{}", escape(&n.name)).ok()
+}

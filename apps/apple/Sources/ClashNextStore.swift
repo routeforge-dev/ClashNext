@@ -33,7 +33,6 @@ enum LocalRewrite {
 actor LocalRuntimeDriver {
     private var handleAddr: UInt = 0
     private var captureTicket = UUID()
-    private var healthTicket = UUID()
     // Captured with this listener's source, never the synthesized runtime YAML or the UI's next selection.
     private var rewriteLibrary: LocalModules?
 
@@ -74,7 +73,6 @@ actor LocalRuntimeDriver {
         handleAddr = UInt(bitPattern: opened)
         TrafficDirectory.bind { cn_runtime_history_dir(opened, $0, $1) }
         captureTicket = UUID()
-        healthTicket = UUID()
         guard port != 0, requestedPort == 0 || port == requestedPort else {
             close()
             return nil
@@ -126,7 +124,6 @@ actor LocalRuntimeDriver {
         guard rc == 0 else { return false }
         rewriteLibrary = modules
         captureTicket = UUID()
-        healthTicket = UUID()
         return true
     }
 
@@ -212,22 +209,25 @@ actor LocalRuntimeDriver {
         _ = cn_runtime_set_request_capture(handle, 0)
     }
 
-    func setHealthProbes(_ enabled: Bool, ticket: UUID) -> (accepted: Bool, live: RuntimeSnapshotV2?) {
-        guard healthTicket == ticket, let handle = OpaquePointer(bitPattern: handleAddr) else { return (false, nil) }
-        healthTicket = UUID()
-        let accepted = cn_runtime_set_health_probes(handle, enabled ? 1 : 0) == 0
+    func measure(_ request: MeasurementRequest, network: UUID) -> Data? {
+        guard let handle = OpaquePointer(bitPattern: handleAddr) else { return nil }
+        return NetworkEndpoint.local(handle).measure(request, network: network)
+    }
+
+    func changeNetwork(_ action: NetworkAction, revision: UUID) -> (NetworkReading?, RuntimeSnapshotV2?) {
+        guard let handle = OpaquePointer(bitPattern: handleAddr) else { return (nil, nil) }
+        let result = NetworkReading.decode(NetworkEndpoint.local(handle).change(action, revision: revision))
         let live = snapshot()
-        if enabled && (!accepted || live?.capabilities?.health_probes != true) {
-            // Never leave an unconfirmed outbound probe grant in place.
-            _ = cn_runtime_set_health_probes(handle, 0)
-            return (false, snapshot())
+        if action == .start, let result, live?.network != result {
+            // A grant must be confirmed by the actual listener snapshot, too.
+            endHealthProbes()
+            return (nil, snapshot())
         }
-        return (accepted, live)
+        return (result, live)
     }
 
     func endHealthProbes() {
         guard let handle = OpaquePointer(bitPattern: handleAddr) else { return }
-        healthTicket = UUID()
         _ = cn_runtime_set_health_probes(handle, 0)
     }
 
@@ -240,7 +240,7 @@ actor LocalRuntimeDriver {
         let data = Data(bytesNoCopy: raw, count: strlen(raw), deallocator: .none)
         var live = try? JSONDecoder().decode(RuntimeSnapshotV2.self, from: data)
         live?.captureTicket = captureTicket
-        live?.healthTicket = healthTicket
+        live?.attachNetwork(NetworkReading.decode(NetworkEndpoint.local(handle).statusData()))
         return live
     }
 
@@ -295,6 +295,7 @@ enum WorkbenchSection: String, CaseIterable, Identifiable, Sendable {
     case traffic = "流量"
     case rules = "规则"
     case dns = "DNS"
+    case network = "网络增强"
     case modules = "模块"
     case rewrite = "改写"
     case scripts = "脚本"
@@ -526,7 +527,7 @@ final class ClashNextStore {
             case .connections: 2
             case .profiles, .subscriptions: 3
             case .advanced, .settings, .test, .capture, .speed, .diagnostics: 4
-            case .modules, .rewrite, .scripts, .mitm: 5
+            case .network, .modules, .rewrite, .scripts, .mitm: 5
             }
         }
         set {
@@ -535,7 +536,7 @@ final class ClashNextStore {
             case 2: selectedSection = .connections
             case 3: selectedSection = .profiles
             case 4: selectedSection = .test
-            case 5: if selectedCompactTab != 5 { selectedSection = .modules }
+            case 5: selectedSection = .network
             default: selectedSection = .overview
             }
         }
@@ -1515,34 +1516,103 @@ final class ClashNextStore {
     private(set) var changingCapture = false
     private(set) var captureFeedback: String?
     private(set) var probeFeedback: String?
+    private(set) var blockFeedback: String?
+    private var changingNetwork = false
 
-    var localHealthProbes: Bool? {
-        guard isLocalRuntimeRunning, takeoverMethod != .tun,
-              vpnStatus == nil || vpnStatus == .disconnected || vpnStatus == .invalid,
-              let snapshot, snapshot.healthTicket != nil, snapshot.routingMode != nil,
-              snapshot.takeover.proxy_listening, snapshot.takeover.listen_addr == "127.0.0.1:\(localProxyPort)" else { return nil }
-        return snapshot.capabilities?.health_probes
+    // Display the actual observer, not the selected profile or next startup mode.
+    var activeTakeover: TakeoverSnapshotV2? {
+        guard let snapshot, snapshot.routingMode != nil,
+              RuntimeSampleClock.isFresh(snapshot.sampled_unix_ms, at: .now,
+                                         since: isSystemTunnelConnected ? tunnelConnectedDate : nil) else { return nil }
+        if isSystemTunnelConnected {
+            guard headerSession != nil else { return nil }
+        } else {
+            guard isLocalRuntimeRunning, takeoverMethod != .tun,
+                  vpnStatus == nil || vpnStatus == .disconnected || vpnStatus == .invalid,
+                  !snapshot.takeover.tun_active, snapshot.takeover.proxy_listening, localProxyPort != 0,
+                  snapshot.takeover.listen_addr == "127.0.0.1:\(localProxyPort)" else { return nil }
+        }
+        return snapshot.takeover
+    }
+
+    var networkOverview: NetworkOverview {
+        NetworkOverview(active: activeTakeover, connected: sessionActive, saved: savedSettings?.fields,
+                        loaded: isSystemTunnelConnected ? tunnelLoaded?.settings?.fields : localSettings?.fields)
+    }
+
+    var networkReading: NetworkReading? { activeTakeover == nil ? nil : snapshot?.network }
+    var localHealthProbes: Bool? { networkReading?.health_probes }
+
+    var canChangeNetwork: Bool {
+        canQueryDNS && !changingCapture && !changingNetwork && networkReading != nil
+    }
+
+    var measurementSession: MeasurementSession? {
+        guard canChangeNetwork, let network = networkReading, !network.kill_switch_tripped else { return nil }
+        return MeasurementSession(observer: captureObserver, network: network.revision, profile: sessionRevision,
+                                  tunnel: isSystemTunnelConnected)
+    }
+
+    func measure(_ request: MeasurementRequest, session: MeasurementSession) async -> Data? {
+        guard !Task.isCancelled, measurementSession == session else { return nil }
+        if request.op == .begin {
+            guard profileReadyToStart, request.all == true || request.target == "DIRECT" ||
+                    request.target.flatMap({ snapshot?.nodes[$0] }) != nil else { return nil }
+        }
+        let data: Data?
+        if session.tunnel {
+            guard let message = request.message(observer: session.observer, network: session.network) else { return nil }
+            data = await sendTunnelIPC(message)
+        } else {
+            data = await localDriver.measure(request, network: session.network)
+        }
+        guard !Task.isCancelled, measurementSession == session else { return nil }
+        return data
     }
 
     var canChangeProbes: Bool {
-        canQueryDNS && !changingCapture && localHealthProbes != nil && (profileReadyToStart || localHealthProbes == true)
+        canChangeNetwork && (localHealthProbes == true || (profileReadyToStart && kernelBlock != .blocked))
     }
 
     func setHealthProbes(_ enabled: Bool, ticket: UUID) async {
-        guard canChangeProbes, snapshot?.healthTicket == ticket, localHealthProbes == !enabled,
-              !enabled || !Task.isCancelled else { return }
+        await changeNetwork(enabled ? .start : .stop, revision: ticket)
+    }
+
+    func changeNetwork(_ action: NetworkAction, revision: UUID) async {
+        guard !changingNetwork, !Task.isCancelled || action == .stop else { return }
+        guard canChangeNetwork, let before = networkReading, before.revision == revision,
+              action.allowed(in: before), action != .start || profileReadyToStart else {
+            let message = "连接或状态已变化，请核对后重试。"
+            if action.isProbe { probeFeedback = message } else { blockFeedback = message }
+            await refreshLiveSnapshot()
+            return
+        }
+        changingNetwork = true
         isCheckingProfile = true
-        defer { isCheckingProfile = false }
-        probeFeedback = nil
+        defer { changingNetwork = false; isCheckingProfile = false }
+        if action.isProbe { probeFeedback = nil } else { blockFeedback = nil }
         snapshotRevision &+= 1
-        let revision = snapshotRevision
-        let result = await localDriver.setHealthProbes(enabled, ticket: ticket)
-        guard revision == snapshotRevision, isLocalRuntimeRunning, !isSystemTunnelConnected else { return }
+        let session = snapshotRevision, tunnel = isSystemTunnelConnected
+        let result: NetworkReading?
+        let live: RuntimeSnapshotV2?
+        if tunnel {
+            let message = NetworkEndpoint.message(action, revision: revision, observer: captureObserver)
+            result = NetworkReading.decode(await sendTunnelIPC(message))
+            guard session == snapshotRevision, isSystemTunnelConnected else { return }
+            live = await tunnelSnapshot(["op": "snapshot"])
+        } else {
+            (result, live) = await localDriver.changeNetwork(action, revision: revision)
+        }
+        guard session == snapshotRevision, tunnel == isSystemTunnelConnected else { return }
         snapshotRevision &+= 1
-        snapshot = result.live
-        if !result.accepted || localHealthProbes != enabled {
-            probeFeedback = enabled ? "未能确认开启。请检查本次连接是否有可测速的自动组。" : "未能确认停止，请重试或断开连接。"
-            if result.live == nil { await refreshLiveSnapshot() }
+        snapshot = live
+        guard let result, result.confirms(action, from: before), networkReading == result else {
+            if action.isProbe {
+                probeFeedback = action == .start ? "未能确认开启。请核对当前连接和可测速的自动组。" : "未能确认停止，请重试或断开连接。"
+            } else {
+                blockFeedback = "未能确认阻断设置，请核对当前连接的状态后重试。"
+            }
+            return
         }
     }
 
@@ -1823,7 +1893,7 @@ final class ClashNextStore {
                 "profiles": .profiles, "advanced": .advanced, "settings": .settings, "scripts": .scripts,
                 "traffic": .traffic, "rules": .rules, "dns": .dns, "nodes": .nodes,
                 "speed": .speed, "diag": .diagnostics, "subscriptions": .subscriptions,
-                "test": .test, "capture": .capture
+                "test": .test, "capture": .capture, "network": .network
             ]
             if let page = pages[args[index + 1]] { selectedSection = page }
         }
@@ -1862,6 +1932,7 @@ final class ClashNextStore {
         changingCapture = false
         captureFeedback = nil
         probeFeedback = nil
+        blockFeedback = nil
         captureObserver = UUID()
         snapshotRevision &+= 1
         snapshot = nil
@@ -2823,7 +2894,7 @@ final class ClashNextStore {
     }
 
     func refreshLiveSnapshot() async {
-        guard !changingCapture else { return }
+        guard !changingCapture, !changingNetwork else { return }
         let revision = snapshotRevision
         pollSequence &+= 1
         let sequence = pollSequence

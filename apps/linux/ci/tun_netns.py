@@ -442,6 +442,148 @@ def headers(stream, op, **fields):
     return result
 
 
+def network_control(stream, op, previous=None, expected="ok"):
+    request = {"op": op}
+    if previous is not None:
+        request["revision"] = previous["revision"]
+    stream.sendall(b"N" + frame(json.dumps(request).encode()))
+    result = json.loads(response(stream))
+    assert result["status"] == expected
+    if expected != "ok":
+        assert set(result) == {"status"}
+        return
+    assert set(result) == {"status", "revision", "kill_switch", "kill_switch_tripped",
+                           "health_probes", "dns_enabled", "dns_mode", "sniff_enabled"}
+    if previous is not None:
+        assert result["revision"] != previous["revision"]
+    live = snapshot(stream, b"S")
+    for key in ("kill_switch", "kill_switch_tripped", "dns_enabled", "dns_mode", "sniff_enabled"):
+        assert result[key] == live["takeover"][key], key
+    assert result["health_probes"] is live["capabilities"]["health_probes"]
+    return result
+
+
+def measurement(stream, op, previous=None, expected="ok", **fields):
+    if previous is not None:
+        fields["revision"] = previous["revision"]
+    request = json.dumps(dict(op=op, **fields)).encode()
+    assert len(request) <= 4096
+    stream.sendall(b"B" + frame(request))
+    reply = json.loads(response(stream))
+    assert reply["status"] == expected
+    if expected != "ok":
+        assert set(reply) == {"status"}
+    return reply
+
+
+def worker_measurements(stream, sink):
+    assert dns_query(stream, "", "tun-measurements-v1") == {"tun_measurements": True}
+    idle = measurement(stream, "status")
+    assert idle["phase"] == "idle" and not select.select([sink], [], [], 0)[0]
+    url = f"http://127.0.0.1:{sink.getsockname()[1]}/private"
+    active = measurement(stream, "begin", idle, all=True, url=url, timeout_ms=30000)
+    assert active["phase"] == "running" and active["total"] == 1
+    with sink.accept()[0] as peer:
+        peer.settimeout(3)
+        assert exact(peer, 3) == b"\x05\x01\x00"
+        measurement(stream, "cancel", idle, "conflict")
+        stopped = measurement(stream, "cancel", active)
+        assert stopped["phase"] == "cancelled" and stopped["completed"] == 0
+        assert not peer.recv(1), "manual cancellation left the handshake open"
+    measurement(stream, "report", stopped, "conflict")
+    direct = measurement(stream, "begin", stopped, target="DIRECT", url=url, exit_url=url)
+    for body in (b"", b"203.0.113.10"):
+        with sink.accept()[0] as peer:
+            peer.settimeout(3)
+            data = bytearray()
+            while b"\r\n\r\n" not in data:
+                part = peer.recv(2048)
+                assert part and len(data) < 4096
+                data.extend(part)
+            assert data.startswith(b"GET /private HTTP/1.1\r\n")
+            peer.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " +
+                         str(len(body)).encode() + b"\r\n\r\n" + body)
+    wait_for(lambda: measurement(stream, "status")["phase"] == "complete")
+    finished = measurement(stream, "status")
+    assert finished["revision"] == direct["revision"] and finished["completed"] == 1
+    reading = finished["results"][0]
+    assert reading["exit_ip"] == body.decode() and reading["name"] == "DIRECT"
+    assert reading["result"] == "ok" and reading["exit_observed"] is True
+    assert all(type(reading[k]) is int for k in ("delay_ms", "handshake_ms"))
+    sample = {k: reading[k] for k in ("index", "result", "delay_ms", "handshake_ms", "exit_observed")}
+    assert measurement(stream, "report", finished) == {"status": "ok", "report": {
+        "schema_version": 1, "kind": "latency", "phase": "complete", "total": 1,
+        "completed": 1, "exit_requested": True, "samples": [sample]}}
+    assert measurement(stream, "clear", finished)["phase"] == "idle"
+    measurement(stream, "report", finished, "conflict")
+    return finished
+
+
+def worker_network_controls(before):
+    # The worker, loopback SOCKS sink and both sessions live in HOST without
+    # an uplink. Leave the handshake pending to observe real cancellation.
+    with inside(HOST, UID, GID):
+        sink = socket.socket()
+        sink.bind(("127.0.0.1", 0))
+        sink.settimeout(3)
+        sink.listen()
+    with sink:
+        source = DNS_PROFILE + f"""
+sniffer: {{enable: true, protocols: [http]}}
+proxies:
+  - {{name: local, type: socks5, server: 127.0.0.1, port: {sink.getsockname()[1]}}}
+proxy-groups:
+  - {{name: auto, type: url-test, proxies: [local], url: 'http://127.0.0.1:8080/check', interval: 60}}
+rules: ['MATCH,auto']
+""".encode()
+        hello = b"\0" + frame(source) + frame(b'["rule",[],null]')
+        with worker() as (stream, _):
+            stream.sendall(hello)
+            assert not snapshot(stream)["capabilities"]["health_probes"]
+            assert dns_query(stream, "", "tun-network-controls-v1") == {"tun_network_controls": True}
+            initial = network_control(stream, "status")
+            assert initial["dns_mode"] == "redir-host" and initial["sniff_enabled"]
+            assert not initial["kill_switch"] and not initial["kill_switch_tripped"]
+            armed = network_control(stream, "arm", initial)
+            assert armed["kill_switch"] and not armed["kill_switch_tripped"]
+            network_control(stream, "start", initial, "conflict")
+            assert not select.select([sink], [], [], 0)[0]
+            active = network_control(stream, "start", armed)
+            assert active["health_probes"] and active["kill_switch"]
+            with sink.accept()[0] as peer:
+                peer.settimeout(3)
+                assert exact(peer, 3) == b"\x05\x01\x00"
+                stopped = network_control(stream, "stop", active)
+                assert not stopped["health_probes"] and stopped["kill_switch"]
+                assert not peer.recv(1), "stop did not cancel the inflight probe"
+            off = network_control(stream, "disarm", stopped)
+            assert not off["kill_switch"] and not off["health_probes"]
+            measured = worker_measurements(stream, sink)
+            last = network_control(stream, "start", off)
+            assert last["health_probes"]
+            with sink.accept()[0] as peer:
+                peer.settimeout(3)
+                assert exact(peer, 3) == b"\x05\x01\x00"
+                stream.sendall(b"Z")
+                assert response(stream) == b"released" and not peer.recv(1)
+        restored(before)
+        with worker() as (stream, _):
+            stream.sendall(hello)
+            assert not snapshot(stream)["capabilities"]["health_probes"]
+            network_control(stream, "start", last, "conflict")
+            measurement(stream, "report", measured, "conflict")
+            assert measurement(stream, "status")["phase"] == "idle"
+            fresh = network_control(stream, "status")
+            assert not fresh["health_probes"] and fresh["revision"] != last["revision"]
+            assert not select.select([sink], [], [], 0)[0]
+            stream.sendall(b"X")
+        restored(before)
+    print("MEASUREMENTS_LINUX_TUN all=started cancel=peer-eof stale=refused "
+          "exit=observed report=allowlist clear=revoked", flush=True)
+    print("NETWORK_CONTROLS_LINUX_TUN guard=arm-disarm dns=redir-host sniff=on "
+          "probes=loopback-stop-release stale=refused reconnect=off", flush=True)
+
+
 def private_headers(stream, log):
     # Same socket, dynamic worker, actual adapter and isolated echo peers as
     # the route regression. Never put endpoints, revisions or PCAP in evidence.
@@ -562,6 +704,7 @@ def dns_query(stream, *args):
 def diagnostics(stream, log, dns_logs):
     upstream, stub = dns_logs
     pool = snapshot(stream)["takeover"]["fake_ip_pool"]
+    assert network_control(stream, "status")["dns_mode"] == "fake-ip"
     # Deliberately leave a query frame incomplete until the TUN has forwarded
     # TCP and UDP in both families. Blocking the pump would deadlock this test.
     stream.sendall(b"Q\0\0")
@@ -636,6 +779,7 @@ def exercise(log, dns_logs):
             assert response(stream) == f"!tun.{disabled[0]}".encode()
         restored(before)
     print("TUN route requirements: each disabled switch and precedence rejected, dual-stack routes and DNS unchanged", flush=True)
+    worker_network_controls(before)
     for family, args in (("-4", ("rule", "pref", "10901", "lookup", "main")),
                          ("-6", ("route", "blackhole", "2001:db8:99::/64", "table", "40901")),
                          # The local table wins the second lookup only after both rules have been added.

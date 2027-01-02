@@ -1,6 +1,6 @@
-export const START_PROBES = 'health-start';
-export const STOP_PROBES = 'health-stop';
-export const PROBE_NOTICE = '仅对 URL-Test、Fallback、LoadBalance 和 Smart 自动组测速。开启后立即访问配置指定的测速地址，之后每 300 秒一次，可能访问第三方或局域网。仅在信任当前配置时授权。停止测速、断开或成功重载后结束。';
+export const START_PROBES = 'start';
+export const STOP_PROBES = 'stop';
+export const PROBE_NOTICE = '仅对 URL-Test、Fallback、LoadBalance 和 Smart 自动组测速。授权后立即访问配置指定的测速地址，每轮结束后等待 300 秒再测，可能访问第三方或局域网。仅在信任当前配置时授权。停止测速、断开或成功重载后授权失效，重连需重新授权。';
 
 interface ProbeCapabilities { health_probes?: boolean }
 export function probeState(schema: number, capabilities?: ProbeCapabilities): boolean | undefined {

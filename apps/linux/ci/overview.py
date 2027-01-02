@@ -1,6 +1,8 @@
 """Check real, no-user-profile X11 frames and the destinations reached from the two banks."""
 import hashlib
 import json
+import select
+import socket
 from itertools import groupby
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFont
@@ -268,7 +270,7 @@ def verify_dns_capture(path):
     assert offset == len(data) and pair[0] == (pair[1][1], pair[1][0], pair[1][2]), 'not one DNS exchange'
 
 
-def exercise(window, directory, theme, state):
+def exercise(window, directory, theme, state, *, probe_sink=None):
     light = theme == 'light'
     signal, paper, body = ('e5df19', 'f6f5f0', '1e2027') if light else ('d6d119', '15161c', 'ecedef')
 
@@ -340,13 +342,17 @@ def exercise(window, directory, theme, state):
                     score = caption(region, fill, label, 14)
                     # These same-width actions occupy the identical position on
                     # different pages. A coarse glyph mask alone matches both.
-                    if label in ('开始测试', '抓取样例'):
-                        other = '抓取样例' if label == '开始测试' else '开始测试'
-                        try:
-                            other_score = caption(region, fill, other, 14)
-                        except AssertionError:
-                            other_score = 0
-                        assert score > other_score, f'wrong action: {label} vs {other}'
+                    for group in [('开始测试', '抓取样例'), ('检查出口', '审阅测试', '清空结果')]:
+                        if label not in group:
+                            continue
+                        for other in group:
+                            if other == label:
+                                continue
+                            try:
+                                other_score = caption(region, fill, other, 14)
+                            except AssertionError:
+                                other_score = 0
+                            assert score > other_score, f'wrong action: {label} vs {other}'
                 except AssertionError as error:
                     candidates.append((y, str(error)))
                     continue
@@ -378,12 +384,12 @@ def exercise(window, directory, theme, state):
         assert top-22 >= 80 and bottom+38 < dock, 'converter clipped by header or command dock'
         caption(form.crop((left-2, top-2, left+82, top+21)), panel, '节点转换', 20)
 
-        # Two selected format plates, with four source alternatives and one
-        # target alternative. A source record would push the target row down.
+        # Two selected format plates plus the other source and output choices.
+        # A source record would push the target row down.
         source, target = bands(form, left+9, body)
         assert top < source < add < target < bottom and 65 < target-add < 95, (
             f'expected empty source list: {top=}, {source=}, {add=}, {target=}, {bottom=}')
-        for y, count in ((source, 4), (target, 1)):
+        for y, count in ((source, 4), (target, 3)):
             fill = tuple(bytes.fromhex(chip))
             runs = groupby(range(left, right), lambda x: form.getpixel((x, y-13)) == fill)
             assert sum(1 for solid, run in runs if solid and len(list(run)) > 45) == count, 'format choices clipped'
@@ -439,6 +445,7 @@ def exercise(window, directory, theme, state):
         y = button(idle, left, '开始测试', primary=True, required=True)
         verify_caption(idle.crop((138, 23, 216, 70)), paper, '测试', 34)
         assert button(idle, clear, '清除', required=True) == y
+        assert button(idle, back-220, '主动测试', required=True) == button(idle, back, '路由模拟', required=True)
         assert not button(idle, left, '抓取样例', primary=True)
         policy_y = button(idle, back, '规则列表', required=True, below=y)
         enhanced_y = button(idle, back, '解析统计', required=True, below=policy_y)
@@ -522,6 +529,166 @@ def exercise(window, directory, theme, state):
         print(f'TUN_HEADERS_LINUX_X11 theme={theme} independent_pages=passed takeover=off live=disabled sample=explicit')
         print(f'DNS_LAB_LINUX_X11 theme={theme} takeover=off redir-host=0 fake-ip=2 raw=101 '
               'dns_pair=verified private_export=0600 overwrite=refused clear=passed')
+
+    def exercise_manual(frame, scratch):
+        # Only the blank form is evidence. Do not persist the URL or the review.
+        import io
+        left, entry = 116 + 24 + 16, frame.width - 24 - 16 - 102 - 220
+        _, caption, button, _, _, _ = tool_controls(frame)
+        mouse(entry+42, button(frame, entry, '主动测试', required=True))
+        form = capture(scratch / 'manual-blank', lambda im: selected(im, 496)
+                       and button(im, left, '审阅测试', disabled=True) and button(im, left, '检查出口'))
+        exit_y = button(form, left, '检查出口', required=True)
+        review_y = button(form, left, '审阅测试', disabled=True, below=exit_y, required=True)
+        mouse(left+55, exit_y-51)
+        url = f'http://127.0.0.1:{probe_sink.getsockname()[1]}/test'
+        subprocess.run(['xdotool', 'type', '--delay', '25', '--file', '-'], input=url, text=True,
+                       check=True, timeout=4)
+
+        def click(label, offset=0, primary=False):
+            deadline = time.monotonic() + 8
+            while True:
+                png = subprocess.check_output(['import', '-window', window, 'png:-'], timeout=5)
+                with Image.open(io.BytesIO(png)) as shot:
+                    frame = shot.convert('RGB')
+                    # Review and the exit opt-in have the same width. Resolve
+                    # Review at the actual disabled row, below the exit switch.
+                    if label == '审阅测试':
+                        y = button(frame, left, label, below=review_y-2, above=review_y+2)
+                    elif label == '取消':
+                        confirm = button(frame, left+82, '确认测试', primary=True)
+                        y = confirm and button(frame, left, label, below=confirm-1, above=confirm+1)
+                    elif label == '清空结果':
+                        review = button(frame, left, '审阅测试', disabled=True)
+                        # The second board's 节点路径 is also a four-glyph action.
+                        y = review and button(frame, left, label, below=review, above=review+122)
+                    else:
+                        y = button(frame, left+offset, label, primary=primary)
+                if y:
+                    mouse(left+offset+38, y)
+                    return
+                if time.monotonic() >= deadline:
+                    raise AssertionError('missing private control: ' + label)
+                time.sleep(.15)
+
+        click('审阅测试')
+        click('取消')
+        click('审阅测试')
+        assert not select.select([probe_sink], [], [], 0)[0], 'request before explicit confirmation'
+        click('确认测试', 82, True)
+        with probe_sink.accept()[0] as peer:
+            peer.settimeout(3)
+            data = bytearray()
+            while b'\r\n\r\n' not in data:
+                part = peer.recv(2048)
+                assert part and len(data) < 4096
+                data.extend(part)
+            assert data.startswith(b'GET /test HTTP/1.1\r\n')
+            click('停止测试', primary=True)
+            assert not peer.recv(1), 'manual test left the HTTP request open'
+        click('清空结果')
+        def cleared(im):
+            review = button(im, left, '审阅测试', disabled=True)
+            if not review or not button(im, left, '检查出口', above=review):
+                return False
+            # The acknowledgement adds one 15px text row and a 10px gap to
+            # the original form. Match it and the original (empty) input.
+            delta = review - review_y
+            if not 24 <= delta <= 34:
+                return False
+            try:
+                caption(im.crop((left+8, exit_y+delta-62, left+103, exit_y+delta-40)), paper, '填写测速地址', 15)
+            except AssertionError:
+                return False
+            # Only the results block can own stop, clear or report. The path
+            # board beneath it has its own independent buttons.
+            for name, primary in [('清空结果', False), ('停止测试', True), ('脱敏报告', False)]:
+                if button(im, left, name, primary=primary, below=review, above=review+122):
+                    return False
+            return True
+        capture(scratch / 'manual-cleared', cleared)
+        print('MEASUREMENTS_LINUX_X11 review=cancel-confirm start=loopback stop=peer-eof clear=passed')
+
+    def exercise_network(home, scratch):
+        # The shortcut sits immediately to the right of the central switch.
+        # Use the same bundled-glyph and enabled-control checks as the lab.
+        left = 116 + 24 + 16
+        _, caption, button, chip, panel, _ = tool_controls(home)
+        caption(home.crop((780, 439, 840, 461)), chip, '网络增强', 14)
+        mouse(817, 450)
+
+        def control(name, label, *, confirm=False, page=None):
+            x = left + 82 if confirm else left
+            frame = capture(scratch / name, lambda im: (page is None or selected(im, page))
+                            and button(im, x, label, primary=confirm))
+            y = button(frame, x, label, primary=confirm, required=True)
+            return frame, y
+
+        initial, y = control('guard-off', '开启故障阻断')
+        verify_caption(initial.crop((138, 23, 282, 70)), paper, '网络增强', 34)
+        # Validate the independent current and next-start lines, not the
+        # explanatory text in the lower takeover or override panels.
+        caption(initial.crop((left-1, 93, left+36, 124)), panel, '当前', 18)
+        caption(initial.crop((left-1, 125, left+52, 153)), panel, '下次启动', 13)
+        initial.crop((116, 0, initial.width, y+28)).save(directory / f'network-enhancements-{theme}.png')
+        mouse(left+36, y)
+        review, cy = control('guard-review', '确认开启', confirm=True)
+        assert button(review, left, '取消', required=True) == cy
+        mouse(left+30, cy)
+        _, y = control('guard-cancel', '开启故障阻断')
+        mouse(left+36, y)
+        _, cy = control('guard-confirm', '确认开启', confirm=True)
+        mouse(left+115, cy)
+        armed, cy = control('guard-armed', '关闭故障阻断')
+        assert cy == y
+        assert ImageChops.difference(initial, armed).crop((left+14, y-11, left+44, y+11)).getbbox()
+        mouse(left+36, cy)
+        _, cy = control('guard-disarm', '确认关闭', confirm=True)
+        mouse(left+115, cy)
+        cleared, cy = control('guard-cleared', '开启故障阻断')
+        region = (left+14, y-11, left+44, y+11)
+        assert cy == y and not ImageChops.difference(initial.crop(region), cleared.crop(region)).getbbox()
+        mouse(55, 576)
+        verify_guard(capture(scratch / 'guard-check', lambda im: selected(im, 576)), light)
+        print(f'NETWORK_CONTROLS_LINUX_X11 theme={theme} overview=direct readings=current-next guard=cancel-arm-disarm')
+
+        mouse(55, 496)
+        _, y = control('auto-off', '开启定期测速', page=496)
+        mouse(left+36, y)
+        review, cy = control('auto-review', '确认本次开启', confirm=True, page=496)
+        assert button(review, left, '取消', required=True) == cy
+        subprocess.run(['xdotool', 'key', 'Escape'], check=True, timeout=4)
+        _, y = control('auto-cancel', '开启定期测速', page=496)
+        mouse(left+36, y)
+        _, cy = control('auto-confirm', '确认本次开启', confirm=True, page=496)
+        if probe_sink is not None:
+            assert not select.select([probe_sink], [], [], 0)[0]
+        mouse(left+115, cy)
+        if probe_sink is not None:
+            with probe_sink.accept()[0] as peer:
+                peer.settimeout(3)
+                assert peer.recv(3, socket.MSG_WAITALL) == b'\x05\x01\x00'
+                active = capture(scratch / 'auto-running', lambda im: selected(im, 496)
+                                 and button(im, left, '停止定期测速', primary=True))
+                mouse(left+36, button(active, left, '停止定期测速', primary=True, required=True))
+                assert not peer.recv(1), 'stop did not cancel the local probe'
+            stopped, _ = control('auto-stopped', '开启定期测速', page=496)
+            exercise_manual(stopped, scratch)
+            result = 'loopback-start-stop'
+        else:
+            # The bundled select-only profile cannot grant periodic testing.
+            refused, y = control('auto-ineligible', '开启定期测速', page=496)
+            caption(refused.crop((left-1, y+30, left+52, y+53)), panel, '当前配置', 13)
+            result = 'ineligible'
+        print(f'SESSION_PROBES_LINUX_X11 theme={theme} review=cancel-confirm result={result}')
+
+    if probe_sink is not None:
+        subprocess.run(['xdotool', 'windowsize', '--sync', window, '1160', '980',
+                        'windowfocus', '--sync', window, 'mousemove', '--window', window,
+                        '125', '50'], check=True, timeout=5)
+        home = capture('network-home', lambda im: im.size == (1160, 980) and selected(im, 100) and sampled_rates(im))
+        exercise_network(home, directory)
+        return
 
     # The default 1160 x 760 window is also the geometry used by LXQt's
     # disconnect action. Park the mouse outside buttons before sampling ink.
@@ -737,7 +904,10 @@ def exercise(window, directory, theme, state):
         # The earlier switch checks cancel on purpose. Disconnect only after
         # every listener-dependent check, and require the live scope readback.
         mouse(55, 100)
-        capture(Path(scratch) / 'before-stop', lambda im: selected(im, 100) and sampled_rates(im))
+        before = capture(Path(scratch) / 'before-stop', lambda im: selected(im, 100) and sampled_rates(im))
+        exercise_network(before, Path(scratch))
+        mouse(55, 100)
+        capture(Path(scratch) / 'network-return', lambda im: selected(im, 100) and sampled_rates(im))
         mouse(638, 450)
         capture(Path(scratch) / 'stop', lambda im: not selected(im, 100)
                 and pixels(im, (590, 515, 650, 540), signal, 4) > 850)

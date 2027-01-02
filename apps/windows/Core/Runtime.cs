@@ -11,7 +11,7 @@ using System.Text.Json.Nodes;
 
 namespace ClashNext.Windows;
 
-public sealed class Runtime : IDisposable
+public sealed partial class Runtime : IDisposable
 {
     private Process? process;
     private HttpClient? controller;
@@ -152,7 +152,7 @@ public sealed class Runtime : IDisposable
             RedirectStandardOutput = true, RedirectStandardError = true
         };
         foreach (string arg in new[] { "proxy", "serve", "--profile", Path.GetFullPath(profile), "--format", format,
-            "--http-controller", "127.0.0.1:0", "--controller-secret", token, "--private-request-control" })
+            "--http-controller", "127.0.0.1:0", "--controller-secret", token, "--private-request-control", "--allow-network-control" })
             start.ArgumentList.Add(arg);
         if (sessionHealthProbes)
         {
@@ -453,12 +453,6 @@ public sealed class Runtime : IDisposable
         };
         return valid ? report : throw new InvalidDataException();
     }
-    public async Task Probe(string node)
-    {
-        if (!Running) throw new InvalidOperationException();
-        using var result = await controller!.GetAsync("proxies/" + Uri.EscapeDataString(node) + "/delay?timeout=2500");
-        result.EnsureSuccessStatusCode();
-    }
     private static string Revision(JsonNode? node) => node?.GetValue<string>() is { Length: 64 } value &&
         value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') ? value : throw new InvalidDataException();
 
@@ -527,7 +521,7 @@ public sealed class Runtime : IDisposable
             throw new InvalidDataException();
         selectionRevision = revision;
     }
-    private async Task<HttpResponseMessage> Send(HttpMethod method, string path, object value)
+    private async Task<HttpResponseMessage> Send(HttpMethod method, string path, object value, int maxBytes = int.MaxValue)
     {
         if (!Running) throw new InvalidOperationException();
         // The cn controller requires Content-Length and rejects chunked requests.
@@ -535,6 +529,7 @@ public sealed class Runtime : IDisposable
         {
             Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json")
         };
+        if (request.Content.Headers.ContentLength > maxBytes) throw new InvalidDataException();
         return await controller!.SendAsync(request);
     }
     public void Dispose()

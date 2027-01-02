@@ -21,6 +21,7 @@ public sealed partial class MainWindow
         ("overview", "总览", "OVERVIEW", 0), ("requests", "请求", "REQUESTS", 0), ("traffic", "流量", "TRAFFIC", 0),
         ("policies", "策略", "POLICIES", 1), ("rules", "规则", "RULES", 1), ("nodes", "节点", "NODES", 1),
         ("profiles", "配置文件", "PROFILES", 2), ("subscriptions", "订阅", "SUBSCRIPTIONS", 2),
+        ("network", "网络增强", "NETWORK ENHANCEMENTS", 3),
         ("dns", "DNS", "DNS", 3), ("modules", "模块", "MODULES", 3), ("rewrite", "改写", "REWRITE", 3),
         ("mitm", "MITM", "MITM", 3), ("advanced", "高级功能", "ADVANCED", 3),
         ("test", "测试", "TEST", 4), ("capture", "抓包", "CAPTURE", 4), ("diag", "诊断", "DIAGNOSTICS", 4),
@@ -282,7 +283,9 @@ public sealed partial class MainWindow
 
     private void ArrangeNavigation(bool vertical)
     {
-        int columns = vertical ? 1 : Math.Max(1, (int)((Surface.ActualWidth - 70) / 102));
+        // Keep all twenty destinations within four rows at the compact breakpoint.
+        // The label keeps its normal type size; only icon and gutter get tighter.
+        int columns = vertical ? 1 : Math.Max(1, (int)((Surface.ActualWidth - 70) / 82));
         Rail.MaxHeight = vertical ? double.PositiveInfinity : Math.Max(80, Surface.ActualHeight * 0.28);
         if (verticalRail == vertical && Nav.ColumnDefinitions.Count == columns) return;
         verticalRail = vertical;
@@ -318,7 +321,11 @@ public sealed partial class MainWindow
             Grid.SetRow(item, position / columns);
             Grid.SetColumn(item, position % columns);
             position++;
-            item.Padding = vertical ? new Thickness(11, 5, 11, 5) : new Thickness(6, 4, 6, 4);
+            var row = (StackPanel)item.Content;
+            var glyph = (Viewbox)row.Children[0];
+            row.Spacing = vertical ? 8 : 4;
+            glyph.Width = glyph.Height = vertical ? 20 : 16;
+            item.Padding = vertical ? new Thickness(11, 5, 11, 5) : new Thickness(2, 4, 2, 4);
             item.BorderThickness = new Thickness(0);
         }
     }
@@ -380,6 +387,7 @@ public sealed partial class MainWindow
             CloseNodeConversion();
             CloseDnsLab();
             LeaveTunCapture();
+            if (currentPage == "test") HideMeasurementSecrets();
             if (currentPage == "profiles") ClearSyncSecrets();
             if (currentPage is "settings" or "mitm") ResetCertificateReview();
         }
@@ -405,7 +413,10 @@ public sealed partial class MainWindow
         DnsPanel.Visibility = Show(currentPage is "advanced" or "dns");
         DoctorPanel.Visibility = Show(currentPage is "advanced" or "diag");
         SettingsPage.Visibility = Show(currentPage is "settings" or "mitm");
+        NetworkPage.Visibility = Show(currentPage == "network");
+        NetworkSettings.Visibility = Show(currentPage is "network" or "settings" or "mitm");
         TestPage.Visibility = Show(currentPage == "test");
+        PaintMeasurements();
         TunCapturePage.Visibility = Show(currentPage == "capture");
         PaintTunCapture();
         PageHeading.Visibility = Show(currentPage != "overview");
@@ -415,7 +426,7 @@ public sealed partial class MainWindow
         PageLabel.Text = page.English == page.Title ? "" : page.English;
         PageLabel.Visibility = Show(PageLabel.Text.Length != 0);
         Heading.Foreground = PageLabel.Foreground = DestinationInk(currentPage);
-        if (currentPage is "policies" or "settings") ReopenDns();
+        if (currentPage is "policies" or "settings" or "network") ReopenDns();
         foreach (Button tool in DockTools.Children)
             tool.Style = ConsoleStyle((string)tool.Tag == currentPage ? "DockCurrent" : "DockAction");
         ArrangeCards(Math.Max(288, Surface.ActualHeight - 180));
@@ -443,10 +454,31 @@ public sealed partial class MainWindow
     }
 
     private static void ScrollTo(FrameworkElement target) => target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
-    private void SettingsSection(object sender, RoutedEventArgs e) => ScrollTo((string)((Button)sender).Tag switch
+    private void SettingsSection(object sender, RoutedEventArgs e)
     {
-        "takeover" => TakeoverHeader, "appearance" => AppearancePanel, "overrides" => OverridePanel, _ => LocalHeader
-    });
+        string section = (string)((Button)sender).Tag;
+        if (section == "periodic")
+        {
+            SelectPage("test");
+            ScrollTo(PeriodicPanel);
+            return;
+        }
+        if (section is "sniffer.enable" or "tun.mtu")
+        {
+            if (DnsField.IsEnabled)
+                DnsField.SelectedItem = DnsField.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == section);
+            section = "overrides";
+        }
+        FrameworkElement target = section switch
+        {
+            "takeover" => TakeoverChoice, "appearance" => ThemeChoice, "overrides" => DnsField, _ => DnsEnable
+        };
+        if (target is Control { IsEnabled: true } input) input.Focus(FocusState.Keyboard);
+        ScrollTo(section switch
+        {
+            "takeover" => TakeoverHeader, "appearance" => AppearancePanel, "overrides" => OverridePanel, _ => LocalHeader
+        });
+    }
 
     private void FilterSessions(object sender, TextChangedEventArgs e) => PaintSessions();
     private void ClearRuleDrill(object sender, RoutedEventArgs e)

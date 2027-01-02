@@ -31,6 +31,12 @@ pub(super) const HEADERS: u8 = b'P';
 pub(super) const HEADER_CAPABILITY: &str = "tun-headers-v1";
 pub(super) const HEADER_REQUEST_LIMIT: usize = 512;
 pub(super) const HEADER_REPLY_LIMIT: usize = 40 * 1024;
+pub(super) const NETWORK: u8 = b'N';
+pub(super) const NETWORK_CAPABILITY: &str = "tun-network-controls-v1";
+pub(super) const NETWORK_LIMIT: usize = 512;
+pub(super) const MEASURE: u8 = b'B';
+pub(super) const MEASURE_CAPABILITY: &str = "tun-measurements-v1";
+pub(super) const MEASURE_LIMIT: usize = 4096;
 pub const QUERY_LIMIT: usize = 2048;
 pub const REPORT_LIMIT: usize = 256 * 1024;
 pub const SETTINGS_LIMIT: usize = 1024 * 1024;
@@ -353,6 +359,17 @@ pub(super) fn start_query(mut socket: UnixStream, runtime: Arc<ProxyRuntime>, co
     let (tx, rx) = std::sync::mpsc::channel();
     tokio::task::spawn_blocking(move || {
         let result = (|| -> io::Result<()> {
+            if command == MEASURE {
+                let request = zeroize::Zeroizing::new(read_frame(&mut socket, MEASURE_LIMIT)?);
+                let reply = runtime.measurements(&request, &tokio::runtime::Handle::current());
+                let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&reply)?);
+                return write_frame(&mut socket, &bytes, REPORT_LIMIT);
+            }
+            if command == NETWORK {
+                let request = read_frame(&mut socket, NETWORK_LIMIT)?;
+                let report = runtime.network_controls(&request, &tokio::runtime::Handle::current());
+                return write_frame(&mut socket, &serde_json::to_vec(&report)?, NETWORK_LIMIT);
+            }
             if command == HEADERS {
                 let request = zeroize::Zeroizing::new(read_frame(&mut socket, HEADER_REQUEST_LIMIT)?);
                 // The engine's closed command schema rejects unknown operations,
@@ -366,6 +383,12 @@ pub(super) fn start_query(mut socket: UnixStream, runtime: Arc<ProxyRuntime>, co
             }
             let request = read_frame(&mut socket, QUERY_LIMIT)?;
             let report = match serde_json::from_slice::<(String, String)>(&request) {
+                Ok((name, kind)) if name.is_empty() && kind == MEASURE_CAPABILITY => {
+                    serde_json::json!({"tun_measurements":true})
+                }
+                Ok((name, kind)) if name.is_empty() && kind == NETWORK_CAPABILITY => {
+                    serde_json::json!({"tun_network_controls":true})
+                }
                 Ok((name, kind)) if name.is_empty() && kind == HEADER_CAPABILITY => {
                     serde_json::json!({"tun_headers":true})
                 }
@@ -412,8 +435,8 @@ fn confirm_release(control: &mut UnixStream) -> io::Result<()> {
 
 enum Stop { Close, ConfirmRelease }
 
-fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream,
-        runtime: Arc<ProxyRuntime>) -> io::Result<Stop> {
+fn pump(routes: &mut Routes, engine: &UserspaceTunEngine, control: &mut UnixStream,
+        runtime: &Arc<ProxyRuntime>) -> io::Result<Stop> {
     let mtu = usize::from(routes.mtu);
     let mut input = vec![0u8; mtu + 1];
     let mut output = vec![0u8; mtu];
@@ -459,13 +482,10 @@ fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream
             if control.read(&mut command)? == 0 { return Ok(Stop::Close); }
             match command[0] {
                 b'X' => return Ok(Stop::Close),
-                RELEASE => {
-                    runtime.voluntary_disconnect();
-                    return Ok(Stop::ConfirmRelease);
-                }
+                RELEASE => return Ok(Stop::ConfirmRelease),
                 b'S' => (),
                 b'+' | b'-' => runtime.set_private_request_capture(command[0] == b'+'),
-                b'Q' | HEADERS => query = Some(start_query(control.try_clone()?, runtime.clone(), command[0])),
+                b'Q' | HEADERS | NETWORK | MEASURE => query = Some(start_query(control.try_clone()?, runtime.clone(), command[0])),
                 b'R' => runtime.set_routing_mode(RoutingMode::Rule),
                 b'G' => runtime.set_routing_mode(RoutingMode::Global),
                 b'D' => runtime.set_routing_mode(RoutingMode::Direct),
@@ -477,7 +497,7 @@ fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream
                 }
                 _ => return Err(io::Error::other("invalid desktop control")),
             }
-            if query.is_none() { send_snapshot(control, &runtime)?; }
+            if query.is_none() { send_snapshot(control, runtime)?; }
         }
         if pending == 0 && fds[1].revents & libc::POLLIN != 0 {
             match routes.device.read(&mut input) {
@@ -615,7 +635,7 @@ pub fn serve() -> io::Result<()> {
         let dns = SharedDns::from_config(&ir.dns)?;
         let executor = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let _entered = executor.enter();
-        let runtime = ProxyRuntime::from_profile_with_dns(&ir, dns.clone())
+        let runtime = ProxyRuntime::from_profile(&ir)
             .map_err(|_| io::Error::other("profile rejected"))?;
         runtime.set_routing_mode(mode);
         let mut seen = std::collections::HashSet::new();
@@ -627,11 +647,19 @@ pub fn serve() -> io::Result<()> {
         stage = "network";
         let engine = UserspaceTunEngine::start(runtime.clone(), mtu, executor.handle())?;
         let mut routes = Routes::new(uid, mtu)?;
-        routes.stub = Some(StubDns::start(uid, dns, &executor)?);
+        routes.stub = Some(StubDns::start(uid, dns.clone(), &executor)?);
         routes.verify()?;
+        // A verified worker, not a configured preference, is a TUN host.
+        // Resolve proxy hostnames through its direct DNS, never system DNS.
+        runtime.attach_tun_dns(&ir, dns);
         stage = "session";
         send_snapshot(&mut socket, &runtime)?;
-        if let Stop::ConfirmRelease = pump(routes, engine, &mut socket, runtime)? {
+        let stop = pump(&mut routes, &engine, &mut socket, &runtime);
+        // Cancel probes on EOF and route failure too, before releasing the lease.
+        runtime.voluntary_disconnect();
+        drop(engine);
+        drop(routes);
+        if let Stop::ConfirmRelease = stop? {
             // The reply authorizes a new takeover. Finish the old packet and
             // DNS tasks as well as dropping the adapter before issuing it.
             drop(_entered);

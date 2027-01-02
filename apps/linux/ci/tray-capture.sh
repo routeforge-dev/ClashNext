@@ -888,11 +888,59 @@ expect_text SHA256 保留当前配置 CNRB
 click_label 保留当前配置 0 138 确认切换
 expect_text 当前配置 已确认切换
 click_label 移除订阅
-expect_text 私有副本
+# OCR can read 私 as 秘. Verify the complete question and both actions on
+# the real decision row, using the shipped face instead of fuzzy text.
+expect_text 移除此订阅
+/usr/bin/python3 - "$work/page.png" <<'PY'
+from PIL import Image, ImageChops
+from ci.overview import verify_caption
+import sys
+with Image.open(sys.argv[1]) as shot:
+    page = shot.convert('RGB')
+    body = page.crop((116, 0, page.width, page.height - 60))
+    mask = ImageChops.subtract(body.getchannel('G'), body.getchannel('B')).point(lambda d: 255 if d > 150 else 0)
+    left, top, right, bottom = mask.getbbox()
+    assert 95 <= right - left <= 104 and 36 <= bottom - top <= 44
+    y = (top + bottom) // 2
+    start = left - 110
+    verify_caption(body.crop((start-1, y-47, start+131, y-25)), 'ffffff', '移除此订阅和私有副本', 13)
+    verify_caption(body.crop((start+14, y-11, start+73, y+11)), 'eceae2', '取消移除', 14)
+    verify_caption(body.crop((left+14, y-11, left+73, y+11)), 'e5df19', '确认移除', 14)
+PY
 review_action 确认移除
-# OCR joins the start of the receipt to the adjacent navigation button.
-# Verify its session outcome, the missing row and the actual cache removal.
-expect_text 会话未变
+# The mixed OCR model also confuses 会话 at this caption size. Check every
+# glyph of the actual receipt, then the row and both persisted checkpoints.
+for attempt in {1..20}; do
+  import -window "$window" "$work/page.png"
+  if /usr/bin/python3 - "$work/page.png" <<'PY'
+from PIL import Image
+from ci.overview import verify_caption
+import sys
+with Image.open(sys.argv[1]) as shot:
+    page = shot.convert('RGB')
+    # Locate the bottom of the subscription panel using its empty right
+    # margin. Wrapping the preceding text must not move the test off the row.
+    x = page.width - 32
+    bottom = next((y for y in range(100, page.height - 60)
+                   if page.getpixel((x, y)) != (255, 255, 255)), None)
+    if bottom is None:
+        sys.exit(1)
+    receipt = page.crop((153, bottom - 32, 381, bottom - 9))
+    try:
+        verify_caption(receipt, 'ffffff', '已移除订阅及其副本，当前会话未变。', 13)
+    except AssertionError:
+        sys.exit(1)
+PY
+  then break; fi
+  if (( attempt == 20 )); then
+    cp "$work/page.png" "$out/missing-action.png"
+    echo 'Missing complete subscription removal receipt' >&2
+    exit 1
+  fi
+  sleep .4
+done
+text=$(ocr_window | tr -d '[:space:]')
+text+=$(ocr_controls | tr -d '[:space:]')
 [[ $text != *刷新订阅* && $text != *审阅已确认版* ]]
 test ! -e "$cache"
 cmp "$managed/profile.yaml" "$work/before-modules.yaml"

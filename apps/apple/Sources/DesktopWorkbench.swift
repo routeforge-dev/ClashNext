@@ -73,6 +73,7 @@ extension WorkbenchSection {
         case .policies: "policies"
         case .rules: "rules"
         case .dns: "dns"
+        case .network: "network"
         case .modules: "modules"
         case .rewrite: "rewrite"
         case .scripts: "scripts"
@@ -112,7 +113,7 @@ extension WorkbenchSection {
         // to open the consent, review or revocation UI.
         var pages: [Self] = [.overview, .connections]
         if store.snapshot?.capabilities?.traffic_history != false { pages.append(.traffic) }
-        pages += [.policies, .nodes, .rules, .profiles, .subscriptions, .dns]
+        pages += [.policies, .nodes, .rules, .profiles, .subscriptions, .network, .dns]
         if store.localModules != nil && store.offlineForEditing { pages.append(.modules) }
         if store.localRewriteSession != nil { pages.append(.rewrite) }
         #if CN_NATIVE_SCRIPTS
@@ -128,13 +129,14 @@ extension WorkbenchSection {
         case .policies, .nodes, .rules: "路由"
         case .test, .capture, .diagnostics, .advanced, .speed: "工具"
         case .profiles, .subscriptions: "配置与订阅"
-        case .dns, .modules, .rewrite, .scripts, .mitm: "网络增强"
+        case .network, .dns, .modules, .rewrite, .scripts, .mitm: "增强功能"
         case .settings: "偏好"
         }
     }
 
     var image: Image {
         switch self {
+        case .network: Image(systemName: "network")
         case .test: Image(systemName: "checklist")
         case .capture: Image(systemName: "arrow.up.arrow.down.square")
         default: Image("route-" + route)
@@ -282,6 +284,9 @@ struct DesktopWorkbenchView: View {
             ProfileControlPlaneView(store: store, onOpenProfile: onOpenProfile)
             ProfileDiffPlaneView(store: store, onOpenDiffFile: onOpenDiffFile)
         case .advanced: RouteTracePlaneView(store: store)
+        case .network:
+            NetworkPreferencesMenu(store: store, scope: .enhancement)
+                .frame(maxWidth: InstrumentLayout.readingWidth, alignment: .leading)
         case .dns:
             DNSPage(store: store)
         case .diagnostics:

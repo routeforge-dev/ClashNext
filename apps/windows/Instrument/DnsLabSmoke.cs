@@ -83,13 +83,16 @@ public sealed partial class MainWindow
         }
         await ActivateReading(destinations["test"]);
         if (Heading.Text != "测试" || TestPage.Visibility != Visibility.Visible || TunCapturePage.Visibility != Visibility.Collapsed ||
-            DnsPanel.Visibility != Visibility.Collapsed) throw new InvalidDataException("Missing standalone test page");
+            DnsPanel.Visibility != Visibility.Collapsed || MeasurementBegin.IsEnabled || MeasurementRefresh.IsEnabled ||
+            MeasurementExport.IsEnabled || !MeasurementProgress.Text.Contains("未连接"))
+            throw new InvalidDataException("Missing or unsafe standalone test page");
         await Exercise(DnsLabEntry, false);
         await ActivateReading(TestSpeedEntry);
         if (currentPage != "speed" || !Equals(Probe.Content, "开始测速")) throw new InvalidDataException("Speed shortcut unavailable");
         await ActivateReading(destinations["test"]);
         await ActivateReading(TestTraceEntry);
-        if (currentPage != "trace" || TracePanel.Visibility != Visibility.Visible) throw new InvalidDataException("Path shortcut unavailable");
+        if (currentPage != "trace" || TracePanel.Visibility != Visibility.Visible || !TraceScope.Text.Contains("未获系统逐跳探测能力") ||
+            TraceButton.IsEnabled) throw new InvalidDataException("Path shortcut did not explain missing probe capability");
         await ActivateReading(destinations["capture"]);
         AssertNoTunCapture();
         // Exercise the actual second decision in isolation. Never grant a session or start a driver.
