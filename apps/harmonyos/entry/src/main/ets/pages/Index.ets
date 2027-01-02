@@ -503,7 +503,9 @@ struct DnsLabPanel {
       if (!this.result.saving && this.result.message) {
         EfAction({ label: this.result.testing ? '取消测试' : '清除结果与抓包', onPress: () => this.clear() })
       }
-    }.alignItems(HorizontalAlign.Start).panel()
+    }.alignItems(HorizontalAlign.Start).width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .backgroundColor($r('app.color.surface'))
+    .border({ width: { top: 1 }, color: $r('app.color.edge') })
   }
 }
 

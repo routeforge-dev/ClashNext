@@ -438,7 +438,8 @@ def exercise(window, directory, theme, state):
         def mode_selected(im, fake):
             start = left if fake else left+132
             return next((cy for cy in bands(im, start+9, body) if y-115 < cy < y-55
-                         and pixels(im, (start+88, cy-13, start+113, cy-9), body, 3) > 80), None)
+                         # Stay inside the solid lower edge, away from the upper-right hatching.
+                         and pixels(im, (start+88, cy+9, start+113, cy+13), body, 3) > 80), None)
 
         mode_y = mode_selected(idle, False)
         assert mode_y and not mode_selected(idle, True), 'expected Redir-Host selected'

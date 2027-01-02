@@ -1721,17 +1721,24 @@ def exercise_feature_groups(theme, dark):
     fixture.app('保存路由模式')
     fixture.app('增强功能')
     fixture.app('增强 DNS 可单独设置')
-    fixture.app('端口、局域网、日志、嗅探与 TUN')
     capture('feature-groups-' + theme, dark, SYSTEM_CONTROLS)
     if not dark:
         fixture.click('直连')
         fixture.app('跟随订阅 → 直连')
         fixture.click('取消')
         fixture.app('本机路由模式 / 跟随订阅')
-        fixture.click('仅本地端口')
-        fixture.click('放弃更改')
+        fixture.click('仅本地端口', scroll=True)
+        fixture.click('放弃更改', scroll=True)
         fixture.app('增强模式（系统 VPN）')
         print('Feature groups UI: separate routing preview and takeover selection cancelled offline', flush=True)
+    fixture.app('端口、局域网、日志、嗅探与 TUN', scroll=True)
+    # The override action can be below the fold. Return through the same settings header.
+    if not any(fixture.label(n) == '返回首页' for n in fixture.tree()):
+        pane = next(n for n in fixture.tree() if n.get('package') == fixture.PACKAGE and n.get('scrollable') == 'true')
+        left, top, right, bottom = map(int, re.findall(r'\d+', pane.get('bounds')))
+        x = str((left + right) // 2)
+        inset = (bottom - top) // 5
+        fixture.adb('shell', 'input', 'swipe', x, str(top + inset), x, str(bottom - inset), '350')
     fixture.click('返回首页')
     fixture.app('便携终端')
 
