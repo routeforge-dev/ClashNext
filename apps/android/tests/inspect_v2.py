@@ -629,11 +629,9 @@ def check_cron_grant(granted):
     deadline = time.monotonic() + 35
     while time.monotonic() < deadline:
         nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
-        pane = next((n for n in nodes if n.get('scrollable') == 'true'), None)
-        if pane is None:
-            time.sleep(.3)
-            continue
-        rows = {fixture.label(n): n for n in pane.iter('node')}
+        # After revocation the endpoint disappears; the separate extensions
+        # page can fit entirely and no longer advertises a scrollable parent.
+        rows = {fixture.label(n): n for n in nodes}
         switch = rows.get('本次网络授权')
         address = any('完整 HTTPS 地址' in label for label in rows)
         if switch is not None:
@@ -643,6 +641,10 @@ def check_cron_grant(granted):
                 raise RuntimeError('Address remained visible after revocation')
             if (granted and address) or (not granted and '已停止' in rows):
                 return
+        pane = next((n for n in nodes if n.get('scrollable') == 'true'), None)
+        if pane is None:
+            time.sleep(.3)
+            continue
         # The notification switch and stopped reading follow the network row.
         # Use short gestures in the same settings pane even after the IME resizes it.
         above = switch is None and (address or '本次通知授权' in rows or '已停止' in rows or '启动脚本' in rows)
@@ -865,20 +867,20 @@ def exercise_overrides():
     adb, click, app = fixture.adb, fixture.click, fixture.app
     settings = 'no_backup/runtime-settings.json'
     open_settings()
-    click('仅本地端口')
-    app('保存后下次连接生效')
-    click('放弃更改')
+    click('仅本地端口', scroll=True)
+    app('保存后下次连接生效', scroll=True)
+    click('放弃更改', scroll=True)
     app('增强模式（系统 VPN）')
-    click('仅本地端口')
-    click('保存接管方式')
-    app('本地端口 / 仅前台')
-    click('端口、局域网、日志、嗅探与 TUN')
+    click('仅本地端口', scroll=True)
+    click('保存接管方式', scroll=True)
+    app('本地端口 / 仅前台', scroll=True)
+    click('端口、局域网、日志、嗅探与 TUN', scroll=True)
     for title in ('本地混合端口', '局域网访问', '日志级别', '流量嗅探', '嗅探协议', '跳过嗅探的域名', 'TUN MTU',
                   '自动路由', '自动检测接口', '严格路由'):
         app(title + ' / 跟随订阅', scroll=True)
     click('重新读取本机设置', scroll=True)
     click('关闭', scroll=True)
-    click('端口、局域网、日志、嗅探与 TUN')
+    click('端口、局域网、日志、嗅探与 TUN', scroll=True)
     click('日志级别 / 跟随订阅')
     click('警告')
     click('校验并预览')
@@ -941,7 +943,7 @@ def exercise_overrides():
     fixture.choose('导入文件', 'instrument-next.yaml')
     app('节点 1 · 策略组 2 · 规则 3')
     open_settings()
-    click('端口、局域网、日志、嗅探与 TUN')
+    click('端口、局域网、日志、嗅探与 TUN', scroll=True)
     app('本地混合端口 / 21879')
     click('局域网访问 / 仅本机')
     click('跟随订阅')
@@ -961,7 +963,7 @@ def exercise_overrides():
     click('启动本地端口')
     app('连接失败：订阅要求开放局域网访问，无法启动')
     open_settings()
-    click('端口、局域网、日志、嗅探与 TUN')
+    click('端口、局域网、日志、嗅探与 TUN', scroll=True)
     restrict_lan()
     click('关闭', scroll=True)
     click('返回配置')
