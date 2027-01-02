@@ -1650,6 +1650,92 @@ def exercise_breakpoint():
         fixture.adb('shell', 'wm', 'density', '360')
 
 
+def exercise_dns_lab():
+    # Only the public entry is captured. The protected dialog is checked through
+    # controls on the empty, offline installation. Do not retain its UI dump.
+    fixture.click('今日 DNS / 未采样')
+    fixture.app('DNS 与 Fake-IP')
+    fixture.app('测试与抓包')
+    capture('dns-lab-entry', False, SYSTEM_CONTROLS)
+    fixture.click('测试与抓包')
+    fixture.app('独立 TUN 引擎')
+
+    def controls():
+        return [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+
+    def button(nodes, text, selected=False):
+        for node in nodes:
+            if node.get('enabled') != 'true' or not any(fixture.label(c) == text for c in node.iter('node')):
+                continue
+            if selected:
+                if node.get('checked') != 'true' and node.get('selected') != 'true':
+                    continue
+            elif node.get('clickable') != 'true':
+                continue
+            left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+            if min(right - left, bottom - top) >= 48 * 2.25:
+                return node
+        raise RuntimeError('Missing accessible DNS lab control: ' + text)
+
+    def empty(mode):
+        nodes = controls()
+        button(nodes, '自测模式 / ' + mode, selected=True)
+        if any(fixture.label(n).startswith(('导出 PCAP', '自测成功', '解析地址', '耗时 /', '清除结果')) for n in nodes):
+            raise RuntimeError('Stale DNS result or capture action')
+        return nodes
+
+    def result(mode, count):
+        fixture.app('自测成功 / ' + mode)
+        nodes = controls()
+        labels = [fixture.label(n) for n in nodes]
+        if not any(re.fullmatch(r'解析地址 / (?:[0-9]{1,3}\.){3}[0-9]{1,3}', s) for s in labels):
+            raise RuntimeError('Missing local DNS answer')
+        if not any(re.fullmatch(r'耗时 / [0-9]+ 微秒\s+抓包 / ' + str(count) + ' 个', s) for s in labels):
+            raise RuntimeError('Missing DNS elapsed time or wrong packet count')
+        if any(re.search(r'[0-9a-fA-F]{48}|pcap_hex', s) for s in labels) or ('导出 PCAP' in labels) != bool(count):
+            raise RuntimeError('Unexpected DNS payload or capture authorization')
+        return nodes
+
+    fixture.tap(button(empty('Redir-Host'), '开始测试（不抓包）'))
+    fixture.tap(button(result('Redir-Host', 0), '自测模式 / Fake-IP'))
+    fixture.tap(button(empty('Fake-IP'), '同意抓包并测试一次'))
+    fixture.tap(button(result('Fake-IP', 2), '导出 PCAP'))
+    fixture.wait(lambda n: 'documentsui' in n.get('package', ''), 'local PCAP document picker')
+    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    # The first Back may only dismiss the new-document keyboard.
+    if any('documentsui' in n.get('package', '') for n in fixture.tree()):
+        fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    fixture.app('已取消导出。')
+    fixture.click('清除结果')
+    fixture.tap(button(empty('Fake-IP'), '关闭自测'))
+    fixture.app('启动本地端口或连接 VPN 后，可查询 DNS')
+    fixture.click('首页')
+    fixture.app('今日 DNS / 未采样')
+    fixture.app('还没有配置，先导入一个才能连接。')
+    print('DNS lab UI: offline Redir-Host without capture, Fake-IP pair, cancelled export and cleared result', flush=True)
+
+
+def exercise_feature_groups(theme, dark):
+    fixture.click('设置')
+    fixture.app('普通功能')
+    fixture.app('保存路由模式')
+    fixture.app('增强功能')
+    fixture.app('增强 DNS 可单独设置')
+    fixture.app('端口、局域网、日志、嗅探与 TUN')
+    capture('feature-groups-' + theme, dark, SYSTEM_CONTROLS)
+    if not dark:
+        fixture.click('直连')
+        fixture.app('跟随订阅 → 直连')
+        fixture.click('取消')
+        fixture.app('本机路由模式 / 跟随订阅')
+        fixture.click('仅本地端口')
+        fixture.click('放弃更改')
+        fixture.app('增强模式（系统 VPN）')
+        print('Feature groups UI: separate routing preview and takeover selection cancelled offline', flush=True)
+    fixture.click('返回首页')
+    fixture.app('便携终端')
+
+
 def exercise_empty_home():
     # Before instrumentation creates the subscription library: no profile, traffic or sample routes.
     adb = fixture.adb
@@ -1666,6 +1752,8 @@ def exercise_empty_home():
         if next(n for n in nodes if fixture.label(n) == '连接 VPN').get('enabled') != 'false':
             raise RuntimeError('An empty profile must not enable the connection action')
         capture('home-empty-' + theme, dark, output=SYSTEM_CONTROLS)
+        exercise_feature_groups(theme, dark)
+    exercise_dns_lab()
     try:
         adb('shell', 'wm', 'density', '320')
         for width, em in [(360, 76), (390, 84), (430, 92)]:
@@ -1711,7 +1799,7 @@ def main():
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     from android_preference_return import receive
     receive(notes, fixture.PACKAGE)
-    for marker in ('node search:', 'node lists:', 'private requests:', 'request reasons:', 'subscription recovery:',
+    for marker in ('node search:', 'node lists:', 'DNS lab JNI:', 'private requests:', 'request reasons:', 'subscription recovery:',
                    'profile sync review:', 'profile documents:', 'session probes:',
                    'profile export:', 'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
                    'desktop preferences Windows:', 'desktop preferences Linux:',

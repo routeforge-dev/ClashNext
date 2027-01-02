@@ -518,24 +518,30 @@ private enum class Page(val tab: String, val title: String, val icon: MobileIcon
                                 Action("分享诊断") { share(report) }
                             }
                         } else {
-                            Panel("外观与版本", "APPEARANCE", TitleInk.Diagnostics) {
+                            Panel("普通功能", "BASIC", TitleInk.Policies) {
+                                Reading("路由决定转发路径，与接管方式和 DNS 模式无关。")
+                                ModePreference(inspector, vpn, quick = false)
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Text("外观与版本", fontWeight = FontWeight.Bold)
                                 val choices = listOf("浅色", "深色", "跟随系统")
                                 Segments(choices, choices.indexOf(theme)) { setTheme(choices[it]) }
                                 val context = LocalContext.current
                                 val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
                                 Reading("版本 / $version")
                             }
-                            Panel("接管方式", "TAKEOVER", TitleInk.Diagnostics) {
+                            Panel("增强功能", "ADVANCED", TitleInk.Diagnostics) {
+                                Text("接管方式", Modifier.semantics { heading() }, fontWeight = FontWeight.Bold)
+                                Reading("增强模式通过系统 VPN 接管流量。增强 DNS 可单独设置：Fake-IP 或 Redir-Host。")
                                 TakeoverChoices(inspector, vpn)
                                 Reading(if (inspector.localOnly) "本地端口 / 仅前台" else "增强模式（系统 VPN）")
                                 RuntimeOverrides(inspector, vpn)
                             }
-                            VpnNotificationSettings()
-                            ConnectionWidgetSettings()
-                            LocalCertificateSettings()
-                            LocalCronPanel()
                             DnsPanel(vpn)
                             RuntimeSettingsPanel(inspector, vpn)
+                            LocalCertificateSettings()
+                            LocalCronPanel()
+                            VpnNotificationSettings()
+                            ConnectionWidgetSettings()
                         }
                     }
                 }
@@ -582,6 +588,7 @@ private fun enhancementNames(caps: RuntimeCapabilities) = buildList {
 @Composable private fun DnsPanel(vpn: VpnState) {
     val session = Tunnel.session
     Panel("DNS 与 Fake-IP", "DNS & FAKE-IP", TitleInk.Dns) {
+        DnsLabEntry()
         val takeover = vpn.snapshot?.getJSONObject("takeover")
         if (takeover == null) EmptyState("启动本地端口或连接 VPN 后，可查询 DNS 和反查 Fake-IP。") else {
             Reading("DNS ${if (takeover.getBoolean("dns_enabled")) "已启用" else "已关闭"} · 嗅探 ${if (takeover.getBoolean("sniff_enabled")) "已启用" else "已关闭"}")
@@ -718,8 +725,9 @@ internal fun modeReadback(live: String?, expected: String?) = when {
 }
 
 @Composable private fun RuntimeSettingsPanel(inspector: ProfileInspector, vpn: VpnState) {
-    Panel("本机运行设置", "LOCAL SETTINGS", TitleInk.Diagnostics) {
-        ModePreference(inspector, vpn, quick = false)
+    Panel("网络与增强 DNS", "NETWORK & ENHANCED DNS", TitleInk.Dns) {
+        if (inspector.settingsFeedback.isNotEmpty()) Text(inspector.settingsFeedback,
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         val settings = inspector.runtimeSettings ?: return@Panel
         val enabled = inspector.canChooseTakeover && (vpn.phase == Phase.Live || vpn.phase == Phase.Offline)
         val status = when {
@@ -735,6 +743,7 @@ internal fun modeReadback(live: String?, expected: String?) = when {
         SettingChoice("DNS · IPv6", flags, settings.ipv6, enabled) { value -> inspector.saveSettings { it.copy(ipv6 = value) } }
         SettingChoice("DNS 开关", flags, settings.enabled, enabled) { value -> inspector.saveSettings { it.copy(enabled = value) } }
         if (settings.enabled == false) Text("系统 VPN 需要开启 DNS。", color = MaterialTheme.colorScheme.error)
+        Reading("Fake-IP 返回映射地址，Redir-Host 返回解析地址。更改解析模式不会切换路由或开启 VPN。")
         SettingChoice("DNS 解析模式", listOf("跟随订阅" to null, "Fake-IP" to "fake-ip", "Redir-Host" to "redir-host"),
             settings.mode, enabled) { value -> inspector.saveSettings { it.copy(mode = value) } }
         SettingChoice("Fake-IP 排除单标签主机名", flags, settings.excludeSimple, enabled) { value ->

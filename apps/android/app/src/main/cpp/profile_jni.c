@@ -346,6 +346,10 @@ JNIEXPORT jint JNICALL METHOD(select)(JNIEnv *env, jobject self, jlong h, jbyteA
 }
 JNIEXPORT void JNICALL METHOD(trim)(JNIEnv *env, jobject self, jlong h) { cn_tun_memory_warning(h); }
 
+JNIEXPORT jbyteArray JNICALL METHOD(dnsLab)(JNIEnv *env, jobject self, jboolean fake_ip, jboolean capture) {
+    return result(env, cn_dns_lab_json(fake_ip == JNI_TRUE, capture == JNI_TRUE));
+}
+
 // Session holds the handle and VPN protection context open until the lookup returns.
 JNIEXPORT jbyteArray JNICALL METHOD(dnsQuery)(JNIEnv *env, jobject self, jlong h, jbyteArray name, jint kind) {
     if (!h || (kind != 1 && kind != 28 && kind != 12)) return NULL;

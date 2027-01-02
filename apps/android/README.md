@@ -46,6 +46,10 @@ Closing the panel or leaving the app cancels a queued certificate change. If the
 
 Use **HTTPS 添加** or **HTTPS 更新** to fetch a module manually. Enter a public HTTPS domain on port 443 (up to 8192 URL bytes, without credentials, query or fragment). **下载并预览** shows the domain, SHA-256, conflicts and enabled state. Confirmation downloads again and requires a fresh preview if the input, content, library or profile changed. New modules start disabled. Updates preserve enabled state and replace all arguments, clearing them if left blank. The app stores module text and arguments in its private directory, not the download URL. Rollback works offline. Saving grants no script or MITM permissions.
 
+**设置 → 普通功能** selects how traffic is routed. **增强功能** selects whether the system VPN or a foreground local port takes traffic. **网络与增强 DNS** selects Fake-IP or Redir-Host separately; changing DNS mode does not switch the route or start a VPN.
+
+**今日 DNS → 测试与抓包** works without a profile or connection. Choose Redir-Host or Fake-IP to test an isolated in-app TUN engine, not the current configuration, device DNS or external connectivity. The default test captures nothing. **同意抓包并测试一次** retains just that test’s DNS request and reply in memory. **导出 PCAP** creates a new local file and verifies its contents without sharing it. Changing modes, clearing the result or closing the dialog discards the in-memory result.
+
 **配置 → 工具与设置 → DNS 与 Fake-IP → DNS 查询与反查** uses the current local-port or VPN session. A and AAAA show real addresses separately from an existing Fake-IP, with the source, elapsed time and upstream TTL when available. **反查** reads the current mapping only. It does not send a PTR query or create a mapping. Changing the input, record type or session clears the displayed answer. Query names and answers are not included in shared diagnostics.
 
 ## CI artifacts and acceptance
