@@ -466,15 +466,15 @@ final class InspectorTests: XCTestCase {
         try selectTab("首页", in: app)
         try selectTab("请求", in: app)
         XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))
-        try selectTab("配置", in: app)
         let tools = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@ AND enabled == true",
-            "更多", "工具与设置")).firstMatch
+            "工具", "工具")).firstMatch
         guard readyForTouch(tools, in: app) else {
-            capture("Profile-tools-unavailable", app: app)
-            return XCTFail("No interactive tools button in the compact profile header")
+            capture("Tools-unavailable", app: app)
+            return XCTFail("No interactive tools tab")
         }
         tools.tap()
-        let back = app.buttons["返回配置"].firstMatch
+        try tapEnabled("test-trace", in: app)
+        let back = app.buttons["返回首页"].firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 10))
         XCTAssertTrue(app.frame.contains(back.frame) && back.isHittable)
         XCTAssertGreaterThanOrEqual(back.frame.height, minimumTouchExtent)
@@ -547,7 +547,7 @@ final class InspectorTests: XCTestCase {
             XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
             XCTAssertEqual(ruleSummary.label, observedRule)
             XCUIDevice.shared.orientation = .portrait
-            XCTAssertTrue(app.buttons["返回配置"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["返回首页"].firstMatch.waitForExistence(timeout: 10))
             XCTAssertFalse(readout.exists)
             XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
             XCTAssertEqual(ruleSummary.label, observedRule)
@@ -1003,8 +1003,7 @@ final class InspectorTests: XCTestCase {
         capture("Portable-reconnected", app: app)
         print("CN_SWITCH_GEOMETRY_SINGLE_DISCONNECT_RECONNECT_OK")
 
-        try selectTab("配置", in: app)
-        try tapEnabled("更多", in: app)
+        try selectTab("工具", in: app)
         try tapEnabled("phone-tool-诊断", in: app)
         let state = app.staticTexts["kernel-block-state"].firstMatch
         let scope = app.staticTexts["kernel-block-scope"].firstMatch
@@ -1269,8 +1268,7 @@ final class InspectorTests: XCTestCase {
         if app.frame.width >= 900 {
             try selectTab("MITM", in: app)
         } else {
-            try selectTab("配置", in: app)
-            try tapEnabled("更多", in: app)
+            try selectTab("增强", in: app)
         }
         // This identifier exists only for the simulator's unique temporary vault.
         XCTAssertFalse(app.buttons["local-ca-create"].exists)
@@ -1335,7 +1333,7 @@ final class InspectorTests: XCTestCase {
         let counts = app.staticTexts["profile-counts-summary"].firstMatch
         XCTAssertTrue(counts.waitForExistence(timeout: 10))
         let before = counts.label
-        try tapEnabled("更多", in: app)
+        try tapEnabled("profile-settings", in: app)
         for id in ["backup-create", "backup-restore"] {
             let button = app.buttons[id].firstMatch
             XCTAssertTrue(button.waitForExistence(timeout: 10))
@@ -1495,8 +1493,9 @@ final class InspectorTests: XCTestCase {
                 try selectTab("设置", in: app)
             } else {
                 try selectTab("配置", in: app)
-                try tapEnabled("更多", in: app)
+                try tapEnabled("profile-settings", in: app)
             }
+            try tapEnabled("network-open-overrides", in: app)
             try tapEnabled("runtime-overrides", in: app)
             XCTAssertTrue(app.textFields["override-mixed-port"].firstMatch.waitForExistence(timeout: 10))
         }

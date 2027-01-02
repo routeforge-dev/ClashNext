@@ -53,6 +53,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var generation = UUID()
     private var capture = TunnelRequestCapture()
     private var captureExpiry: DispatchSourceTimer?
+    private var headerExpiry: DispatchSourceTimer?
     private var buffer = [UInt8]()
 
     #if !(os(macOS) && CN_MACOS_DIRECT)
@@ -364,6 +365,30 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 completionHandler(Self.jsonBytes(["status": "error", "error": ["category": "tunnel_not_running"]]))
                 return
             }
+            if op == TunnelHeaderCapture.operation {
+                guard messageData.count <= 768, self.timer != nil,
+                      let data = self.capture.headerReply(payload, handle: handle) else {
+                    completionHandler(nil)
+                    return
+                }
+                // A host crash need not stop a VPN. Only this page's private
+                // messages renew the lease, never general snapshot polling.
+                if self.headerExpiry == nil {
+                    let source = DispatchSource.makeTimerSource(queue: self.queue)
+                    let token = self.generation
+                    source.setEventHandler { [weak self] in
+                        guard let self, self.generation == token else { return }
+                        self.capture.discardHeaders(handle: handle)
+                        self.headerExpiry?.cancel()
+                        self.headerExpiry = nil
+                    }
+                    self.headerExpiry = source
+                    source.resume()
+                }
+                self.headerExpiry?.schedule(deadline: .now() + .seconds(30))
+                completionHandler(data)
+                return
+            }
             guard op == DNSQuery.operation else {
                 completionHandler(self.dispatchIPC(op, payload, handle: handle))
                 return
@@ -433,6 +458,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 source.setEventHandler { [weak self] in
                     guard let self, self.capture.ticket == ticket else { return }
                     _ = cn_tun_set_request_capture(handle, 0)
+                    self.capture.discardHeaders(handle: handle)
                     self.capture = TunnelRequestCapture()
                     self.captureExpiry?.cancel()
                     self.captureExpiry = nil
@@ -641,6 +667,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func closeSession() {
         generation = UUID()
+        headerExpiry?.cancel()
+        headerExpiry = nil
         captureExpiry?.cancel()
         captureExpiry = nil
         capture = TunnelRequestCapture()

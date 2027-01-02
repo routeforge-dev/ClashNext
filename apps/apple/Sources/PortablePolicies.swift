@@ -5,7 +5,8 @@ enum PortablePolicyPage: String, CaseIterable {
     case groups = "策略组", nodes = "节点", rules = "规则", dns = "DNS"
     var section: WorkbenchSection {
         switch self {
-        case .groups, .dns: .policies
+        case .groups: .policies
+        case .dns: .dns
         case .nodes: .nodes
         case .rules: .rules
         }
@@ -104,11 +105,13 @@ struct PortablePolicies: View {
         case .dns:
             DNSPage(store: store)
         }
-        PortableSectionTitle(en: "ROUTING MODE", title: "路由模式", section: .policies)
-        PortableMode(store: store)
-            .sheet(item: $selectedNode) { selection in
-                RoutingNodeDetail(store: store, name: selection.name).privacySensitive()
-            }
+        if page != .dns {
+            PortableSectionTitle(en: "ROUTING MODE", title: "路由模式", section: .policies)
+            PortableMode(store: store)
+                .sheet(item: $selectedNode) { selection in
+                    RoutingNodeDetail(store: store, name: selection.name).privacySensitive()
+                }
+        }
     }
 
     private var layoutSummary: String {

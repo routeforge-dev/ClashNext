@@ -1909,9 +1909,6 @@ struct DoctorDiagnosticsPlaneView: View {
 @MainActor
 struct ClientSettingsView: View {
     let store: ClashNextStore
-    #if CN_NATIVE_SCRIPTS
-    let isScriptSettingsSelected: @MainActor () -> Bool
-    #endif
     @AppStorage("client.appearance") private var appearance = ClientAppearance.system
     #if os(macOS)
     @AppStorage("client.menuRate") private var menuRate = false
@@ -1936,16 +1933,8 @@ struct ClientSettingsView: View {
                 Toggle("菜单栏显示下载速率", isOn: $menuRate).toggleStyle(InstrumentToggleStyle())
                 #endif
             }
-            RuntimeOverridePlane(store: store)
-            LocalCertificatePlane()
+            NetworkPreferencesMenu(store: store)
             ProfileSyncPlane(store: store)
-            TakeoverSettingsPlane(store: store)
-            #if CN_NATIVE_SCRIPTS
-            if isScriptSettingsSelected() {
-                EndfieldCronSettingsPlane(isSettingsSelected: isScriptSettingsSelected)
-            }
-            #endif
-            RuntimePreferencesPlane(store: store)
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "NETWORK STATUS", section: .diagnostics, title: "网络状态")
                 LabeledContent("监听地址") { Text.endpoint(store.snapshot?.takeover.listen_addr) }
@@ -2247,8 +2236,8 @@ private struct RuntimeOverrideEditor: View {
 @MainActor
 struct RuntimePreferencesPlane: View {
     let store: ClashNextStore
-    enum Scope { case all, routing, dns }
-    var scope: Scope = .all
+    enum Scope { case routing, dns }
+    let scope: Scope
     @Environment(\.scenePhase) private var phase
 
     private func choices<Value: Equatable>(_ title: String, key: WritableKeyPath<RuntimeSettings, Value?>,
@@ -2308,9 +2297,6 @@ struct RuntimePreferencesPlane: View {
 
     var body: some View {
         InstrumentPlane {
-            if scope == .all {
-                InstrumentHeading(eyebrow: "ROUTING", section: .settings, title: "普通功能 / 路由与网络")
-            }
             if !store.settingsFeedback.isEmpty { Text(store.settingsFeedback) }
             switch store.settingsAdoption {
             case .offline: EmptyView()
@@ -2319,13 +2305,11 @@ struct RuntimePreferencesPlane: View {
             case .blocked(let failure): Text(failure.message).font(InstrumentType.text(.caption))
             case .applied: Text("当前连接已加载已保存的配置。").font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
             }
-            if scope != .dns { routing }
             Text("网络与 DNS 设置在下次连接时生效。").font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
-            if scope == .all {
-                InstrumentRule()
-                InstrumentHeading(eyebrow: "ENHANCED DNS", section: .dns, title: "增强功能 / DNS")
+            switch scope {
+            case .routing: routing
+            case .dns: dns
             }
-            if scope != .routing { dns }
         }
         .disabled(!store.canEditMode)
         // Another process may have replaced the file while this window was away.

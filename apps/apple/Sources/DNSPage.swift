@@ -1,22 +1,33 @@
 import SwiftUI
 
-/// The DNS page remains available without a profile, live statistics or a VPN session.
+/// DNS stays available without a profile or connection. Takeover and general
+/// network policy belong to settings; tests and packet capture have own pages.
 @MainActor
 struct DNSPage: View {
     let store: ClashNextStore
+    var body: some View {
+        NetworkPreferencesMenu(store: store, dnsOnly: true)
+        DNSMatrix(store: store)
+        DNSDiagnosticsPlane(store: store)
+    }
+}
+
+@MainActor
+struct NetworkPreferencesMenu: View {
+    let store: ClashNextStore
+    var dnsOnly = false
     @State private var open: Feature?
     @Environment(\.colorScheme) private var scheme
 
     private enum Feature: String, Identifiable {
-        case routing, takeover, dns, overrides, lab
+        case routing, takeover, dns, overrides
         var id: String { rawValue }
         var title: String {
             switch self {
             case .routing: "路由模式"
             case .takeover: "接管方式"
             case .dns: "增强 DNS"
-            case .overrides: "嗅探与隧道"
-            case .lab: "测试与抓包"
+            case .overrides: "端口、嗅探与隧道"
             }
         }
         var heading: String {
@@ -25,46 +36,41 @@ struct DNSPage: View {
             case .takeover: "NETWORK TAKEOVER"
             case .dns: "ENHANCED DNS"
             case .overrides: "LOCAL OVERRIDES"
-            case .lab: "DNS TEST"
             }
         }
     }
 
     var body: some View {
         InstrumentPlane {
-            InstrumentActionRow {
-                launch(.lab)
-                Text("本地隔离自测，无需连接。")
+            if dnsOnly {
+                launch(.dns)
+                Text("Fake-IP 与 Redir-Host 决定 DNS 如何返回地址。")
+                    .font(InstrumentType.text(.subheadline)).foregroundStyle(InstrumentSecondaryInk())
+            } else {
+                InstrumentActionRow {
+                    group("普通功能")
+                    launch(.routing)
+                }
+                Text("规则、全局或直连决定流量去向。")
+                    .font(InstrumentType.text(.subheadline)).foregroundStyle(InstrumentSecondaryInk())
+                InstrumentRule()
+                InstrumentActionRow {
+                    group("增强功能")
+                    launch(.takeover)
+                    launch(.overrides)
+                }
+                Text("系统 VPN 决定接管范围。解析模式和上游服务器请在 DNS 页面设置。")
                     .font(InstrumentType.text(.subheadline)).foregroundStyle(InstrumentSecondaryInk())
             }
-            InstrumentRule()
-            InstrumentActionRow {
-                group("普通功能")
-                launch(.routing)
-            }
-            Text("规则、全局或直连决定流量去向。")
-                .font(InstrumentType.text(.subheadline)).foregroundStyle(InstrumentSecondaryInk())
-            InstrumentRule()
-            InstrumentActionRow {
-                group("增强功能")
-                launch(.takeover)
-                launch(.dns)
-                launch(.overrides)
-            }
-            Text("系统 VPN 决定接管范围。Fake-IP 与 Redir-Host 决定 DNS 如何返回地址。")
-                .font(InstrumentType.text(.subheadline)).foregroundStyle(InstrumentSecondaryInk())
         }
         .sheet(item: $open) { feature in
             switch feature {
-            case .lab: DNSLabSheet()
             case .routing: settings(feature) { RuntimePreferencesPlane(store: store, scope: .routing) }
             case .takeover: settings(feature) { TakeoverSettingsPlane(store: store) }
             case .dns: settings(feature) { RuntimePreferencesPlane(store: store, scope: .dns) }
             case .overrides: settings(feature) { RuntimeOverridePlane(store: store) }
             }
         }
-        DNSMatrix(store: store)
-        DNSDiagnosticsPlane(store: store)
     }
 
     private func group(_ title: String) -> some View {
@@ -73,8 +79,8 @@ struct DNSPage: View {
 
     private func launch(_ feature: Feature) -> some View {
         Button(feature.title) { open = feature }
-            .buttonStyle(InstrumentButtonStyle(treatment: feature == .lab ? .primary : .secondary))
-            .accessibilityIdentifier("dns-open-\(feature.id)")
+            .buttonStyle(InstrumentButtonStyle())
+            .accessibilityIdentifier("network-open-\(feature.id)")
     }
 
     private func settings<Content: View>(_ feature: Feature, @ViewBuilder content: () -> Content) -> some View {
@@ -85,7 +91,7 @@ struct DNSPage: View {
                 Spacer()
                 Button("完成") { open = nil }
                     .buttonStyle(InstrumentButtonStyle()).keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("dns-settings-close")
+                    .accessibilityIdentifier("network-settings-close")
             }
             ScrollView { content() }
             .scrollDismissesKeyboard(.interactively)

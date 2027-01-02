@@ -36,6 +36,14 @@ Each registered Mac uses one of the team's 100 annual Mac device slots. Every Gi
 | Wrong NE entitlement value after export | The archive must carry `packet-tunnel-provider`. Developer ID export rewrites it to the `-systemextension` value. |
 | `notarytool` status `Invalid` | CI prints the submission log. Fix the issues it reports, which are usually missing hardened runtime or an unsigned nested binary. |
 
+## Testing and packet capture
+
+On macOS and wide iPad layouts, select **测试** (Tests) or **抓包** (Capture) in the navigation rail. On compact iOS layouts, open **工具** (Tools) in the bottom bar. **测试** offers a DNS self-test without capture, route tracing, policy groups and node probes. **DNS** is for DNS configuration and live readings. For a disconnected capture exercise, choose **抓包 → 隔离样例抓包** and confirm the single DNS exchange. This does not verify the installed network extension.
+
+For a signed-device check, first confirm that a disconnected VPN or a local-only proxy shows no live capture controls. With an already authorized, connected ClashNext system tunnel, choose **抓包 → 当前 TUN 抓包**. Enter one numeric peer address and port, select TCP or UDP and a direction, then review and confirm. Outbound means traffic from the host into the engine. Use only traffic you control and are authorized to record. No capture action starts a VPN or installs certificates.
+
+Check the packet count, then stop or wait for the 60-second or 256-packet limit. Only nonempty, stopped recordings can be saved. The PCAP contains IP addresses, ports and fixed headers, not payloads. Choose a private local folder and confirm creation of a new file. Clear the recording before leaving. Verify that reconnecting does not restore it. Keep peer details, provider replies and files out of screenshots, logs and release evidence.
+
 ## Install and verify
 
 On a Mac with a fresh install, drag the app to `/Applications`, launch it, load a profile, and start **System Tunnel** from ClashNext. Approve the network extension in System Settings if prompted, then approve the VPN configuration. If macOS asks for a reboot, restart and try again. Verify that `systemextensionsctl list` shows `io.routeforge.clashnext.direct.tunnel` for the expected team, then check connection, traffic, and stop/reconnect. The Direct Edition sends the selected profile in the app-initiated VPN start request because a system extension cannot read the user's data-protection Keychain. Starts from System Settings or on demand lack that profile.

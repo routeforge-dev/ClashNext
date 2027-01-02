@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct DNSLabSheet: View {
+    let sample: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var scheme
@@ -14,10 +15,11 @@ struct DNSLabSheet: View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                InstrumentHeading(eyebrow: "DNS TEST", section: .dns, title: "测试与抓包")
+                InstrumentHeading(eyebrow: sample ? "ISOLATED SAMPLE" : "DNS TEST", section: sample ? .capture : .test,
+                                  title: sample ? "隔离样例抓包" : "DNS 自测")
                 Spacer()
                 Button { reset(); dismiss() } label: { Image(systemName: "xmark") }
-                    .buttonStyle(InstrumentButtonStyle()).accessibilityLabel("关闭测试与抓包")
+                    .buttonStyle(InstrumentButtonStyle()).accessibilityLabel(sample ? "关闭样例抓包" : "关闭 DNS 自测")
                     .accessibilityIdentifier("dns-lab-close").keyboardShortcut(.cancelAction)
                     .disabled(lab.writing || picking)
             }
@@ -73,8 +75,8 @@ struct DNSLabSheet: View {
     }
 
     @ViewBuilder private var controls: some View {
-        if lab.confirmingCapture {
-            Text("仅抓取本次自测的 DNS 请求和应答，不抓取设备流量。抓包只保留在内存中，导出前不会写入文件。")
+        if sample && lab.confirmingCapture {
+            Text("仅抓取本次隔离 DNS 请求和应答，含样例地址和 DNS 正文，不抓取设备流量。导出前只保留在内存中。")
                 .font(InstrumentType.text(.callout))
             InstrumentActionRow {
                 Button("取消") { lab.clear() }.buttonStyle(InstrumentButtonStyle())
@@ -90,16 +92,19 @@ struct DNSLabSheet: View {
             }
         } else if !lab.confirmingExport {
             InstrumentActionRow {
-                Button("开始测试") { lab.test() }
-                    .buttonStyle(InstrumentButtonStyle(treatment: .primary))
-                    .accessibilityHint("仅测试，不抓包。")
-                    .accessibilityIdentifier("dns-lab-test")
-                Button("测试并抓包…") { lab.requestCapture() }.buttonStyle(InstrumentButtonStyle())
-                    .accessibilityIdentifier("dns-lab-capture")
+                if sample {
+                    Button("抓取样例…") { lab.requestCapture() }.buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                        .accessibilityIdentifier("dns-lab-capture")
+                } else {
+                    Button("开始测试") { lab.test() }
+                        .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                        .accessibilityHint("仅测试，不抓包。")
+                        .accessibilityIdentifier("dns-lab-test")
+                }
             }
             if lab.report == nil {
                 if lab.message.isEmpty {
-                    Text("默认不抓包。请选择解析模式，再开始测试。")
+                    Text(sample ? "请选择解析模式，确认后仅抓取这一次样例。" : "请选择解析模式，再开始测试。自测不会抓包。")
                         .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                 } else {
                     Button("清除提示") { lab.clear() }.buttonStyle(InstrumentButtonStyle())
@@ -120,7 +125,7 @@ struct DNSLabSheet: View {
     }
 
     @ViewBuilder private func result(_ report: DNSLab.Report) -> some View {
-        InstrumentBadge(label: "\(report.mode.title) 自测成功", tone: .healthy, textIdentifier: "dns-lab-status")
+        InstrumentBadge(label: report.mode.title + (sample ? " 样例已抓取" : " 自测成功"), tone: .healthy, textIdentifier: "dns-lab-status")
         reading("应答地址", report.address, "address")
         reading("自测耗时", "\(report.elapsedMicroseconds) µs", "elapsed")
         reading("抓包数量", "\(report.packets) 包", "packets")

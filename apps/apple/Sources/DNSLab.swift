@@ -85,7 +85,7 @@ final class DNSLab {
         self.destination = nil
         message = "正在写入新文件…"
         operation = Task {
-            let status = await DNSLabBridge.export(pcap, in: destination, filename: filename)
+            let status = await CaptureFile.export(pcap, in: destination, filename: filename)
             guard !Task.isCancelled else { return }
             operation = nil
             switch status {
@@ -120,16 +120,20 @@ private enum DNSLabBridge {
               reply.status == "ok", reply.mode == mode, !reply.address.utf8.contains(0),
               inet_pton(AF_INET, reply.address, &address) == 1,
               reply.packets == (capture ? 2 : 0), (reply.pcap_hex != nil) == capture else { return nil }
-        let pcap = reply.pcap_hex.flatMap(decodeCapture)
+        let pcap = reply.pcap_hex.flatMap(CaptureFile.sample)
         guard !capture || pcap != nil else { return nil }
         return DNSLab.Report(mode: reply.mode, address: reply.address, elapsedMicroseconds: reply.elapsed_us,
                              packets: reply.packets, pcap: pcap)
     }
 
-    private static func decodeCapture(_ hex: String) -> Data? {
-        // Classic little-endian PCAP, two full RAW IPv4 datagrams at most.
+}
+
+/// Both capture sources use classic little-endian RAW PCAP and exclusive,
+/// local-only publication. Their record bodies have different contracts.
+enum CaptureFile {
+    private static func decode(_ hex: String, maximum: Int) -> Data? {
         let count = hex.utf8.count
-        guard count.isMultiple(of: 2), count <= 2 * (24 + 2 * (16 + 65535)) else { return nil }
+        guard count.isMultiple(of: 2), count <= 2 * maximum else { return nil }
         func nibble(_ byte: UInt8) -> UInt8? {
             switch byte {
             case 48...57: byte - 48
@@ -146,6 +150,54 @@ private enum DNSLabBridge {
         }
         guard bytes.count >= 24, bytes.starts(with: [0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0]),
               bytes[20..<24].elementsEqual([101, 0, 0, 0]) else { return nil }
+        return bytes
+    }
+
+    static func headers(_ data: Data, packets: Int) -> Data? {
+        struct Reply: Decodable {
+            let status: String
+            let packets: Int
+            let pcap_hex: String
+        }
+        guard (1...256).contains(packets), data.count <= 40_000,
+              let reply = try? JSONDecoder().decode(Reply.self, from: data),
+              reply.status == "exported", reply.packets == packets,
+              let bytes = decode(reply.pcap_hex, maximum: 24 + packets * 76),
+              bytes[16..<20].elementsEqual([60, 0, 0, 0]) else { return nil }
+        func length(_ at: Int) -> Int {
+            Int(bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: at, as: UInt32.self).littleEndian })
+        }
+        func word(_ at: Int) -> Int { Int(bytes[at]) * 256 + Int(bytes[at + 1]) }
+        var cursor = 24
+        for _ in 0..<packets {
+            guard bytes.count - cursor >= 16 else { return nil }
+            let size = length(cursor + 8), wire = length(cursor + 12)
+            cursor += 16
+            guard size >= 28, size <= bytes.count - cursor, wire >= size else { return nil }
+            let ip: Int, transport: UInt8
+            if bytes[cursor] == 0x45 {
+                guard word(cursor + 2) == wire, word(cursor + 6) & 0xbfff == 0 else { return nil }
+                ip = 20
+                transport = bytes[cursor + 9]
+            } else {
+                guard bytes[cursor] >> 4 == 6, word(cursor + 4) + 40 == wire else { return nil }
+                ip = 40
+                transport = bytes[cursor + 6]
+            }
+            switch transport {
+            case 6:
+                guard size == ip + 20, (20...(wire - ip)).contains(Int(bytes[cursor + ip + 12] >> 4) * 4) else { return nil }
+            case 17:
+                guard size == ip + 8, word(cursor + ip + 4) == wire - ip else { return nil }
+            default: return nil
+            }
+            cursor += size
+        }
+        return cursor == bytes.count ? bytes : nil
+    }
+
+    static func sample(_ hex: String) -> Data? {
+        guard let bytes = decode(hex, maximum: 24 + 2 * (16 + 65535)) else { return nil }
         var offset = 24
         for _ in 0..<2 {
             guard bytes.count - offset >= 16 else { return nil }
