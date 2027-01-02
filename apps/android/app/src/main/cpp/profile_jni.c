@@ -269,8 +269,10 @@ JNIEXPORT jlong JNICALL METHOD(open)(JNIEnv *env, jobject self, jobject vpn, jby
         token = ++generation;
     }
     pthread_mutex_unlock(&lock);
+    // The composed profile carries sniffer.enable. The ABI flag forces it on
+    // independently and would override both a saved off and an inherited off.
     CNTunHandle h = token ? cn_tun_open_with_protect_and_selections(
-        p.ptr, p.len, NULL, 0, mtu, 1, protect_socket, (void *)token, saved.ptr, saved.len) : 0;
+        p.ptr, p.len, NULL, 0, mtu, 0, protect_socket, (void *)token, saved.ptr, saved.len) : 0;
     release(env, saved);
     release(env, p);
     if (token) {

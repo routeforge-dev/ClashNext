@@ -539,7 +539,6 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                                 Reading("查看和分享脱敏的运行统计。")
                             }
                             Menu.Tests -> {
-                                Estimate(inspector)
                                 Panel("连通性与解析测试", "CONNECTIVITY & DNS", TitleInk.Dns) {
                                     Reading(when {
                                         vpn.network?.guard == KernelGuard.Blocked -> "内核阻断了主动测试。可运行离线 DNS 自测。"
@@ -552,6 +551,7 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                                     }
                                 }
                                 Panel("自动组测速", "SPEED TEST", TitleInk.Nodes) { ProbeControls(vpn) }
+                                Estimate(inspector)
                                 Panel("路径与规则命中", "PATH & RULES", TitleInk.Trace) {
                                     Reading(if (caps?.pathProbe == true) "在节点详情查看已采样的逐跳路径。"
                                         else "当前没有可用的系统逐跳探测权限。可在请求中点选活动连接，查看实际转发链路；离线路由模拟只做规则估算。")

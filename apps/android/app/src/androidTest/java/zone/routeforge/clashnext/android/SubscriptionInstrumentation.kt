@@ -253,14 +253,14 @@ private fun Instrumentation.exerciseProbeUi(session: Session, sample: () -> org.
     InspectorWindow(this).use { window ->
         window.click("工具")
         window.click("测试")
-        window.clickProbe("开启定期测速")
-        window.revealProbeText("每轮结束后等待 300 秒")
-        window.clickProbe("取消测速")
+        window.click("开启定期测速")
+        window.await { it.text?.contains("每轮结束后等待 300 秒") == true }
+        window.click("取消测速")
         check(session.commands.isEmpty() && sample().capabilities.healthProbes == false)
-        window.clickProbe("开启定期测速")
-        window.clickProbe("授权本次测速")
+        window.click("开启定期测速")
+        window.click("授权本次测速")
         consume(true)
-        window.revealProbeText("本次定期测速已开启")
+        window.await { it.text?.startsWith("本次定期测速已开启") == true }
         window.click("策略")
         window.await { it.contentDescription?.toString() == "路由策略" }
         window.click("自动组测速")

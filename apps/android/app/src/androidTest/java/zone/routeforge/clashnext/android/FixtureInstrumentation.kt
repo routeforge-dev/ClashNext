@@ -2208,6 +2208,10 @@ class FixtureInstrumentation : Instrumentation() {
                 "TunCaptureInstrumentation.kt", "MeasurementInstrumentation.kt") }
             finish(Activity.RESULT_CANCELED, Bundle().apply {
                 putString("fixture", "${e.javaClass.simpleName}:${frame?.fileName}:${frame?.lineNumber}")
+                if (frame?.fileName == "TunCaptureInstrumentation.kt") {
+                    putString("origin", e.stackTrace.filter { it.fileName == "SubscriptionInstrumentation.kt" ||
+                        it.fileName == "MeasurementInstrumentation.kt" }.joinToString(",") { "${it.fileName}:${it.lineNumber}" })
+                }
                 if (dailyUi) {
                     putString("steps", e.stackTrace.filter { it.fileName == "DailyInstrumentation.kt" }.joinToString(",") { it.lineNumber.toString() })
                     e.message?.takeIf { it.startsWith("Missing daily chart control: ") }?.let { putString("control", it) }

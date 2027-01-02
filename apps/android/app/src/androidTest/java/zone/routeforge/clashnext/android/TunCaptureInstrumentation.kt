@@ -70,23 +70,6 @@ internal class InspectorWindow(private val host: Instrumentation) : AutoCloseabl
         } while (SystemClock.uptimeMillis() < deadline)
         error("Missing inspector control")
     }
-    // The consent paragraph expands the scrollable Test page. Move only the
-    // viewport, never reissue a click, and never log its protected hierarchy.
-    fun revealProbeText(label: String) {
-        val matches: (AccessibilityNodeInfo) -> Boolean = {
-            it.text?.contains(label) == true || it.contentDescription?.toString() == label
-        }
-        val scroll = await { matches(it) || it.isScrollable && !it.isEditable }
-        if (matches(scroll)) return
-        if (find(scroll, matches) == null) {
-            check(scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
-        }
-        await(matches)
-    }
-    fun clickProbe(label: String) {
-        revealProbeText(label)
-        click(label)
-    }
     fun click(label: String) {
         val node = await { it.contentDescription?.toString() == label || it.text?.toString() == label }
         val action = generateSequence(node) { it.parent }.first { it.isClickable }
