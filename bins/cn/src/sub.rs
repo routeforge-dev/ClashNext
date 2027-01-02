@@ -406,6 +406,35 @@ fn cached_output(profile: &Path, state: &Path, provider: &str, to: ListTarget) -
         source_revision:ring::digest::digest(&SHA256, &source), spec, meta, converted:result })
 }
 
+// A terminal review keeps no rendered credentials and holds no lock while the
+// user decides. Publication reopens the cache under the same lock as the CLI.
+#[cfg(not(target_os = "ios"))]
+pub(crate) struct ProviderReview {
+    revision: String,
+    directory: [u64; 2],
+    created: Instant,
+    pub(crate) nodes: usize,
+    pub(crate) bytes: usize,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl ProviderReview {
+    pub(crate) fn prepare(state: &Path, provider: &str, to: ListTarget, output: &str) -> Result<Self, &'static str> {
+        let directory = crate::conversion_ui::new_file_directory(output)?;
+        let item = cached_output(&state.join("profile.yaml"), state, provider, to)
+            .map_err(|_| "无法无损导出，请核对格式和缓存状态")?;
+        Ok(Self { directory, created: Instant::now(), revision: item.revision,
+            nodes: item.converted.nodes, bytes: item.converted.document.len() })
+    }
+
+    pub(crate) fn publish(self, state: &Path, provider: &str, to: ListTarget, output: &str) -> Result<(), &'static str> {
+        let stale = "审阅已失效，请重新核对";
+        let item = cached_output(&state.join("profile.yaml"), state, provider, to).map_err(|_| stale)?;
+        if self.revision != item.revision || self.created.elapsed() >= Duration::from_secs(60) { return Err(stale); }
+        item.save(Path::new(output), self.directory).map_err(|_| "未确认导出，请检查目录和文件名")
+    }
+}
+
 fn export_cached(profile: &Path, state: &Path, provider: &str, to: ListTarget,
                  expected: Option<&str>, output: Option<&Path>) -> Result<Value, String> {
     let item = cached_output(profile, state, provider, to)?;

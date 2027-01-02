@@ -110,6 +110,8 @@ For a private pipe, pass `--input -` once. To append a single subscription after
 
 ### Private export of a cached provider
 
+In the managed terminal subscription view (`--review-profile DIR`, then `s`), select a provider and press `e`. Use the arrow keys to choose the target, enter a new private file path and press Enter. Only `y` permits writing credentials within 60 seconds. Esc cancels the review. The cache, metadata, profile, target, output bytes and directory identity are checked again without fetching anything.
+
 In `cn cui --review-profile DIR` or `cn tui --review-profile DIR`, press `s` for provider health, cache age, usage and manual refresh. Choose the source by index and press `u`, then `y` within 60 seconds. Verify the managed profile before approving network access. Only local files beside the managed profile or direct public HTTPS/443 without redirects are accepted here. A changed managed document cancels publication. Failed refreshes retain the last good cache. This is separate from serving or scheduling a profile.
 
 `cn sub export --profile FILE --state-dir DIR --provider NAME --to uri-list --preview` inspects a local Clash provider cache. The reply reports its configured interval, age and counts, not credentials or a share URL. It cannot issue a request. Update an expired or missing provider separately. The existing `cn proxy serve --refresh-providers` scheduler refreshes positive intervals; zero means manual only. Scheduling never grants permission to export.

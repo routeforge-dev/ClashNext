@@ -29,7 +29,7 @@ const FROM: [(ListSource, &str); 7] = [
     (ListSource::Qx, "Quantumult X"), (ListSource::Loon, "Loon"),
     (ListSource::Auto, "逐文件自动识别"),
 ];
-const TO: [(ListTarget, &str); 14] = [
+pub(crate) const TO: [(ListTarget, &str); 14] = [
     (ListTarget::Clash, "Clash"), (ListTarget::Singbox, "sing-box"),
     (ListTarget::UriList, "URI 列表"), (ListTarget::SurgeList, "Surge 列表"),
     (ListTarget::SurgeMac, "Surge Mac"), (ListTarget::Loon, "Loon"), (ListTarget::Qx, "Quantumult X"),
