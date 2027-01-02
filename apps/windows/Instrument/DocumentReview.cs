@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Forms = System.Windows.Forms;
 
 namespace ClashNext.Instrument;
@@ -14,6 +15,31 @@ public sealed partial class MainWindow
     private ContentDialog? documentDialog;
     private ReviewedDocument? documentReview;
     private bool pickingDocument;
+
+    private static Button? DialogButton(DependencyObject root, string text)
+    {
+        if (root is Button button && Equals(button.Content, text)) return button;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            if (DialogButton(VisualTreeHelper.GetChild(root, i), text) is { } match) return match;
+        return null;
+    }
+
+    // WinUI swaps the command styles when focus moves to the default button. Keep Close
+    // as the safe keyboard default, but give the native buttons stable, theme-paired faces.
+    private void StyleReviewActions(ContentDialog dialog, ContentDialogOpenedEventArgs args)
+    {
+        void Apply(string text, bool primary)
+        {
+            if (DialogButton(dialog, text) is not { } button) return;
+            button.Template = (ControlTemplate)Application.Current.Resources["CutButtonTemplate"];
+            button.Background = (Brush)Palette[primary ? "AccentBrush" : "ChipBrush"];
+            button.Foreground = (Brush)Palette[primary ? "OnAccentBrush" : "InkBrush"];
+            button.HorizontalContentAlignment = HorizontalAlignment.Center;
+            button.MinHeight = 44;
+        }
+        Apply(dialog.PrimaryButtonText, true);
+        Apply(dialog.CloseButtonText, false);
+    }
 
     private void CloseDocumentReview()
     {
@@ -91,6 +117,7 @@ public sealed partial class MainWindow
             PrimaryButtonText = "另存…", PrimaryButtonStyle = ConsoleStyle("PrimaryButton"),
             CloseButtonText = "关闭", CloseButtonStyle = ConsoleStyle("CutButton"), DefaultButton = ContentDialogButton.Close
         };
+        dialog.Opened += StyleReviewActions;
         var expiry = new DispatcherTimer { Interval = ReviewedDocument.Lifetime };
         bool working = false;
         int generation = 0;

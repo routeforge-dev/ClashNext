@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
@@ -8,6 +9,8 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace ClashNext.Instrument;
 
@@ -28,6 +31,31 @@ public sealed partial class MainWindow
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
             while (!ready()) await Task.Delay(16, deadline.Token);
+        }
+        async Task CheckAction(Button button, string foreground, string background)
+        {
+            AssertInk(button.Foreground, (Brush)Palette[foreground], "document command text");
+            AssertInk(button.Background, (Brush)Palette[background], "document command fill");
+            var ink = ((SolidColorBrush)button.Foreground).Color;
+            var fill = ((SolidColorBrush)button.Background).Color;
+            var frame = new RenderTargetBitmap();
+            await frame.RenderAsync(button);
+            var pixels = (await frame.GetPixelsAsync()).ToArray();
+            // Ignore the cut, border and hatching: only glyphs can paint ink in this band.
+            int w = frame.PixelWidth, h = frame.PixelHeight, rows = 0, painted = 0;
+            for (int y = h / 4; y < 3 * h / 4; y++)
+            {
+                bool glyph = false;
+                for (int x = w / 6; x < 5 * w / 6; x++)
+                {
+                    int i = 4 * (y * w + x);
+                    if (pixels[i + 3] < 200) continue;
+                    if (Math.Abs(pixels[i] - ink.B) < 55 && Math.Abs(pixels[i + 1] - ink.G) < 55 && Math.Abs(pixels[i + 2] - ink.R) < 55) glyph = true;
+                    if (Math.Abs(pixels[i] - fill.B) < 40 && Math.Abs(pixels[i + 1] - fill.G) < 40 && Math.Abs(pixels[i + 2] - fill.R) < 40) painted++;
+                }
+                if (glyph) rows++;
+            }
+            Check(rows >= 5 * button.XamlRoot.RasterizationScale && painted > w * h / 6);
         }
         async Task Exercise(bool template)
         {
@@ -98,6 +126,10 @@ public sealed partial class MainWindow
             }
             await Review();
             await Capture(dialog, template ? "template-review" : "profile-conversion-review", theme, commit, output);
+            Check(dialog.DefaultButton == ContentDialogButton.Close && close.IsEnabled && save.IsEnabled && dialog.IsPrimaryButtonEnabled);
+            await CheckAction(save, "OnAccentBrush", "AccentBrush");
+            await CheckAction(close, "InkBrush", "ChipBrush");
+            Console.WriteLine($"document-action/{theme}: PASS {(template ? "artifact" : "profile")} consent, safe default and rendered command contrast");
             if (template)
             {
                 smokeDocumentPicker = _ => null;

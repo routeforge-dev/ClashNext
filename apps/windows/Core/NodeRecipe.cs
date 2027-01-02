@@ -23,8 +23,11 @@ public sealed partial class NodeListConversion
         public static IReadOnlyDictionary<string, string> Operations { get; } = new Dictionary<string, string>
         {
             ["keep"] = "保留匹配项", ["remove"] = "删除匹配项", ["prefix"] = "添加前缀", ["suffix"] = "添加后缀",
-            ["rename"] = "替换名称", ["priority"] = "优先匹配", ["sort"] = "排序", ["set"] = "设置 UDP / TFO"
+            ["rename"] = "替换名称", ["priority"] = "优先匹配", ["sort"] = "排序", ["set"] = "设置 UDP / TFO",
+            ["flag"] = "地区旗帜", ["deduplicate"] = "按配置去重"
         };
+        public const string RegionCodes = "HK TW SG JP US KR GB DE CA FR AU CN";
+        private static readonly string[] SupportedRegions = RegionCodes.Split(' ');
         public string Name { get; init; } = "";
         public string Protocols { get; init; } = "";
         public string MinPort { get; init; } = "";
@@ -33,6 +36,10 @@ public sealed partial class NodeListConversion
         public bool? Tls { get; init; }
         public bool? Udp { get; init; }
         public bool? Ipv6 { get; init; }
+        public string Regions { get; init; } = "";
+        public bool? EndpointValid { get; init; }
+        public bool Remove { get; init; }
+        public bool KeepLast { get; init; }
         public bool? SetUdp { get; init; }
         public bool? SetTfo { get; init; }
         public string Text { get; init; } = "";
@@ -82,6 +89,14 @@ public sealed partial class NodeListConversion
                     if (Tls is bool tls) when["tls"] = tls;
                     if (Udp is bool udp) when["udp"] = udp;
                     if (Ipv6 is bool ipv6) when["ipv6"] = ipv6;
+                    if (Regions.Length > 0)
+                    {
+                        var codes = Regions.Split(',', 33, StringSplitOptions.TrimEntries);
+                        if (codes.Length > 32 || codes.Any(code => !SupportedRegions.Contains(code, StringComparer.OrdinalIgnoreCase)))
+                            throw Invalid("请用英文逗号分隔 1 至 32 个支持的地区代码。");
+                        when["regions"] = JsonSerializer.SerializeToNode(codes, Json);
+                    }
+                    if (EndpointValid is bool valid) when["endpoint_valid"] = valid;
                     if (when.Count == 0) throw Invalid("请至少指定一个匹配条件。");
                     item["when"] = when;
                     if (Op == "set")
@@ -111,6 +126,12 @@ public sealed partial class NodeListConversion
                     item["by"] = By;
                     item["descending"] = Descending;
                     break;
+                case "flag":
+                    item["remove"] = Remove;
+                    break;
+                case "deduplicate":
+                    item["keep_last"] = KeepLast;
+                    break;
                 default: throw Invalid("不支持此操作。");
             }
             return item;
@@ -130,6 +151,8 @@ public sealed partial class NodeListConversion
                     MinPort = when?["min_port"]?.ToJsonString() ?? "", MaxPort = when?["max_port"]?.ToJsonString() ?? "",
                     Source = when?["source"]?.ToJsonString() ?? "", Tls = (bool?)when?["tls"], Udp = (bool?)when?["udp"],
                     Ipv6 = (bool?)when?["ipv6"], SetUdp = (bool?)item["udp"], SetTfo = (bool?)item["tfo"],
+                    Regions = Lines(when?["regions"], ","), EndpointValid = (bool?)when?["endpoint_valid"],
+                    Remove = (bool?)item["remove"] ?? false, KeepLast = (bool?)item["keep_last"] ?? false,
                     Text = (string?)item["text"] ?? "", Pattern = (string?)item["pattern"] ?? "",
                     Replacement = (string?)item["replacement"] ?? "", Patterns = Lines(item["patterns"], "\n"),
                     By = (string?)item["by"] ?? "name", Descending = (bool?)item["descending"] ?? false
@@ -137,6 +160,7 @@ public sealed partial class NodeListConversion
                 // Never silently discard an unknown operation, field or value while editing a file.
                 var encoded = step.Encode(number);
                 if (!item.ContainsKey("descending")) encoded.Remove("descending");
+                if (!item.ContainsKey("keep_last")) encoded.Remove("keep_last");
                 if (!JsonNode.DeepEquals(item, encoded)) throw new JsonException();
                 return step;
             }

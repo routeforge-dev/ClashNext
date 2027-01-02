@@ -147,6 +147,8 @@ public sealed partial class NodeListConversion
                     "keep" or "remove" => "请检查匹配条件、正则或被移除的前置代理。",
                     "priority" => "请检查各行正则是否有效或过于复杂。",
                     "set" => "请检查匹配正则、条件与 UDP / TFO 设置。",
+                    "flag" => "请检查添加或移除旗帜后的名称，避免重名、空白、保留名或过长。",
+                    "deduplicate" => "请检查合并同配置节点后是否出现前置代理冲突。",
                     _ => "请检查正则与新名称，避免重名、空白、保留名或过长。"
                 });
             string Position(string key, string unit) => (int?)reply[key] is int n && n > 0 ? $"{unit} {n} / " : "";
