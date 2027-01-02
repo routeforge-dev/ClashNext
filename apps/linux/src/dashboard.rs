@@ -1024,8 +1024,9 @@ pub fn run(
             ..Default::default()
         })
         .theme(|state: &Dashboard| ui::theme(state.dark()))
-        .subscription(|_| iced::Subscription::batch([
-            window_controls(), iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
+        .subscription(|state| iced::Subscription::batch([
+            window_controls(), state.document_controls(),
+            iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
         ]))
         .run_with(move || {
             let proxy_backend = system_proxy::Backend::detect(&system_proxy::SystemRunner);
@@ -3624,6 +3625,10 @@ impl Dashboard {
                     ),
                     action("管理订阅", Tone::Panel, choose.then_some(Message::Feeds(feeds::Event::Open))),
                     action("节点转换", Tone::Panel, choose.then_some(Message::Convert(conversion::Event::Open))),
+                ].spacing(8),
+                row![
+                    action("模板产物", Tone::Panel, choose.then_some(Message::Convert(conversion::Event::OpenTemplate))),
+                    action("完整配置转换", Tone::Panel, choose.then_some(Message::Convert(conversion::Event::OpenProfile))),
                 ].spacing(8),
                 column![].push_maybe((self.source.0 == "clash").then(|| {
                     let ready = choose && self.offline();

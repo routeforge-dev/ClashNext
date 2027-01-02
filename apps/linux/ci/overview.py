@@ -290,6 +290,8 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
             if time.monotonic() >= deadline:
                 failed = (path.parent if private else directory) / f'failed-{path.stem}-{frame.width}x{frame.height}.png'
                 frame.save(failed)
+                if private:
+                    raise AssertionError('Expected private dashboard state not rendered')
                 raise AssertionError(f'Expected dashboard state not rendered: {failed}')
             time.sleep(.15)
 
@@ -444,6 +446,114 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
         capture('node-conversion-return', lambda im: selected(im, 398) and button(im, entry, '节点转换') == entry_y
                 and button(im, left, '返回本地配置') == entry_y)
         print(f'{theme}: X11 node conversion {form.size}, empty list, add/preview disabled, no export, Escape and return to subscriptions')
+
+    def exercise_documents(subscriptions):
+        left, back = 116 + 24 + 16, subscriptions.width - 24 - 16 - 102
+        bands, caption, button, _, panel, _ = tool_controls(subscriptions)
+        template = left + 130 + 10 + 102 + 10
+        profile = template + 102 + 10
+        confirm = left + 5*14 + 46 + 8
+        entry_y = button(subscriptions, template, '模板产物', required=True)
+        assert button(subscriptions, profile, '完整配置转换', required=True) == entry_y
+        assert button(subscriptions, template-112, '节点转换', required=True) == entry_y
+
+        with tempfile.TemporaryDirectory() as temp:
+            scratch = Path(temp)
+            source, target = scratch / 'input', scratch / 'output'
+
+            def private(ready):
+                return capture(scratch / 'form', ready, private=True)
+
+            def type_path(path, y):
+                mouse(left+45, y)
+                subprocess.run(['xdotool', 'type', '--delay', '14', '--file', '-'],
+                               input=str(path), text=True, check=True, timeout=5)
+
+            for entry, label, text in [
+                (template, '模板产物', '{"version":1,"artifact":{"kind":"rule-set","behavior":"classical",'
+                 '"format":"text","rules":["DOMAIN,review.test"]}}'),
+                (profile, '完整配置转换', "rules: ['DOMAIN,review.test,REJECT', 'MATCH,DIRECT']\n"),
+            ]:
+                source.write_text(text)
+                mouse(entry+44, entry_y)
+                empty = capture('document-template' if entry == template else 'document-profile',
+                                lambda im: button(im, back, '返回订阅') and button(im, left, '预览文件', disabled=True))
+                top = button(empty, back, '返回订阅', required=True)
+                caption(empty.crop((left-2, top-2, left+20*len(label)+2, top+21)), panel, label, 20)
+                select = button(empty, back, '选择文件', below=top+30, required=True)
+                assert top < select < button(empty, left, '预览文件', required=True, disabled=True) < empty.height-82
+                type_path(source, select)
+
+                def review():
+                    ready = private(lambda im: button(im, left, '预览文件', primary=True))
+                    mouse(left+40, button(ready, left, '预览文件', primary=True, required=True))
+                    pending = private(lambda im: button(im, left, '取消并修改') and
+                                      button(im, confirm, '确认导出明文', disabled=True))
+                    type_path(target, button(pending, back, '选择位置', below=top+30, required=True))
+                    approved = private(lambda im: button(im, confirm, '确认导出明文', primary=True))
+                    return button(approved, confirm, '确认导出明文', primary=True, required=True)
+
+                def notice(im, prefix):
+                    try:
+                        caption(im.crop((left-1, top+54, left+15*len(prefix), top+84)), panel, prefix, 15)
+                        return True
+                    except AssertionError:
+                        return False
+
+                if entry == profile:
+                    # The two initial Clash plates are selected. Switch the
+                    # target to sing-box: global mode cannot be preserved.
+                    source.write_text('mode: global\n' + text)
+                    first, second = bands(empty, left+9, body)
+                    assert first < second < select
+                    mouse(left+100, second)
+                    changed = private(lambda im: len(list(bands(im, left+9, body))) == 1 and
+                                      button(im, left, '预览文件', primary=True))
+                    mouse(left+40, button(changed, left, '预览文件', primary=True, required=True))
+                    refused = private(lambda im: notice(im, '无法无损转换') and button(im, left, '预览文件', primary=True))
+                    assert not target.exists() and not button(refused, left, '取消并修改')
+                    # The refusal notice shifts the whole form by one text row.
+                    target_y = second + button(refused, back, '选择文件', below=top+30, required=True) - select
+                    mouse(left+26, target_y)
+                    private(lambda im: len(list(bands(im, left+9, body))) == 2 and
+                            button(im, left, '预览文件', primary=True))
+                    source.write_text(text)
+
+                review()
+                assert not target.exists()
+                subprocess.run(['xdotool', 'key', 'Escape'], check=True, timeout=4)
+                private(lambda im: notice(im, '已取消') and button(im, left, '预览文件', primary=True))
+                assert not target.exists()
+                y = review()
+                source.write_text(text + '\n')
+                mouse(confirm+52, y)
+                private(lambda im: notice(im, '预览已失效') and button(im, left, '预览文件', primary=True))
+                assert not target.exists()
+                y = review()
+                target.write_bytes(b'keep')
+                original = target.stat()
+                mouse(confirm+52, y)
+                private(lambda im: notice(im, '目标已存在') and button(im, left, '预览文件', primary=True))
+                assert target.stat().st_ino == original.st_ino and target.read_bytes() == b'keep'
+                target.unlink()
+                y = review()
+                assert not target.exists()
+                mouse(confirm+52, y)
+                private(lambda im: target.exists() and notice(im, '已新建私有文件') and
+                        button(im, left, '预览文件', disabled=True))
+                assert target.stat().st_mode & 0o777 == 0o600
+                output = target.read_text()
+                if entry == template:
+                    assert output == 'DOMAIN,review.test\n'
+                else:
+                    assert 'DOMAIN,review.test,REJECT' in output and 'MATCH,DIRECT' in output
+                assert source.read_text() == text + '\n'
+                target.unlink()
+                mouse(back+44, top)
+                private(lambda im: selected(im, 398) and button(im, template, '模板产物') == entry_y and
+                        button(im, profile, '完整配置转换') == entry_y)
+        print(f'REVIEWED_DOCUMENTS_LINUX_X11 theme={theme} template=rule-set profile=clash '
+              'lossy=refused cancel=passed stale=refused overwrite=refused private_export=0600 return=subscriptions')
 
     def exercise_dns_lab(page, scratch):
         # Use the existing window, after disconnecting its disposable listener.
@@ -739,6 +849,7 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
             verify_caption(page.crop((138, 23, 216, 70)), paper, '策略', 34)
         if route == 'subscriptions':
             exercise_converter(page)
+            exercise_documents(page)
         mouse(55, 100)
         capture('no-profile', lambda im: selected(im, 100) and
                 pixels(im, (138, 66, 153, 111), body, 50) > 25)
