@@ -205,6 +205,7 @@ targets:
       - Tests/PreferenceReturn.swift
       - Tests/NodeRecipeTests.swift
       - Tests/ReviewedDocumentTests.swift
+      - Tests/ProfileSourceTests.swift
       - Tests/TUNHeaderTests.swift
       - Tests/NetworkControlTests.swift
       - path: ../../fixtures/client-contract/backup/desktop.json
@@ -226,6 +227,7 @@ targets:
       - Tests/PreferenceReturn.swift
       - Tests/NodeRecipeTests.swift
       - Tests/ReviewedDocumentTests.swift
+      - Tests/ProfileSourceTests.swift
       - Tests/TUNHeaderTests.swift
       - Tests/NetworkControlTests.swift
       - path: ../../fixtures/client-contract/backup/preferences.json

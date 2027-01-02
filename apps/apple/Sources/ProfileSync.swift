@@ -85,12 +85,14 @@ enum ProfileSync {
 
     enum Source: Sendable {
         case session(String), managed, file(URL, String)
+        case subscription(UUID, SubscriptionVersion, SubscriptionArchive)
 
         var identity: String {
             switch self {
             case .session(let id): id
             case .managed: "managed"
             case .file(let url, _): url.standardizedFileURL.path
+            case .subscription(let id, _, _): "subscription:" + id.uuidString
             }
         }
     }
@@ -119,6 +121,10 @@ enum ProfileSync {
                 guard try copy.read().sha256Hex == openedRevision else { throw Failure.stale }
             case .file(let url, let digest):
                 guard try ProfileInspector.readFile(at: url).0.sha256Hex == digest else { throw Failure.stale }
+            case .subscription(let id, let version, let archive):
+                guard let source = try archive.load().1.first(where: { $0.id == id }),
+                      source.confirmed == version else { throw Failure.stale }
+                _ = try archive.read(version, source: source)
             }
         }
     }
@@ -168,6 +174,10 @@ enum ProfileSync {
         let purpose: Purpose
         let preflight: OfflineProfileCheck?
 
+        var comparisonSource: String {
+            if reverting { return "同步或恢复前的版本" }
+            return restoring ? "加密备份" : "远端版本"
+        }
         var comparisonOnly: Bool { if case .compare = purpose { return true }; return false }
         var reverting: Bool { if case .undo = purpose { return true }; return false }
         var restoring: Bool { if case .restore = purpose { return true }; return false }
@@ -667,6 +677,8 @@ private struct SyncComparison: View {
     let review: ProfileSync.Review
     let discard: () -> Void
     let confirm: () -> Void
+    @Environment(\.scenePhase) private var phase
+    @State private var showSource = false
     @State private var showLocal = false
 
     var body: some View {
@@ -676,18 +688,26 @@ private struct SyncComparison: View {
             .accessibilityAddTraits(.isHeader)
         Text(verbatim: review.origin).privacySensitive()
         if let diff = review.diff {
-            ProfileChangeSummary(diff: diff)
+            ProfileChangeSummary(diff: diff, source: review.comparisonSource)
+        }
+        Button(showSource ? "隐藏原文" : "显示原文（可能含密钥）") { showSource.toggle() }
+            .buttonStyle(InstrumentButtonStyle(selected: showSource))
+            .accessibilityIdentifier("sync-show-source")
+            .onChange(of: phase) { _, phase in if phase != .active { showSource = false } }
+        if showSource, review.diff != nil {
             Picker("对照原文", selection: $showLocal) {
                 Text("当前版本").tag(true)
                 Text(review.reverting ? "上一版" : (review.restoring ? "备份版本" : "远端版本")).tag(false)
             }.pickerStyle(.segmented)
         }
-        let visible = showLocal ? store.currentProfile : review.profile
+        let visible = showSource && showLocal ? store.currentProfile : review.profile
         if let visible {
             Text("SHA-256 \((visible.report.profile_id ?? "").prefix(20))… · \(visible.bytes.count) 字节").font(.caption.monospaced())
-            ScrollView([.vertical, .horizontal]) {
-                Text(verbatim: String(decoding: visible.bytes, as: UTF8.self)).font(.caption.monospaced()).privacySensitive()
-            }.frame(height: 180)
+            if showSource, phase == .active {
+                ScrollView([.vertical, .horizontal]) {
+                    Text(verbatim: String(decoding: visible.bytes, as: UTF8.self)).font(.caption.monospaced()).privacySensitive()
+                }.frame(height: 180)
+            }
         }
         if review.comparisonOnly {
             Text("仅供对照。请保留本地编辑，手动解决差异后再检查状态。不会覆盖任一版本。")

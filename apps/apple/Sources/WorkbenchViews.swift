@@ -528,11 +528,23 @@ struct StatusBannersView: View {
 @MainActor
 struct ProfileChangeSummary: View {
     let diff: ProfileDiffV2
+    let source: String
 
     var body: some View {
+        let range = diff.sourceRange
         VStack(alignment: .leading, spacing: 5) {
-            if let old = diff.old_mode, let new = diff.new_mode {
-                Text("原文模式 \(RoutingModeOption.displayName(for: old)) → \(RoutingModeOption.displayName(for: new))")
+            Text("原文对照 / \(source)")
+                .font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("profile-source-origin")
+            Text(verbatim: range.reading).accessibilityIdentifier("profile-source-range")
+            if case .changed = range {
+                Text("对照包含注释和换行。范围内可能有未修改的行。")
+                    .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
+            }
+            InstrumentRule().padding(.vertical, 4)
+            if let old = diff.old_mode, let new = diff.new_mode,
+               let before = RoutingModeOption(slug: old), let after = RoutingModeOption(slug: new) {
+                Text("原文模式 \(before.title) → \(after.title)")
             }
             if let nodes = diff.nodes {
                 Text("节点 +\(nodes.added.count) / −\(nodes.removed.count) / 修改 \(nodes.changed.count) / 未变 \(nodes.unchanged_count)")
@@ -557,16 +569,21 @@ struct PendingDiffBannerView: View {
 
     var body: some View {
         if let next = store.pendingReplacementProfile, let diff = store.pendingReplacementDiff {
+            let undo = store.pendingSourceUndo
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "REPLACEMENT PREVIEW", section: .profiles, title: "替换预览")
-                Text(next.sourceName).font(InstrumentType.text(.headline))
-                ProfileChangeSummary(diff: diff)
+                InstrumentHeading(eyebrow: undo ? "UNDO EDIT" : "REPLACEMENT PREVIEW", section: .profiles, title: undo ? "撤销编辑" : "替换预览")
+                Text(verbatim: next.sourceName).font(InstrumentType.text(.headline)).privacySensitive()
+                ProfileChangeSummary(diff: diff, source: store.pendingComparisonSource)
+                if store.pendingSourceEdit {
+                    Text("仅更换本次会话，不写入文件或系统隧道。下次手动连接生效。")
+                        .font(InstrumentType.text(.callout)).fixedSize(horizontal: false, vertical: true)
+                }
                 InstrumentActionRow {
-                    Button("应用替换") { Task { await store.confirmPendingReplacement() } }
+                    Button(undo ? "确认撤销编辑" : "应用替换") { Task { await store.confirmPendingReplacement() } }
                         .buttonStyle(InstrumentButtonStyle(treatment: .primary))
                         .accessibilityIdentifier("confirm-import-replacement")
                         .disabled(store.isCheckingProfile || ((store.pendingSourceEdit || store.pendingManagedOpen) && !store.offlineForEditing))
-                    Button("放弃替换") { store.discardPendingReplacement() }
+                    Button(undo ? "取消撤销" : "放弃替换") { store.discardPendingReplacement() }
                         .disabled(store.isCheckingProfile)
                         .buttonStyle(InstrumentButtonStyle())
                         .accessibilityIdentifier("discard-import-replacement")
@@ -576,12 +593,42 @@ struct PendingDiffBannerView: View {
     }
 }
 @MainActor
+struct SourceUndoButton: View {
+    let store: ClashNextStore
+
+    var body: some View {
+        if let session = store.sourceUndoSession {
+            Button("撤销上次编辑…", systemImage: "arrow.uturn.backward") {
+                Task { await store.reviewSourceUndo(session: session) }
+            }
+            .disabled(!store.canReviewSourceUndo)
+            .accessibilityIdentifier("source-undo-review")
+        }
+    }
+}
+
+@MainActor
 private struct ProfileSourceEditor: View {
     let store: ClashNextStore
     @Environment(\.scenePhase) private var phase
     @State private var showRules = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                ScrollView { editor.frame(minHeight: 640) }.scrollDismissesKeyboard(.interactively)
+            } else {
+                editor
+            }
+        }
+        .padding(20)
+        #if os(macOS)
+        .frame(minWidth: 520, idealWidth: 720, minHeight: 420, idealHeight: 560)
+        #endif
+    }
+
+    private var editor: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 InstrumentHeading(eyebrow: showRules ? "RULES" : "SOURCE", section: showRules ? .rules : .profiles, title: showRules ? "规则列表" : "编辑源文本")
@@ -600,6 +647,7 @@ private struct ProfileSourceEditor: View {
                 .accessibilityIdentifier("source-feedback")
             if showRules {
                 ClashDraftRules(store: store)
+                    .frame(minHeight: typeSize.isAccessibilitySize ? 320 : nil)
                     .privacySensitive()
                     .opacity(phase == .active ? 1 : 0)
                     .disabled(store.isCheckingProfile || !store.offlineForEditing)
@@ -609,7 +657,7 @@ private struct ProfileSourceEditor: View {
                         .id(store.draftRevision)
                         .disabled(store.isCheckingProfile || !store.offlineForEditing)
                         .privacySensitive()
-                        .opacity(phase == .background ? 0 : 1)
+                        .opacity(phase == .active ? 1 : 0)
                     InstrumentRule()
                 }
                 TextEditor(text: Binding(get: { store.sourceDraft ?? "" }, set: { store.updateSourceDraft($0) }))
@@ -618,8 +666,9 @@ private struct ProfileSourceEditor: View {
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
+                    .frame(minHeight: typeSize.isAccessibilitySize ? 220 : nil)
                     .privacySensitive()
-                    .opacity(phase == .background ? 0 : 1)
+                    .opacity(phase == .active ? 1 : 0)
                     .disabled(store.isCheckingProfile || !store.offlineForEditing)
                     .accessibilityLabel("配置源文本")
                     .accessibilityIdentifier("source-text")
@@ -632,6 +681,13 @@ private struct ProfileSourceEditor: View {
                     .accessibilityLabel("撤销上次字段修改")
                     .accessibilityIdentifier("source-undo-field")
                     .help("撤销上次字段修改")
+                }
+                if !showRules && store.canRestoreOriginalDraft {
+                    Button("恢复编辑前原文") { [revision = store.draftRevision] in
+                        store.restoreOriginalDraft(revision: revision)
+                    }
+                    .buttonStyle(InstrumentButtonStyle())
+                    .accessibilityIdentifier("source-restore-original")
                 }
                 Button("放弃编辑") { store.updateSourceDraft(nil) }
                     .buttonStyle(InstrumentButtonStyle())
@@ -648,10 +704,6 @@ private struct ProfileSourceEditor: View {
             }
             .disabled(store.isCheckingProfile)
         }
-        .padding(20)
-        #if os(macOS)
-        .frame(minWidth: 520, idealWidth: 720, minHeight: 420, idealHeight: 560)
-        #endif
     }
 }
 
@@ -1003,6 +1055,7 @@ struct ProfileControlPlaneView: View {
                 .buttonStyle(InstrumentButtonStyle())
                 .disabled(!store.canOpenManaged)
                 .accessibilityIdentifier("edit-profile-source")
+                SourceUndoButton(store: store).buttonStyle(InstrumentButtonStyle())
                 if store.currentProfile?.format == .clash {
                     Button { modulesOpen = true } label: {
                         Label("本机模块", systemImage: "square.stack.3d.up")
@@ -1795,30 +1848,31 @@ struct ProfileDiffPlaneView: View {
                     .buttonStyle(InstrumentButtonStyle())
                 }
             }
-            if let diff = store.lastProfileDiff {
-                diffResult(diff)
+            .disabled(!store.profileReadyToStart)
+            if store.pendingReplacementProfile == nil, let comparison = store.lastComparison {
+                diffResult(comparison.diff, source: comparison.source)
             }
         }
     }
 
-    private func diffResult(_ diff: ProfileDiffV2) -> some View {
+    private func diffResult(_ diff: ProfileDiffV2, source: String) -> some View {
         InstrumentPlane {
             InstrumentHeading(eyebrow: "COMPARISON RESULT", section: .profiles, title: "对比结果")
             Text("SHA-256 \((diff.old_profile_id ?? "—").prefix(12))… → \((diff.new_profile_id ?? "—").prefix(12))…")
                 .font(.caption.monospaced()).textSelection(.enabled)
             if diff.mode_changed {
                 InstrumentBadge(label: "路由模式已变更", tone: .degraded)
-            } else if let mode = diff.new_mode {
-                InstrumentBadge(label: "路由模式 / \(RoutingModeOption.displayName(for: mode))", tone: .neutral, showDot: false)
+            } else if let slug = diff.new_mode, let mode = RoutingModeOption(slug: slug) {
+                InstrumentBadge(label: "路由模式 / \(mode.title)", tone: .neutral, showDot: false)
             }
             InstrumentRule()
-            ProfileChangeSummary(diff: diff)
+            ProfileChangeSummary(diff: diff, source: source)
             if !diff.target_changes.isEmpty {
                 ForEach(diff.target_changes) { shift in
                     InstrumentRule()
                     VStack(alignment: .leading, spacing: 4) {
                         Text(shift.target).font(InstrumentType.text(.subheadline).weight(.semibold))
-                        Text("\(shift.old_rule_target ?? shift.old_rule_status) (\(shift.old_final_action ?? "—")) → \(shift.new_rule_target ?? shift.new_rule_status) (\(shift.new_final_action ?? "—"))")
+                        Text(verbatim: shift.changeReading)
                             .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
                     }
                 }

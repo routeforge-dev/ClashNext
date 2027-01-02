@@ -60,6 +60,30 @@ final class MacMenuTests: XCTestCase {
     }
 
     @MainActor
+    func testProfileComparisonShowsSourceRangeWithoutPrintingSampleContent() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--load-sample", "-client.appearance", "浅色"]
+        app.launch()
+        defer { app.terminate() }
+        let rail = app.scrollViews["主导航"].firstMatch
+        let profiles = rail.buttons["配置"].firstMatch
+        XCTAssertTrue(profiles.waitForExistence(timeout: 10))
+        if !profiles.isHittable { rail.scroll(byDeltaX: 0, deltaY: -300) }
+        XCTAssertTrue(profiles.isHittable)
+        profiles.click()
+        let origin = app.staticTexts["profile-source-origin"].firstMatch
+        XCTAssertTrue(origin.waitForExistence(timeout: 10))
+        requireText("原文对照 / 示例修订版", in: origin)
+        let range = app.staticTexts["profile-source-range"].firstMatch
+        let reading = try XCTUnwrap(range.value as? String)
+        XCTAssertTrue(reading.contains("首处差异") && reading.contains("原版共") && reading.contains("新版共"))
+        XCTAssertFalse(reading.contains("198.51.100"))
+        XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
+        print("CN_MAC_SOURCE_RANGE_REVIEW_UI_OK")
+    }
+
+    @MainActor
     func testNetworkEnhancementReadsAndControlsTheCurrentConnection() {
         exerciseNetworkEnhancement()
     }

@@ -219,7 +219,7 @@ struct SubscriptionPlane: View {
             Text("节点 \(counts.nodes) / 策略组 \(counts.groups) / 规则 \(counts.rules)").instrumentReading()
         }
         if let diff = item.diff {
-            ProfileChangeSummary(diff: diff)
+            ProfileChangeSummary(diff: diff, source: item.comparisonSource)
         }
         if let mode = item.mode {
             Text("合成路由模式：\(mode.title) / 已核对 \(item.selections.choices?.count ?? 0) 项已保存选择。")

@@ -1343,6 +1343,59 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testSourceRestoreReviewCancelAndUndoFromProfilePage() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--load-sample", "-client.appearance", "深色"]
+        app.launch()
+        try selectTab("配置", in: app)
+        try tapEnabled("edit-profile-source", in: app)
+        let text = app.textViews["source-text"].firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 10))
+        let initial = try XCTUnwrap(text.value as? String)
+        XCTAssertFalse(initial.isEmpty)
+        text.tap()
+        text.typeText("changed")
+        let restore = app.buttons["source-restore-original"].firstMatch
+        XCTAssertTrue(readyForTouch(restore, in: app))
+        XCTAssertFalse(text.value as? String == initial)
+        restore.tap()
+        XCTAssertTrue(restore.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(text.value as? String == initial)
+        try tapEnabled("source-toggle-rules", in: app)
+        let field = app.textFields["rule-input"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("DOMAIN,example.test,REJECT")
+        try tapEnabled("rule-insert", in: app)
+        XCTAssertTrue(app.buttons["rule-row-7"].firstMatch.waitForExistence(timeout: 10))
+        try tapEnabled("source-preview", in: app)
+        let range = app.staticTexts["profile-source-range"].firstMatch
+        let origin = app.staticTexts["profile-source-origin"].firstMatch
+        let confirm = app.buttons["confirm-import-replacement"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        XCTAssertEqual(origin.label, "原文对照 / 编辑草稿")
+        XCTAssertTrue(range.label.contains("原版共") && range.label.contains("新版共"))
+        XCTAssertFalse(range.label.contains("example.test"))
+        XCTAssertLessThanOrEqual(range.frame.maxX, app.frame.maxX)
+        try tapEnabled("confirm-import-replacement", in: app)
+        let counts = app.staticTexts["profile-counts-summary"].firstMatch
+        for cancel in [true, false] {
+            try tapEnabled("source-undo-review", in: app)
+            XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+            XCTAssertEqual(confirm.label, "确认撤销编辑")
+            XCTAssertEqual(origin.label, "原文对照 / 编辑前版本")
+            XCTAssertTrue(counts.label.contains("8 条规则"))
+            try tapEnabled(cancel ? "discard-import-replacement" : "confirm-import-replacement", in: app)
+            XCTAssertTrue(confirm.waitForNonExistence(timeout: 10))
+        }
+        XCTAssertEqual(counts.label, "5 个节点，4 个策略组，7 条规则")
+        XCTAssertFalse(app.buttons["source-undo-review"].firstMatch.exists)
+        print("CN_APPLE_PROFILE_REVIEW_UNDO_UI_OK")
+    }
+
+    @MainActor
     func testOfflineRuleListInsertionUndoAndComparison() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()

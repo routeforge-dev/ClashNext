@@ -13,6 +13,13 @@ struct SubscriptionReview: Sendable {
     var selections: PolicySelections.Snapshot { preflight.selections }
     var mode: RoutingModeOption? { preflight.mode }
     var requiresSelectionReset: Bool { mode == nil }
+    var comparisonSource: String {
+        switch choice.copy {
+        case .candidate: "订阅候选"
+        case .confirmed: "订阅已确认版"
+        case .previous: "订阅上一版"
+        }
+    }
 
     static func prepare(_ choice: ProfileSubscriptions.Choice, session: UUID, connectionRevision: UInt64, base: InspectedProfile?,
                         method: TakeoverMethod, temporaryMode: RoutingModeOption?,
