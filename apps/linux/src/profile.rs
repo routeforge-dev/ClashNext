@@ -126,6 +126,28 @@ pub fn parse(format: &str, bytes: &[u8]) -> Result<IrProfile, &'static str> {
     .map_err(|_| "Invalid profile")
 }
 
+// A missing first_line and an explicit null have different meanings. Keep the
+// distinction at the JSON boundary and cross-check the two trimmed suffixes.
+pub(crate) fn source_comparison(report: &serde_json::Value, same: bool) -> Option<String> {
+    let range = report.get("source_range")?;
+    let count = |key: &str| range.get(key)?.as_u64().filter(|&n| n <= cn_client::MAX_PROFILE_BYTES as u64);
+    let (old, new) = (count("old_lines")?, count("new_lines")?);
+    let (left, right) = (count("old_span")?, count("new_span")?);
+    if old == 0 || new == 0 { return None; } // Empty profiles cannot yield a successful diff.
+    let first = range.get("first_line")?;
+    if first.is_null() {
+        return (same && old == new && left == 0 && right == 0)
+            .then(|| format!("原文对照：共 {old} 行，原文一致。"));
+    }
+    let first = first.as_u64()?;
+    let prefix = first.checked_sub(1)?;
+    if same || (left == 0 && right == 0)
+        || old.checked_sub(prefix)?.checked_sub(left)? != new.checked_sub(prefix)?.checked_sub(right)? {
+        return None;
+    }
+    Some(format!("原文对照：{old} → {new} 行 / 第 {first} 行起，范围 {left} → {right} 行"))
+}
+
 pub fn inspect(path: &Path, target: &str) -> Result<String, &'static str> {
     let bytes = read(path)?;
     let ip = target.parse().ok();

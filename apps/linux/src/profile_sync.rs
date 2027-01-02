@@ -76,7 +76,6 @@ impl Drop for Fields {
 
 struct Target {
     id: String,
-    label: String,
     settings: Settings,
 }
 
@@ -109,7 +108,7 @@ impl Fields {
         // Retain the destination IDs and opaque Settings written by the former
         // CLI adapter. The references are identifiers, not credential values.
         let mut args = vec![if self.provider == Provider::S3 { "s3" } else { "webdav" }];
-        let (path, credential_ref, label) = if self.provider == Provider::S3 {
+        let (path, credential_ref) = if self.provider == Provider::S3 {
             if region.is_empty() || bucket.is_empty() || key.is_empty() || key.contains(['?', '#', '\\'])
                 || !region.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
                 || !bucket.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) {
@@ -120,19 +119,18 @@ impl Fields {
             if self.path_style { args.push("--path-style"); }
             let origin = if url.is_empty() { format!("https://s3.{region}.amazonaws.com") } else { url.to_owned() };
             let path = format!("{origin}/{bucket}/{key}");
-            let label = format!("S3 · {region} · {path}");
-            (path, "env:AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY", label)
+            (path, "env:AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY")
         } else {
             if url.is_empty() || user.is_empty() || user.contains(':') { return Err(ADDRESS); }
             args.extend(["--target", url, "--username", user]);
-            (url.to_owned(), "env:CN_WEBDAV_PASSWORD", format!("WebDAV · {url}"))
+            (url.to_owned(), "env:CN_WEBDAV_PASSWORD")
         };
         let mut hash = Sha256::new();
         for (i, part) in args.iter().enumerate() {
             if i > 0 { hash.update([0]); }
             hash.update(part.as_bytes());
         }
-        Ok(Target { id: format!("{:x}", hash.finalize()), label,
+        Ok(Target { id: format!("{:x}", hash.finalize()),
             settings: Settings { provider: args[0].into(), path, enabled: true, credential_ref: credential_ref.into() } })
     }
 
@@ -330,59 +328,9 @@ impl Transaction {
 pub(super) struct Report {
     destination: String,
     effective: String,
-    current: Summary,
-    saved: Option<Summary>,
+    current: Comparison,
+    saved: Option<Comparison>,
     details: String,
-}
-
-struct Summary {
-    routing: String,
-    rules: String,
-    inventory: String,
-    settings: String,
-}
-
-impl Summary {
-    fn setting<'a>(key: &str, value: &'a str) -> &'a str {
-        match (key, value) {
-            ("log-level", v) => dns::log_level_label(v),
-            (_, "true") => "开启", (_, "false") => "关闭",
-            (_, "fake-ip") => "Fake-IP", (_, "redir-host") => "Redir-Host",
-            (_, v) => v,
-        }
-    }
-
-    fn describe(diff: &Comparison) -> Result<Self, &'static str> {
-        use std::fmt::Write;
-        let data = &diff.changes;
-        let old = data["old_mode"].as_str().ok_or(INVALID)?;
-        let new = data["new_mode"].as_str().ok_or(INVALID)?;
-        let routing = format!("原文模式：{} → {}", super::mode_label(old), super::mode_label(new));
-        let mut inventory = String::new();
-        for (key, label) in [("nodes", "节点"), ("groups", "\n策略组")] {
-            let count = |field: &str| data[key][field].as_array().map(Vec::len).ok_or(INVALID);
-            let _ = write!(inventory, "{label}：新增 {} / 移除 {} / 修改 {}", count("added")?, count("removed")?, count("changed")?);
-        }
-        let rules = &data["rules"];
-        // The line lists are capped: they establish whether an edit occurred,
-        // never how many rules changed.
-        let edited = ["added_lines", "removed_lines"].iter().any(|key| rules[*key].as_array().is_some_and(|v| !v.is_empty()));
-        let status = if rules["equal"] == true { "未变" }
-            else if rules["order_changed"] != true { "内容有变" }
-            else if edited { "内容与顺序有变" } else { "顺序有变" };
-        let rules = format!("规则：{} → {} 条 / {status}", rules["old_count"].as_u64().ok_or(INVALID)?,
-                            rules["new_count"].as_u64().ok_or(INVALID)?);
-        let mut settings = if data["old_profile_id"] != data["new_profile_id"] {
-            String::from("原文指纹不同，注释等差异未逐项列出。")
-        } else { String::from("原文指纹相同。") };
-        if let Some(changes) = data["setting_changes"].as_object() {
-            for (key, pair) in changes {
-                let _ = write!(settings, "\n{}：{} → {}", super::field_label(key),
-                    Self::setting(key, pair[0].as_str().ok_or(INVALID)?), Self::setting(key, pair[1].as_str().ok_or(INVALID)?));
-            }
-        }
-        Ok(Self { routing, rules, inventory, settings })
-    }
 }
 
 impl Candidate {
@@ -398,25 +346,18 @@ impl Candidate {
             super::mode_label(cn_client::routing_mode_slug(ir.mode)), config.port, config.readback["allow-lan"],
             flag(ir.dns.enable), flag(ir.dns.ipv6), if ir.dns.fake_ip_enabled { "Fake-IP" } else { "Redir-Host" },
             flag(ir.ipv6), flag(ir.dns.exclude_simple_hostnames));
-        // Format once on the worker. Expanding a large diff never serializes
-        // JSON on the window thread or duplicates it for the next frame.
         use std::fmt::Write;
         let target = &self.tx.target;
-        let destination = if target.settings.provider == "file" {
-            format!("加密文件 / {}", &target.id[..12])
-        } else {
-            let host = target.settings.path.strip_prefix("https://").ok_or(ADDRESS)?.split('/').next().ok_or(ADDRESS)?;
-            let service = if target.settings.provider == "s3" { "S3" } else { "WebDAV" };
-            format!("{service} / {host} / {}", &target.id[..12])
+        let service = match target.settings.provider.as_str() {
+            "file" => "加密文件", "s3" => "S3", _ => "WebDAV",
         };
-        let mut details = format!("{}\n当前会话 SHA256 {}\n候选 SHA256 {}\n{current}", target.label,
-            current.changes["old_profile_id"].as_str().ok_or(INVALID)?, current.changes["new_profile_id"].as_str().ok_or(INVALID)?);
-        let current = Summary::describe(&current)?;
+        let destination = format!("{service} / {}", &target.id[..12]);
+        let mut details = format!("当前会话 SHA256 {}\n候选 SHA256 {}\n{current}", current.old_id, current.new_id);
         let saved = if let Some(local) = self.tx.before.current.as_ref().filter(|v| session.builtin && *v != &session.source.1) {
             let (_, copy) = compare_source(&("clash", local.clone()), "clash", source.1.clone(), String::new())
                 .map_err(|_| INVALID)?;
-            let _ = write!(details, "\n本机副本 SHA256 {} → 候选\n{copy}", copy.changes["old_profile_id"].as_str().ok_or(INVALID)?);
-            Some(Summary::describe(&copy)?)
+            let _ = write!(details, "\n本机副本 SHA256 {} → 候选\n{copy}", copy.old_id);
+            Some(copy)
         } else { None };
         let report = Arc::new(Report { destination, effective, current, saved, details });
         Ok(Outcome::Preview(Arc::new(self), Review { source, pins, pending_save: false }, report))

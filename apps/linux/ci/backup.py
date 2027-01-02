@@ -96,7 +96,7 @@ def decision(frame, expanded):
         verify_caption(frame.crop((x+14, y-11, x+74, y+11)), chip, '收起详情' if expanded else '技术详情', 14)
     except AssertionError:
         return None
-    # Text from the digest and JSON must appear only after an explicit click.
+    # Fingerprints and expanded comparison appear only after an explicit click.
     below = pixels(frame, (left, y+44, left+660, min(y+159, frame.height-60)), 'ecedef', 50)
     if expanded and below < 180 or not expanded and below > 80:
         return None
@@ -114,6 +114,19 @@ def verify_rule_change(frame, bottom):
     mid = (min(y for _, y in points) + max(y for _, y in points)) // 2
     status = '内容与顺序有变'
     verify_caption(region.crop((right-len(status)*15, mid-9, right+2, mid+10)), '1d1f27', status, 15)
+
+
+def verify_source_range(frame, bottom):
+    # The source comparison is part of the collapsed review, not hidden in
+    # technical details. Find the profile-ink row in the right-hand column.
+    region = frame.crop((frame.width//2, 165, frame.width-52, bottom))
+    ink = tuple(bytes.fromhex('bea3ff'))
+    points = [(x, y) for y in range(region.height) for x in range(region.width)
+              if max(abs(c-ref) for c, ref in zip(region.getpixel((x, y)), ink)) <= 32]
+    assert points, 'missing source comparison'
+    start = min(x for x, _ in points)
+    mid = (min(y for _, y in points) + max(y for _, y in points)) // 2
+    verify_caption(region.crop((start-1, mid-9, start+60, mid+10)), '1d1f27', '原文对照', 15)
 
 
 def fields(frame):
@@ -251,6 +264,7 @@ else:
         assert not list(slots.glob('*/active'))
         preview.save(out / 'backup-reviewed.png')
         verify_rule_change(preview, y-22)
+        verify_source_range(preview, y-22)
         click(x, y)
         detail, (x, y) = wait_for('detail', lambda frame: decision(frame, True))
         detail.save(out / 'backup-details.png')
@@ -268,5 +282,6 @@ else:
     assert (saved / 'profile.yaml.bak').read_bytes() == (work / 'to.yaml').read_bytes()
     assert (saved / 'profile.yaml.sync.json').is_file() and vault.read_bytes() == encoded
     print('Linux rule review: repeated AAB to BAB shows content and order changes on both opens')
+    print('Linux source review: source range visible before expanding details on both opens')
     print('Linux file review: summary, expanded details, cancelled, reopened collapsed and explicit hide passed')
     print('Linux file backup: second client cancelled, re-read, adopted and retained its prior version')

@@ -382,8 +382,9 @@ impl Dashboard {
         if let (Some(review), Some(ticket)) = (&self.preview, &self.feeds.review) {
             return column![panel(column![
                 Page::Subscriptions.heading("SUBSCRIPTION REVIEW", "审阅订阅", 20),
-                caption(format!("订阅 {} / {} / SHA256 {}", ticket.id, ticket.slot.label(), ticket.version.digest)),
-                caption("确认将切换本次窗口配置并保存私有副本，不会连接。请核对路由，默认策略可能直连。"),
+                caption(format!("当前：{} → 订阅 {} / {}", self.pins.scope.label, ticket.id, ticket.slot.label())),
+                caption(format!("候选 SHA256 {}", ticket.version.digest)),
+                caption("确认将切换本次窗口配置并保存私有副本，仍需手动重连。请核对路由，默认策略可能直连。"),
                 self.pin_actions(&review.pins, true),
                 row![action("保留当前配置", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
                     action("确认切换", Tone::Primary, send(self.can_switch_profile() && !review.pins.blocked(), Event::Confirm(ticket.nonce.clone())))].spacing(8),

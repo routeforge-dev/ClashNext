@@ -34,7 +34,7 @@ pub(super) fn target(value: &str) -> Result<Target, &'static str> {
     let id = format!("{:x}", Sha256::new().chain_update(b"file\0").chain_update(value.as_bytes()).finalize());
     let settings = Settings { provider: "file".into(), path: id.clone(), enabled: true,
         credential_ref: "native:session".into() };
-    Ok(Target { id, label: format!("加密文件 · {value}"), settings })
+    Ok(Target { id, settings })
 }
 
 // A review can outlive a removable drive. Do not hold its descriptor across
