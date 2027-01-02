@@ -92,6 +92,15 @@ pub(super) fn query(kind: &str, text: &str, m: &mut Mapping) -> Option<()> {
             ("encryption", "none") if kind == "vless" => continue,
             ("allowInsecure" | "insecure" | "allow_insecure", "0" | "false") => continue,
             ("sni", _) => "sni",
+            ("peer", _) if kind == "hysteria" => "sni",
+            ("protocol", "udp") if kind == "hysteria" => continue,
+            ("auth", _) if kind == "hysteria" => "auth-str",
+            ("obfsParam", _) if kind == "hysteria" => "obfs",
+            ("upmbps" | "downmbps", _) if kind == "hysteria" => {
+                let rate = value.parse::<u32>().ok().filter(|n| *n > 0)?;
+                m.insert(if key == "upmbps" { "up" } else { "down" }.into(), rate.into());
+                continue;
+            }
             ("fp", _) if transport => "client-fingerprint",
             ("flow", _) if kind == "vless" => "flow",
             ("obfs" | "obfs-password", _) if kind == "hysteria2" => &key,
@@ -154,6 +163,7 @@ pub(crate) fn write_link(n: &OutboundNode, out: &mut String) -> Option<()> {
     let mut auth = Zeroizing::new(String::new());
     let encoding = b64::URL_SAFE_NO_PAD;
     let mut plugin_text = String::new();
+    let (up, down);
     let scheme = match &n.settings {
         Node::Http { username, password } | Node::Socks { username, password, .. } => {
             if let Some(user) = username { write!(auth, "{}", escape(user)).ok()?; }
@@ -192,18 +202,26 @@ pub(crate) fn write_link(n: &OutboundNode, out: &mut String) -> Option<()> {
             encoding.encode_string(text.as_bytes(), out);
             return Some(());
         }
-        Node::Vmess { uuid, alter_id, cipher, transport: net } if cipher == "auto" => {
+        Node::Vmess { uuid, alter_id, cipher, transport: net } if super::vmess::cipher_supported(cipher) => {
             let mut data = serde_json::json!({"v":"2", "ps":n.name, "add":n.server, "port":n.port.to_string(),
-                "id":uuid, "aid":alter_id.to_string(), "scy":"auto", "type":"none", "net":"tcp", "tls":""});
+                "id":uuid, "aid":alter_id.to_string(), "scy":cipher, "type":"none", "net":"tcp", "tls":""});
             if let Some(t) = tls {
                 data["tls"] = "tls".into();
                 if let Some(name) = &t.sni { data["sni"] = name.as_str().into(); }
+                if let Some(fp) = &t.utls_fingerprint { data["fp"] = fp.as_str().into(); }
+                if !t.alpn.is_empty() { data["alpn"] = t.alpn.join(",").into(); }
             }
             match net {
                 Transport::Tcp => (),
                 Transport::Ws { path, headers, .. } => {
                     data["net"] = "ws".into(); data["path"] = path.as_str().into();
                     if let Some(host) = headers.get("Host") { data["host"] = host.as_str().into(); }
+                }
+                Transport::Grpc { service_name: path } | Transport::GrpcPath { path } => {
+                    data["net"] = "grpc".into(); data["path"] = path.as_str().into(); data["type"] = "gun".into();
+                }
+                Transport::H2 { path, hosts, method: None, headers } if headers.is_empty() && !hosts.is_empty() => {
+                    data["net"] = "h2".into(); data["host"] = hosts.join(",").into(); data["path"] = path.as_str().into();
                 }
                 _ => return None,
             }
@@ -224,6 +242,16 @@ pub(crate) fn write_link(n: &OutboundNode, out: &mut String) -> Option<()> {
             "trojan"
         }
         Node::AnyTls { password, .. } => { write!(auth, "{}", escape(password)).ok()?; "anytls" }
+        Node::Hysteria { auth_str, auth_base64: None, obfs, up_mbps, down_mbps, port_hopping: None, hop_interval_secs: None } => {
+            up = up_mbps.to_string();
+            down = down_mbps.to_string();
+            options.push(("protocol", "udp"));
+            if !auth_str.is_empty() { options.push(("auth", auth_str)); }
+            if let Some(text) = obfs { options.push(("obfsParam", text)); }
+            options.push(("upmbps", &up));
+            options.push(("downmbps", &down));
+            "hysteria"
+        }
         Node::Hysteria2 { password, obfs_salamander, .. } => {
             write!(auth, "{}", escape(password)).ok()?;
             if let Some(obfs) = obfs_salamander { options.extend([("obfs", "salamander"), ("obfs-password", obfs.as_str())]); }
@@ -266,7 +294,7 @@ pub(crate) fn write_link(n: &OutboundNode, out: &mut String) -> Option<()> {
             options.push(("security", "reality")); options.push(("pbk", &r.public_key));
             if !r.short_id.is_empty() { options.push(("sid", &r.short_id)); }
         } else if scheme == "vless" { options.push(("security", "tls")); }
-        if let Some(sni) = &t.sni { options.push(("sni", sni)); }
+        if let Some(sni) = &t.sni { options.push((if scheme == "hysteria" { "peer" } else { "sni" }, sni)); }
         if let Some(fp) = &t.utls_fingerprint { options.push(("fp", fp)); }
         if !t.alpn.is_empty() { alpn = t.alpn.join(","); options.push(("alpn", &alpn)); }
     }
