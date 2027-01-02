@@ -160,6 +160,21 @@ struct RuntimeCapabilities: Codable, Sendable, Equatable {
     let health_probes: Bool?
 }
 
+// A malformed optional DNS mode must not hide other observations or turn
+// a Fake-IP pool (which may survive a mode switch) into a mode reading.
+struct DNSModeObservation: Codable, Sendable, Equatable {
+    let mode: LiveDNSMode?
+
+    init(from decoder: Decoder) throws {
+        mode = try? decoder.singleValueContainer().decode(LiveDNSMode.self)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        try value.encode(mode)
+    }
+}
+
 struct TakeoverSnapshotV2: Codable, Sendable, Equatable {
     let mode: String?
     let available: [String]?
@@ -168,9 +183,14 @@ struct TakeoverSnapshotV2: Codable, Sendable, Equatable {
     let tun_active: Bool
     let network_scope: String
     let dns_enabled: Bool
+    var dns_mode: DNSModeObservation?
     let sniff_enabled: Bool
     let fake_ip_pool: FakeIpPoolSnapshotV2?
     var kill_switch, kill_switch_tripped: KernelBlockFlag?
+
+    var dnsTitle: String {
+        dns_enabled ? (dns_mode?.mode?.title ?? "未确认") : "未启用"
+    }
 }
 
 extension KernelBlockState {
@@ -459,7 +479,21 @@ struct RuntimeSnapshotV2: Decodable, Sendable, Equatable {
     var requests: [RequestSummaryV2]?
     let events: [RuntimeEventV2]
     var captureTicket: UUID?
-    var healthTicket: UUID?
+    var network: NetworkReading?
+    var healthTicket: UUID? { network?.revision }
+
+    mutating func attachNetwork(_ reading: NetworkReading?) {
+        guard let reading, reading.valid, routingMode != nil,
+              reading.kill_switch == takeover.kill_switch?.value,
+              reading.kill_switch_tripped == takeover.kill_switch_tripped?.value,
+              reading.health_probes == capabilities?.health_probes,
+              reading.sniff_enabled == takeover.sniff_enabled, reading.dns_enabled == takeover.dns_enabled,
+              !takeover.dns_enabled || reading.dns_mode == takeover.dns_mode?.mode else {
+            network = nil
+            return
+        }
+        network = reading
+    }
 
     var captureEnabled: Bool? {
         guard captureTicket != nil, schema_version == 3, routingMode != nil else { return nil }
@@ -469,10 +503,12 @@ struct RuntimeSnapshotV2: Decodable, Sendable, Equatable {
     static func tunnelReply(_ data: Data) -> Self? {
         struct Reply: Decodable {
             let ticket: UUID
+            let network: NetworkReading?
             var snapshot: RuntimeSnapshotV2
         }
         guard var reply = try? JSONDecoder().decode(Reply.self, from: data) else { return nil }
         reply.snapshot.captureTicket = reply.ticket
+        reply.snapshot.attachNetwork(reply.network)
         return reply.snapshot
     }
 

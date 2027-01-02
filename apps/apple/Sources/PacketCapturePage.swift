@@ -27,6 +27,7 @@ struct NetworkTestPage: View {
                     .buttonStyle(InstrumentButtonStyle()).accessibilityIdentifier("test-policies")
             }
         }
+        InstrumentPlane { SessionHealthProbes(store: store) }
     }
 }
 

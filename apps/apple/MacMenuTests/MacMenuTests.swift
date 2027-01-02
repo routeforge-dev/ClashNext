@@ -60,6 +60,11 @@ final class MacMenuTests: XCTestCase {
     }
 
     @MainActor
+    func testNetworkEnhancementReadsAndControlsTheCurrentConnection() {
+        exerciseNetworkEnhancement()
+    }
+
+    @MainActor
     func testIsolatedDNSModesConsentAndClearWithoutProfile() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

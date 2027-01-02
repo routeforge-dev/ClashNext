@@ -36,6 +36,14 @@ Each registered Mac uses one of the team's 100 annual Mac device slots. Every Gi
 | Wrong NE entitlement value after export | The archive must carry `packet-tunnel-provider`. Developer ID export rewrites it to the `-systemextension` value. |
 | `notarytool` status `Invalid` | CI prints the submission log. Fix the issues it reports, which are usually missing hardened runtime or an unsigned nested binary. |
 
+## Network enhancement
+
+Open **网络增强** in the navigation rail, or **增强 → 网络增强** on compact iOS. The takeover, local override and DNS buttons open the same editors as the settings and DNS shortcuts. **当前 DNS** and **当前嗅探** describe the active connection, not the saved overrides. **待重启** means disconnect and reconnect to load a change. A Fake-IP pool alone does not identify the running DNS mode. System proxy takeover is available only in the macOS Direct Edition.
+
+**内核故障阻断** affects traffic handled by this engine, including DIRECT. It is not an OS firewall and cannot prevent bypass after the process or tunnel stops. Confirm arming or disarming for the current connection. After a fault, resolve its cause and choose **解除阻断并保持待命** to allow new connections without disarming.
+
+**测试 → 自动组定期测速** reads the current local proxy or authorized system tunnel. Enabling it contacts the profile's configured probe destinations, possibly on a LAN or a third-party network. Each round is followed by a 300-second wait. Stop it from the same control; successful profile replacement or disconnect ends the grant. A new connection needs new consent. Opening the page does not install or authorize a VPN.
+
 ## Testing and packet capture
 
 On macOS and wide iPad layouts, select **测试** (Tests) or **抓包** (Capture) in the navigation rail. On compact iOS layouts, open **工具** (Tools) in the bottom bar. **测试** offers a DNS self-test without capture, route tracing, policy groups and node probes. **DNS** is for DNS configuration and live readings. For a disconnected capture exercise, choose **抓包 → 隔离样例抓包** and confirm the single DNS exchange. This does not verify the installed network extension.

@@ -365,6 +365,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 completionHandler(Self.jsonBytes(["status": "error", "error": ["category": "tunnel_not_running"]]))
                 return
             }
+            if op == NetworkEndpoint.operation {
+                guard messageData.count <= 256, self.timer != nil else {
+                    completionHandler(nil)
+                    return
+                }
+                completionHandler(self.capture.networkReply(payload, handle: handle))
+                return
+            }
             if op == TunnelHeaderCapture.operation {
                 guard messageData.count <= 768, self.timer != nil,
                       let data = self.capture.headerReply(payload, handle: handle) else {

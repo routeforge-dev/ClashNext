@@ -265,7 +265,7 @@ struct RoutingProbeButton: View {
                     .buttonStyle(InstrumentButtonStyle(horizontalPadding: 8))
             }
         }
-            .accessibilityHint("管理本次本地连接的自动组测速，不能单独指定节点")
+            .accessibilityHint("管理当前连接的自动组测速，不能单独指定节点")
             .sheet(isPresented: $presented) {
                 VStack(alignment: .leading, spacing: 14) {
                     InstrumentHeading(eyebrow: "SPEED TEST", section: .speed, title: "自动组测速")
