@@ -114,6 +114,8 @@ For a private pipe, pass `--input -` once. To append a single subscription after
 
 To write the reviewed credentials, replace `--preview` with `--expect-revision REV --allow-credentials --output NEW_FILE`. The profile, provider, cache source, last successful contents, metadata and encoding must match. A refresh in progress, a failed refresh, an overdue interval or an existing destination prevents export. No automatic uploads, public listeners or links are created. Keep the output private.
 
+For an explicit **foreground schedule**, use `cn sub schedule --profile FILE --state-dir DIR --provider NAME --to clash --output-dir PRIVATE_DIR --generations 2 --preview` with absolute paths and a positive provider interval. Replace `--preview` with `--expect-revision REV --allow-updates --allow-credentials` only if you want this snapshot and later changed snapshots written privately. This grant is distinct from one-file export, requires the same directories and configuration, and stops at the requested count (1–32), after 24 hours, or on Ctrl+C. Each changed output is a new file. The process never refreshes the cache itself: run authorized updates separately. Failed refreshes, expired subscriptions, missing fresh data and changed destinations stop the schedule. No background installation, public link, clipboard or upload is involved.
+
 ### Local subscription artifacts
 
 Use `cn sub artifact --template FILE --preview`, then `cn sub artifact --template FILE --expect-revision REV --output NEW_FILE`. The versioned template is private JSON. The exact template and rendered bytes must match. No credential-bearing document appears in the CLI response. The host API `cn_sub_artifact_json` uses the same buffer ownership as `cn_node_list_json`.

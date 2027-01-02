@@ -36,6 +36,7 @@ impl Metadata {
     pub fn current_for(&self, spec: &ProxyProviderSpec) -> bool {
         let time = now();
         self.fetched_at != 0 && self.fetched_at <= time && self.source_sha256 == providers::fingerprint(spec)
+            && self.subscription_userinfo.get("expire").is_none_or(|t| *t == 0 || *t > time)
             && (spec.interval_secs == 0 || time - self.fetched_at < spec.interval_secs)
     }
     pub fn load(state: &Path, name: &str, spec: &ProxyProviderSpec) -> Option<Self> {

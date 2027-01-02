@@ -39,6 +39,10 @@ fn fresh_provider_export_needs_explicit_permission_and_rejects_schedule_or_paylo
     let meta = dir.join("providers/known.json");
     let original = fs::read(&meta).unwrap();
     let mut value: Value = serde_json::from_slice(&original).unwrap();
+    value["subscription_userinfo"]["expire"] = 1.into();
+    fs::write(&meta, value.to_string()).unwrap();
+    assert!(!run("export", &["--preview"]).status.success());
+    value["subscription_userinfo"] = serde_json::json!({});
     value["fetched_at"] = 0.into();
     fs::write(&meta, value.to_string()).unwrap();
     assert!(!run("export", &["--preview"]).status.success());
@@ -51,6 +55,19 @@ fn fresh_provider_export_needs_explicit_permission_and_rejects_schedule_or_paylo
     assert!(run("export", &args).status.success());
     assert!(fs::read_to_string(&out).unwrap() == "socks5://reader:private@host.test:1080#keep\n");
     assert!(!run("export", &args).status.success());
+    let folder = dir.join("local");
+    fs::create_dir(&folder).unwrap();
+    let schedule = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_cn")).args(["sub","schedule","--provider","known","--profile"])
+        .arg(&profile).arg("--state-dir").arg(dir).args(["--to","uri-list","--output-dir"]).arg(&folder)
+        .args(["--generations","1"]).args(args).output().unwrap();
+    let preview: Value = serde_json::from_slice(&schedule(&["--preview"]).stdout).unwrap();
+    let permission = ["--expect-revision", preview["revision"].as_str().unwrap(), "--allow-credentials", "--allow-updates"];
+    assert!(!schedule(&permission[..3]).status.success());
+    assert!(fs::read_dir(&folder).unwrap().next().is_none());
+    assert!(schedule(&permission).status.success());
+    assert!(!schedule(&permission).status.success());
+    let created = fs::read_dir(&folder).unwrap().next().unwrap().unwrap().path();
+    assert!(fs::read(created).unwrap() == fs::read(&out).unwrap());
     assert!(!run("update", &[]).status.success());
     assert!(!run("export", &["--preview"]).status.success());
 }

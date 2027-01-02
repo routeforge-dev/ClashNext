@@ -90,6 +90,21 @@ pub(crate) enum Action {
         /// Authorize writing the reviewed cleartext credentials to this new file only.
         #[arg(long, requires = "output")] allow_credentials: bool,
     },
+    /// Follow changes to one scheduled provider cache in the foreground. No downloads or public links.
+    Schedule {
+        #[arg(long)] profile: PathBuf,
+        #[arg(long)] state_dir: PathBuf,
+        #[arg(long)] provider: String,
+        #[arg(long, value_enum)] to: ListTarget,
+        /// Existing private directory. Each changed result is a separate new file.
+        #[arg(long)] output_dir: PathBuf,
+        /// Bound this foreground grant; Ctrl+C also ends it. Includes the initial reviewed snapshot.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=32))] generations: u8,
+        #[arg(long, required_unless_present = "expect_revision", conflicts_with = "expect_revision")] preview: bool,
+        #[arg(long, requires_all = ["allow_updates", "allow_credentials"])] expect_revision: Option<String>,
+        #[arg(long, requires = "expect_revision")] allow_updates: bool,
+        #[arg(long, requires = "expect_revision")] allow_credentials: bool,
+    },
     /// Fetch subscriptions directly and atomically replace validated caches.
     Update {
         #[arg(long)]
@@ -336,15 +351,37 @@ fn list(state: &Path) -> Result<Value, String> {
     Ok(json!({"providers":providers}))
 }
 
-fn export_cached(profile: &Path, state: &Path, provider: &str, to: ListTarget,
-                 expected: Option<&str>, output: Option<&Path>) -> Result<Value, String> {
-    use crate::sync_cli::{publish_document, read_document};
+struct CachedOutput {
+    // Hold the shared provider lock through publication, never through a timer.
+    _lock: fs::File,
+    revision: String,
+    source_revision: ring::digest::Digest,
+    spec: ProxyProviderSpec,
+    meta: Metadata,
+    converted: cn_ir::node_list::Converted,
+}
+
+impl CachedOutput {
+    fn summary(&self) -> Value {
+        json!({"status":"preview", "nodes":self.converted.nodes, "filtered":self.converted.filtered,
+            "bytes":self.converted.document.len(), "interval_secs":self.spec.interval_secs,
+            "age_secs":self.meta.age(), "contains_credentials":true})
+    }
+
+    fn save(&self, path: &Path, directory: [u64; 2]) -> Result<(), String> {
+        if !self.meta.current_for(&self.spec) { return Err("provider expired; preview again".into()); }
+        crate::sync_cli::publish_document(path, self.converted.document.as_bytes(), directory)
+    }
+}
+
+fn cached_output(profile: &Path, state: &Path, provider: &str, to: ListTarget) -> Result<CachedOutput, String> {
+    use crate::sync_cli::read_document;
     use cn_ir::providers::{Cache, LIMIT};
     let source = read_document(profile, LIMIT as u64)?;
-    let profile = cn_ir::clash::import_clash_yaml(std::str::from_utf8(&source).map_err(|_| "invalid profile")?)
+    let mut profile = cn_ir::clash::import_clash_yaml(std::str::from_utf8(&source).map_err(|_| "invalid profile")?)
         .map_err(|_| "cannot read provider configuration")?;
-    let spec = profile.proxy_providers.get(provider).ok_or("unknown provider")?;
-    cn_ir::providers::validate(provider, spec).map_err(|_| "invalid provider")?;
+    let spec = profile.proxy_providers.remove(provider).ok_or("unknown provider")?;
+    cn_ir::providers::validate(provider, &spec).map_err(|_| "invalid provider")?;
     let dir = state.join("providers");
     let lock = fs::File::open(dir.join(format!("{provider}.lock"))).map_err(|_| "refresh provider before export")?;
     fs2::FileExt::try_lock_shared(&lock).map_err(|_| "provider refresh in progress")?;
@@ -353,10 +390,9 @@ fn export_cached(profile: &Path, state: &Path, provider: &str, to: ListTarget,
     }
     let metadata = read_document(&dir.join(format!("{provider}.json")), 65536)?;
     let meta: Metadata = serde_json::from_slice(&metadata).map_err(|_| "invalid provider metadata")?;
-    let expired = || !meta.current_for(spec);
-    if expired() { return Err("provider refresh due; no export authorized".into()); }
+    if !meta.current_for(&spec) { return Err("provider refresh due; no export authorized".into()); }
     let raw = read_document(&dir.join(format!("{provider}.yaml")), (LIMIT * 6 + 1024) as u64)?;
-    let cache = Cache::reviewed(&raw, spec, &meta.sha256).map_err(|_| "provider payload or source changed")?;
+    let cache = Cache::reviewed(&raw, &spec, &meta.sha256).map_err(|_| "provider payload or source changed")?;
     let result = cn_ir::node_list::Conversion::new(spec.filter.as_deref(), spec.exclude_filter.as_deref(), false)
         .and_then(|c| c.add(spec.format, &cache.payload)).and_then(|c| c.finish(to.target(), false))
         .map_err(|e| e.to_string())?;
@@ -366,14 +402,19 @@ fn export_cached(profile: &Path, state: &Path, provider: &str, to: ListTarget,
         review.update(&(input.len() as u64).to_be_bytes());
         review.update(input);
     }
-    let revision = hex::encode(review.finish());
-    let mut reply = json!({"status":"preview", "nodes":result.nodes, "filtered":result.filtered,
-        "bytes":result.document.len(), "interval_secs":spec.interval_secs, "age_secs":meta.age(), "contains_credentials":true});
+    Ok(CachedOutput { _lock:lock, revision:hex::encode(review.finish()),
+        source_revision:ring::digest::digest(&SHA256, &source), spec, meta, converted:result })
+}
+
+fn export_cached(profile: &Path, state: &Path, provider: &str, to: ListTarget,
+                 expected: Option<&str>, output: Option<&Path>) -> Result<Value, String> {
+    let item = cached_output(profile, state, provider, to)?;
+    let mut reply = item.summary();
     match (expected, output) {
-        (None, None) => reply["revision"] = json!(revision),
-        (Some(previous), Some(path)) if previous == revision && !expired() => {
+        (None, None) => reply["revision"] = json!(item.revision),
+        (Some(previous), Some(path)) if previous == item.revision => {
             let parent = crate::parent_id(path).map_err(|_| "cannot identify output directory")?;
-            publish_document(path, result.document.as_bytes(), parent)?;
+            item.save(path, parent)?;
             reply["status"] = json!("saved");
         }
         _ => return Err("provider review changed; preview again".into()),
@@ -381,8 +422,88 @@ fn export_cached(profile: &Path, state: &Path, provider: &str, to: ListTarget,
     Ok(reply)
 }
 
+fn schedule(profile: &Path, state: &Path, provider: &str, to: ListTarget, output: &Path,
+            generations: u8, expected: Option<&str>, mut wait: impl FnMut(Duration)) -> Result<Value, String> {
+    let identity = |dir: &Path| {
+        if !dir.is_absolute() || !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) { return Err("choose an absolute local directory"); }
+        crate::parent_id(&dir.join("entry")).map_err(|_| "cannot identify directory")
+    };
+    let providers = state.join("providers");
+    let source_id = identity(&providers)?;
+    let profile_id = identity(profile_dir(profile))?;
+    let output_id = identity(output)?;
+    if source_id == output_id { return Err("keep generated files outside the provider cache".into()); }
+    let mut item = cached_output(profile, state, provider, to)?;
+    let period = item.spec.interval_secs;
+    if period == 0 { return Err("manual provider has no schedule".into()); }
+    let mut plan = Context::new(&SHA256);
+    plan.update(b"cn-cache-schedule-v1");
+    plan.update(item.revision.as_bytes());
+    plan.update(&[generations]);
+    for id in [source_id, profile_id, output_id] { for part in id { plan.update(&part.to_be_bytes()); } }
+    let revision = hex::encode(plan.finish());
+    let Some(expected) = expected else {
+        let mut reply = item.summary();
+        reply["revision"] = json!(revision);
+        reply["generations"] = json!(generations);
+        reply["max_seconds"] = json!(86400);
+        return Ok(reply);
+    };
+    if revision != expected { return Err("schedule or destination changed; preview again".into()); }
+    let source = item.source_revision;
+    let deadline = Instant::now() + Duration::from_secs(86400);
+    let mut previous = None;
+    let mut written = 0;
+    let extension = match to {
+        ListTarget::Singbox | ListTarget::Json => "json",
+        ListTarget::Clash | ListTarget::Mihomo | ListTarget::Stash | ListTarget::Shadowrocket | ListTarget::Egern => "yaml",
+        _ => "txt",
+    };
+    loop {
+        if identity(&providers)? != source_id || identity(output)? != output_id || identity(profile_dir(profile))? != profile_id || item.source_revision != source {
+            return Err("schedule inputs changed; authorization ended".into());
+        }
+        if Instant::now() >= deadline { break; }
+        let digest = ring::digest::digest(&SHA256, item.converted.document.as_bytes());
+        if previous != Some(digest) {
+            let name = format!("nodes-{}-{}.{extension}", item.meta.fetched_at, written + 1);
+            item.save(&output.join(name), output_id)?;
+            written += 1;
+            if written == generations { break; }
+            previous = Some(digest);
+        }
+        // The refresh loop owns network access. Release its lock, then wait for a
+        // fresh committed metadata record. An overdue cache is never exported.
+        let delay = Duration::from_secs(period.saturating_sub(item.meta.age()).max(1));
+        let policy = item.spec;
+        let last = item.meta.fetched_at;
+        drop(item._lock);
+        drop(item.converted);
+        wait(delay.min(deadline.saturating_duration_since(Instant::now())));
+        let cutoff = deadline.min(Instant::now() + Duration::from_secs(60));
+        while Instant::now() < cutoff {
+            if identity(&providers)? != source_id || identity(output)? != output_id || identity(profile_dir(profile))? != profile_id {
+                return Err("schedule directory changed".into());
+            }
+            if providers.join(format!("{provider}.error")).try_exists().map_err(|_| "cannot verify provider health")? {
+                return Err("provider refresh failed; authorization ended".into());
+            }
+            if Metadata::load(state, provider, &policy).is_some_and(|m| m.fetched_at > last && m.current_for(&policy)) { break; }
+            wait(Duration::from_secs(1));
+        }
+        if Instant::now() >= deadline { break; }
+        if Instant::now() >= cutoff { return Err("no fresh provider snapshot; authorization ended".into()); }
+        item = cached_output(profile, state, provider, to)?;
+    }
+    Ok(json!({"status":"stopped", "written":written}))
+}
+
 pub(crate) fn run(action: Action) -> Result<Value, String> {
     match action {
+        Action::Schedule { profile, state_dir, provider, to, output_dir, generations, preview, expect_revision, allow_updates, allow_credentials } => {
+            if !preview && !(allow_updates && allow_credentials) { return Err("authorize updates and credential files separately".into()); }
+            schedule(&profile, &state_dir, &provider, to, &output_dir, generations, expect_revision.as_deref(), std::thread::sleep)
+        }
         Action::Export { profile, state_dir, provider, to, preview, output, expect_revision, allow_credentials } => {
             if !preview && !allow_credentials { return Err("explicit credential export required".into()); }
             export_cached(&profile, &state_dir, &provider, to, expect_revision.as_deref(), output.as_deref())
@@ -626,6 +747,45 @@ pub(crate) async fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_private_generation_rechecks_directory_source_and_each_committed_payload() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let profile = base.join("config.yaml");
+        let output = base.join("private");
+        let feed = base.join("feed");
+        fs::create_dir(&output).unwrap();
+        let config = "proxy-providers:\n  example: {type: file, path: feed, format: uri-list, interval: 3600}\nproxy-groups: [{name: g, type: select, use: [example]}]\nrules: ['MATCH,g']\n";
+        fs::write(&profile, config).unwrap();
+        let ir = cn_ir::clash::import_clash_yaml(config).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let refresh = |value: &str| {
+            fs::write(&feed, value).unwrap();
+            rt.block_on(update(base, base, "example", &ir.proxy_providers["example"])).unwrap();
+        };
+        refresh("http://first.test#A");
+        // Separate generations even when both local updates finish in one second.
+        let meta = base.join("providers/example.json");
+        let mut data: Value = serde_json::from_slice(&fs::read(&meta).unwrap()).unwrap();
+        data["fetched_at"] = json!(data["fetched_at"].as_u64().unwrap() - 10);
+        fs::write(&meta, data.to_string()).unwrap();
+        let preview = schedule(&profile, base, "example", ListTarget::UriList, &output, 2, None, |_| panic!()).unwrap();
+        let approved = preview["revision"].as_str();
+        assert!(schedule(&profile, base, "example", ListTarget::UriList, &output, 1, approved, |_| panic!()).is_err());
+        assert!(schedule(&profile, base, "example", ListTarget::UriList, base, 2, approved, |_| panic!()).is_err());
+        assert!(fs::read_dir(&output).unwrap().next().is_none());
+        let mut ticks = 0;
+        let receipt = schedule(&profile, base, "example", ListTarget::UriList, &output, 2, approved, |delay| {
+            assert!(delay.as_secs() > 0 && ticks == 0);
+            ticks += 1;
+            refresh("http://second.test#B");
+        }).unwrap();
+        assert_eq!(receipt, json!({"status":"stopped","written":2}));
+        let files: Vec<_> = fs::read_dir(&output).unwrap().map(|row| fs::read_to_string(row.unwrap().path()).unwrap()).collect();
+        assert!(files.len() == 2 && files.iter().any(|s| s.contains("first.test")) && files.iter().any(|s| s.contains("second.test")));
+        assert!(schedule(&profile, base, "example", ListTarget::UriList, &output, 2, approved, |_| panic!()).is_err());
+    }
 
     #[test]
     fn scheduled_failure_waits_only_for_its_own_retry_window() {
