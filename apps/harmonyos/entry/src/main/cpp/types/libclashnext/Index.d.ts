@@ -45,6 +45,8 @@ export const snapshot: () => string;
 export const setRequestCapture: (enabled: boolean) => boolean;
 /** Taskpool only. Versioned controls over the running VPN's private socket. */
 export const tunNetwork: (cache: string, session: string, request: ArrayBuffer) => string;
+/** Taskpool only. Private results contain names and addresses; never persist a reply. */
+export const tunMeasurements: (cache: string, session: string, request: ArrayBuffer) => string;
 export const stop: () => void;
 export const selectGroup: (group: string, member: string) => boolean;
 export const traceConnection: (id: number) => string;

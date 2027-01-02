@@ -122,7 +122,10 @@ def check_project():
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service + worker))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'selectionPreview', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'nodeList', 'publishNodes', 'syncProfile', 'syncPreferences', 'profileBackup', 'preferencesBackup', 'documentIdentity', 'settingsFolder', 'publishPreferences', 'manageCa', 'sample', 'trace', 'prepare', 'bindHistory', 'start', 'stop', 'snapshot', 'setRequestCapture', 'tunNetwork', 'selectGroup', 'traceConnection', 'dnsQuery', 'dnsLab', 'clearDnsCache', 'bindTunCapture', 'tunCapture'}
+    assert calls == decls == registered == {'inspect', 'selectionPreview', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'nodeList', 'publishNodes', 'syncProfile', 'syncPreferences', 'profileBackup', 'preferencesBackup', 'documentIdentity', 'settingsFolder', 'publishPreferences', 'manageCa', 'sample', 'trace', 'prepare', 'bindHistory', 'start', 'stop', 'snapshot', 'setRequestCapture', 'tunNetwork', 'tunMeasurements', 'selectGroup', 'traceConnection', 'dnsQuery', 'dnsLab', 'clearDnsCache', 'bindTunCapture', 'tunCapture'}
+    assert 'core.tunMeasurements(' in worker and 'core.tunMeasurements(' not in ui + service
+    assert 'MeasurementPanel(' in tests and 'MeasurementPanel(' not in capture
+    assert all(key not in persistent_views for key in ('tunMeasurements', 'MeasurementView', 'exit_requested'))
     assert service.index('core.start(fd)') < service.index('core.bindTunCapture(this.context.cacheDir, this.session)')
     assert 'core.tunCapture(' in worker and 'core.tunCapture(' not in ui + service
     assert all(key not in persistent_views for key in ('tunCapture', 'pcap_hex', 'TunCapture'))

@@ -59,17 +59,20 @@ static void *serve_capture(void *unused) {
         int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
         if (fd < 0 && errno == EINTR) continue;
         if (fd < 0) break;
-        // Capture keeps its original 36-byte hello. Network controls have a
-        // separate service tag: both protocols use "status" and "start".
+        // Capture keeps its original 36-byte hello. Never infer the service
+        // from the JSON: status and clear have different meanings on each.
         char expected[37];
         ssize_t hello = trusted_peer(fd) ? recv(fd, expected, sizeof(expected), MSG_TRUNC) : -1;
         bool network = hello == 37 && expected[36] == 'N';
-        if ((hello == 36 || network) && !memcmp(expected, owner, 36) &&
+        bool measurements = hello == 37 && expected[36] == 'M';
+        if ((hello == 36 || network || measurements) && !memcmp(expected, owner, 36) &&
             send(fd, "OK", 2, MSG_NOSIGNAL) == 2) {
-            uint8_t request[512];
-            ssize_t n = recv(fd, request, sizeof(request), MSG_TRUNC);
-            if (n > 0 && (size_t)n <= sizeof(request) && atomic_load(&running)) {
-                char *json = network ? cn_tun_network_json(session, request, (size_t)n)
+            uint8_t request[MEASUREMENT_COMMAND_MAX];
+            size_t limit = measurements ? MEASUREMENT_COMMAND_MAX : TUN_COMMAND_MAX;
+            ssize_t n = recv(fd, request, limit, MSG_TRUNC);
+            if (n > 0 && (size_t)n <= limit && atomic_load(&running)) {
+                char *json = measurements ? cn_tun_measurements_json(session, request, (size_t)n)
+                           : network ? cn_tun_network_json(session, request, (size_t)n)
                                      : cn_tun_capture_json(session, request, (size_t)n);
                 if (json) {
                     if (atomic_load(&running)) send(fd, json, strlen(json), MSG_NOSIGNAL);
@@ -117,15 +120,16 @@ done:
 
 // UI taskpool only. Use the sandbox socket even if both abilities happen to
 // share one process. No fallback to a prepared or replacement TUN handle.
-static char *control_request(const char *directory, const char *id, const uint8_t *request, size_t length, bool network) {
+static char *control_request(const char *directory, const char *id, const uint8_t *request, size_t length, char tag) {
     struct sockaddr_un address = {0};
-    if (!capture_address(&address, directory, id) || !length || length > 512) return NULL;
+    size_t limit = tag == 'M' ? MEASUREMENT_COMMAND_MAX : TUN_COMMAND_MAX;
+    if (!capture_address(&address, directory, id) || !length || length > limit) return NULL;
     int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     if (fd < 0) return NULL;
     char ack[2], hello[37], *reply = NULL;
     memcpy(hello, id, 36);
-    hello[36] = 'N';
-    const ssize_t size = network ? 37 : 36;
+    hello[36] = tag;
+    const ssize_t size = tag ? 37 : 36;
     struct timeval timeout = { .tv_sec = 1 };
     if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) ||
         connect(fd, (struct sockaddr *)&address, sizeof(address)) || !trusted_peer(fd) ||
@@ -148,11 +152,15 @@ done:
 }
 
 char *pump_capture_request(const char *directory, const char *id, const uint8_t *request, size_t length) {
-    return control_request(directory, id, request, length, false);
+    return control_request(directory, id, request, length, 0);
 }
 
 char *pump_network_request(const char *directory, const char *id, const uint8_t *request, size_t length) {
-    return control_request(directory, id, request, length, true);
+    return control_request(directory, id, request, length, 'N');
+}
+
+char *pump_measurements_request(const char *directory, const char *id, const uint8_t *request, size_t length) {
+    return control_request(directory, id, request, length, 'M');
 }
 
 static bool transient(void) {

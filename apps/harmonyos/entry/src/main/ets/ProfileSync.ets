@@ -68,6 +68,18 @@ export function networkWorker(cache: string, session: string, request: string, i
   }
 }
 
+@Concurrent
+export function measurementWorker(cache: string, session: string, request: string, issued: number, expires: number): string {
+  const now = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
+  if (taskpool.Task.isCanceled() || now < issued || now - issued > 3000 || now >= expires) throw new Error('expired');
+  const data = encodeText(request);
+  try {
+    return core.tunMeasurements(cache, session, data);
+  } finally {
+    new Uint8Array(data).fill(0);
+  }
+}
+
 // The same exclusive directory-relative publication works for text and binary documents.
 @Concurrent
 export function writeNewFileWorker(uri: string, name: string, document: string | ArrayBuffer, size: number,

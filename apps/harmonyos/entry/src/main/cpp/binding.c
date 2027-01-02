@@ -570,16 +570,18 @@ static napi_value bind_tun_capture(napi_env env, napi_callback_info info) {
     return napi_get_boolean(env, ok, &result) == napi_ok ? result : NULL;
 }
 
-static napi_value tun_command(napi_env env, napi_callback_info info, bool network) {
+typedef char *(*tun_request)(const char *, const char *, const uint8_t *, size_t);
+
+static napi_value tun_command(napi_env env, napi_callback_info info, tun_request send_request) {
+    size_t limit = send_request == pump_measurements_request ? MEASUREMENT_COMMAND_MAX : TUN_COMMAND_MAX;
     napi_value args[4], result;
     size_t count = 4, length;
     char directory[4097], id[37];
     void *request;
     if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 3 ||
         !read_string(env, args[0], directory, sizeof(directory)) || !read_string(env, args[1], id, sizeof(id)) ||
-        !profile_arg(env, args[2], &request, &length) || length > 512) return error(env, "Invalid TUN command");
-    char *json = network ? pump_network_request(directory, id, request, length)
-                         : pump_capture_request(directory, id, request, length);
+        !profile_arg(env, args[2], &request, &length) || length > limit) return error(env, "Invalid TUN command");
+    char *json = send_request(directory, id, request, length);
     if (!json) return error(env, "No current TUN channel");
     // The responder owns the Rust string. This side owns just the socket buffer.
     napi_status status = napi_create_string_utf8(env, json, NAPI_AUTO_LENGTH, &result);
@@ -588,11 +590,15 @@ static napi_value tun_command(napi_env env, napi_callback_info info, bool networ
 }
 
 static napi_value tun_capture(napi_env env, napi_callback_info info) {
-    return tun_command(env, info, false);
+    return tun_command(env, info, pump_capture_request);
 }
 
 static napi_value tun_network(napi_env env, napi_callback_info info) {
-    return tun_command(env, info, true);
+    return tun_command(env, info, pump_network_request);
+}
+
+static napi_value tun_measurements(napi_env env, napi_callback_info info) {
+    return tun_command(env, info, pump_measurements_request);
 }
 
 static napi_value clear_dns_cache(napi_env env, napi_callback_info info) {
@@ -665,6 +671,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "snapshot", .method = snapshot },
         { .utf8name = "setRequestCapture", .method = set_request_capture },
         { .utf8name = "tunNetwork", .method = tun_network },
+        { .utf8name = "tunMeasurements", .method = tun_measurements },
         { .utf8name = "selectGroup", .method = select_group },
         { .utf8name = "traceConnection", .method = trace_connection },
         { .utf8name = "dnsQuery", .method = dns_query },

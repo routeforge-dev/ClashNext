@@ -3,6 +3,7 @@ import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import { KeyCode } from '@kit.InputKit';
 import bundleManager from '@ohos.bundle.bundleManager';
 import picker from '@ohos.file.picker';
+import pasteboard from '@ohos.pasteboard';
 import util from '@ohos.util';
 import { availability, classifiedTotal, COMMAND, Command, ConnectionRow, Group, homePolicyGroup, LIVE, matchingMembers,
   matchingNodes, Member, memberGrid, memberWidth, Snapshot, TUN_V4, TUN_V6, View } from '../Live';
@@ -34,7 +35,8 @@ import taskpool from '@ohos.taskpool';
 import systemDateTime from '@ohos.systemDateTime';
 import { backupWorker, certificateWorker, PrivateSyncFiles, readBackupWorker, remoteModuleWorker, rewriteWorker,
   PreferenceFile, preferenceSyncWorker, readPreferenceWorker, syncWorker, writeBackupWorker,
-  dnsLabWorker, networkWorker, nodeListWorker, readNodesWorker, tunCaptureWorker, writeNewFileWorker } from '../ProfileSync';
+  dnsLabWorker, measurementWorker, networkWorker, nodeListWorker, readNodesWorker, tunCaptureWorker, writeNewFileWorker } from '../ProfileSync';
+import { MEASUREMENT_PAGE, measurementLabel, MeasurementRow, Measurements, MeasurementView } from '../Measurements';
 import { CloudInput, CloudReview, PreferenceCloud, SyncTarget } from '../PreferenceCloud';
 import { BackupDocuments, BackupReview, BackupSource, PreferenceDocuments, PreferenceReview } from '../BackupDocuments';
 import { SyncCredentials, SyncOutcome, SyncSlot } from '../SyncSlot';
@@ -419,6 +421,230 @@ async function chooseCaptureFolder(context: common.UIAbilityContext): Promise<st
 
 function uptime(): number {
   return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
+}
+
+interface MeasurementTarget extends SelectOption { value: string; target: string }
+
+@Component
+struct MeasurementPanel {
+  @Prop @Watch('sessionChanged') session: string = '';
+  @Prop @Watch('inactive') hiddenEpoch: number = 0;
+  @StorageLink('backupBlur') @Watch('inactive') blurEpoch: number = 0;
+  @State result: MeasurementView = new MeasurementView();
+  @State targets: MeasurementTarget[] = [];
+  @State picked: number = 0;
+  @State url: string = '';
+  @State exitUrl: string = '';
+  @State timeoutMs: string = '5000';
+  @State checkExit: boolean = false;
+  @State reveal: boolean = false;
+  nodes: () => Member[] = (): Member[] => [];
+  current: (refresh: boolean) => string = (): string => '';
+  private closed: boolean = false;
+  private cache: string = '';
+  private timer: number = -1;
+  private tests: Measurements = new Measurements(async (session: string, request: string, expires: number): Promise<string> => {
+    const task = new taskpool.Task(measurementWorker, this.cache, session, request, uptime(), expires);
+    return await taskpool.execute(task) as string;
+  }, (view: MeasurementView) => {
+    if (!this.closed) this.result = view;
+  }, (refresh: boolean): string => this.closed ? '' : this.current(refresh), uptime);
+
+  aboutToAppear(): void {
+    this.cache = (getContext(this) as common.UIAbilityContext).cacheDir;
+    this.sessionChanged();
+    this.timer = setInterval(() => {
+      if (this.result.phase === 'running' && !this.result.busy) this.tests.refresh();
+      if (this.result.report) this.tests.expirePreview();
+    }, 750);
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true;
+    clearInterval(this.timer);
+    this.tests.attach('');
+  }
+
+  private clearInput(): void {
+    this.url = '';
+    this.exitUrl = '';
+    this.checkExit = false;
+    this.reveal = false;
+  }
+
+  private inactive(): void {
+    this.clearInput();
+    this.targets = [];
+    this.picked = 0;
+    this.tests.attach('');
+  }
+
+  private sessionChanged(): void {
+    this.clearInput();
+    const choices: MeasurementTarget[] = [];
+    if (this.session) {
+      choices.push({ value: '直连 / DIRECT', target: 'DIRECT' });
+      choices.push({ value: '全部代理节点', target: '' });
+      for (const node of this.nodes()) choices.push({ value: '节点 │ ' + node.name, target: node.name });
+    }
+    this.targets = choices;
+    this.picked = 0;
+    this.tests.attach(this.session);
+  }
+
+  private review(): void {
+    const all = this.picked === 1;
+    const target = this.targets[this.picked].target;
+    const token = this.tests.review(target, all, this.url, this.checkExit ? this.exitUrl : '', this.timeoutMs);
+    if (!token) return;
+    const scope = all ? '全部代理节点（不含直连）' : this.picked === 0 ? '直连' : '所选单个节点';
+    const extra = this.checkExit ? '另授权访问填写的出口检查地址，对方将看到出口 IP。' : '不额外检查出口。';
+    AlertDialog.show({
+      title: this.checkExit ? '授权测试并检查出口？' : '授权本次连通性测试？',
+      message: `仅本次 VPN，使用${scope}访问刚填写的地址。超时 ${this.timeoutMs} 毫秒。${extra}` +
+        '地址可指向第三方或局域网，HTTP 为明文。仅测试有权访问的目标。会替换上次结果，30 秒内确认。',
+      cancel: () => this.tests.dismiss(token),
+      primaryButton: { value: '取消', action: () => this.tests.dismiss(token) },
+      secondaryButton: { value: this.checkExit ? '授权两项并开始' : '确认并开始', action: () => {
+        if (this.closed) return;
+        this.tests.confirm(token);
+        this.clearInput();
+      } }
+    });
+  }
+
+  private copyReport(): void {
+    const token = this.tests.reviewCopy();
+    if (!token) return;
+    AlertDialog.show({
+      title: '复制预览中的脱敏报告？',
+      message: '复制到系统剪贴板，其他应用可能读取。仅含汇总和匿名测量值，不含节点名、地址或 IP。',
+      cancel: () => this.tests.dismiss(token),
+      primaryButton: { value: '取消', action: () => this.tests.dismiss(token) },
+      secondaryButton: { value: '确认复制', action: () => {
+        if (this.closed) return;
+        this.tests.copy(token, async (safe: string): Promise<void> => {
+          const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, safe);
+          await pasteboard.getSystemPasteboard().setData(data);
+        });
+      } }
+    });
+  }
+
+  @Builder
+  inputs() {
+    Select(this.targets).menuStyle().selected(this.picked).value(this.targets[this.picked].value)
+      .width('100%').height(48).borderRadius(0).backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
+      .privacySensitive(true).accessibilityText('测试范围，' + this.targets[this.picked].value)
+      .enabled(!this.result.busy).onSelect((index: number) => { this.picked = index; })
+    Detail({ value: '输入可信 HTTP(S) 地址，无账号或片段。全部测试最多 256 个代理节点，不含直连。' })
+    TextInput({ text: this.url, placeholder: '测试地址（必填）' }).fieldStyle().type(InputType.Password)
+      .enableAutoFill(false).showPasswordIcon(false).copyOption(CopyOptions.None)
+      .enabled(!this.result.busy).accessibilityText('HTTP 或 HTTPS 测试地址，输入已隐藏')
+      .onChange((text: string) => { this.url = text; })
+    Row({ space: 10 }) {
+      Detail({ value: '超时 / 毫秒' }).layoutWeight(1)
+      TextInput({ text: this.timeoutMs, placeholder: '50–30000' }).fieldStyle().type(InputType.Number)
+        .enabled(!this.result.busy).accessibilityText('超时，50 到 30000 毫秒').layoutWeight(1)
+        .onChange((text: string) => { this.timeoutMs = text; })
+    }.width('100%')
+    EfAction({ label: this.checkExit ? '取消附加出口检查' : '另行检查出口 IP', selected: this.checkExit,
+      actionEnabled: !this.result.busy, onPress: () => { this.checkExit = !this.checkExit; this.exitUrl = ''; } })
+    if (this.checkExit) {
+      Detail({ value: '另发一次请求。请使用返回纯 IP 或含 ip 字段的 JSON 服务。' })
+      TextInput({ text: this.exitUrl, placeholder: '出口检查地址（必填）' }).fieldStyle().type(InputType.Password)
+        .enableAutoFill(false).showPasswordIcon(false).copyOption(CopyOptions.None)
+        .enabled(!this.result.busy).accessibilityText('HTTP 或 HTTPS 出口检查地址，输入已隐藏')
+        .onChange((text: string) => { this.exitUrl = text; })
+    }
+    EfAction({ label: '核对并开始测试…', primary: true, actionEnabled: !this.result.busy && !!this.url &&
+      (!this.checkExit || !!this.exitUrl), onPress: () => this.review() })
+  }
+
+  @Builder
+  sample(row: MeasurementRow) {
+    Column({ space: 4 }) {
+      Text(`#${row.index + 1} │ ${measurementLabel(row.result)}`).fontFamily(DISPLAY).fontSize(16)
+        .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      if (this.reveal) {
+        Text(row.name).fontFamily(BODY).fontColor($r('app.color.ink')).fontSize(14).privacySensitive(true)
+          .wordBreak(WordBreak.BREAK_ALL)
+      }
+      Detail({ value: '握手 ' + (row.handshake_ms === null ? '无读数' : `${row.handshake_ms} ms`) +
+        ' │ 端到端 ' + (row.delay_ms === null ? '无读数' : `${row.delay_ms} ms`) })
+      if (this.result.exitRequested && row.exit_ip && this.reveal) {
+        Text('出口 │ ' + row.exit_ip).fontFamily(CODE).fontSize(14).fontColor($r('app.color.ink'))
+          .privacySensitive(true).wordBreak(WordBreak.BREAK_ALL)
+      } else {
+        Detail({ value: !this.result.exitRequested ? '出口未测' : row.exit_observed ? '出口已观测（已隐藏）' : '未观测到出口' })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 8 })
+      .border({ width: { top: 1 }, color: $r('app.color.edge') }).accessibilityGroup(true)
+  }
+
+  @Builder
+  readings() {
+    Text((this.result.phase === 'running' ? '测试中' : this.result.phase === 'cancelled' ? '已取消' : '已完成') +
+      ` │ ${this.result.completed} / ${this.result.total}`).fontFamily(DISPLAY).fontSize(22)
+      .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+    Row() {
+      Row().height(5).width(`${this.result.completed * 100 / this.result.total}%`).backgroundColor($r('app.color.ink'))
+    }.width('100%').backgroundColor($r('app.color.tint')).accessibilityLevel('no')
+    if (this.result.phase === 'running') {
+      Detail({ value: `尚无结果 ${this.result.total - this.result.completed} 项。离开测试页或转入后台会请求取消。` })
+      EfAction({ label: '停止测试', primary: true, actionEnabled: !this.result.busy, onPress: () => { this.tests.stop(); } })
+    } else if (this.result.phase === 'cancelled') {
+      Detail({ value: `未测 ${this.result.total - this.result.completed} 项，不计为失败。` })
+    }
+    if (this.result.completed > 0) {
+      EfAction({ label: this.reveal ? '隐藏名称与出口' : '显示私有名称与出口', selected: this.reveal,
+        onPress: () => { this.reveal = !this.reveal; } })
+      ForEach(this.result.rows, (row: MeasurementRow) => { this.sample(row) },
+        (row: MeasurementRow): string => row.index.toString())
+      if (this.result.completed > MEASUREMENT_PAGE) {
+        Detail({ value: `第 ${this.result.offset + 1}–${this.result.offset + this.result.rows.length} 项 / ${this.result.completed}` })
+        Row({ space: 6 }) {
+          EfAction({ label: '上一页', actionEnabled: !this.result.busy && this.result.offset > 0,
+            onPress: () => { this.tests.refresh(this.result.offset - MEASUREMENT_PAGE); } }).layoutWeight(1)
+          EfAction({ label: '下一页', actionEnabled: !this.result.busy && this.result.offset + MEASUREMENT_PAGE < this.result.completed,
+            onPress: () => { this.tests.refresh(this.result.offset + MEASUREMENT_PAGE); } }).layoutWeight(1)
+        }.width('100%')
+      }
+      if (this.result.phase !== 'running') {
+        EfAction({ label: '预览脱敏报告', actionEnabled: !this.result.busy, onPress: () => { this.tests.previewReport(); } })
+        if (this.result.report) {
+          EfAction({ label: '复制报告到剪贴板…', actionEnabled: !this.result.busy, onPress: () => this.copyReport() })
+          Scroll() {
+            Text(this.result.report).fontFamily(CODE).fontSize(13).fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
+          }.width('100%').constraintSize({ maxHeight: 280 }).align(Alignment.TopStart)
+        }
+      }
+    }
+    EfAction({ label: this.result.phase === 'running' ? '停止并清空' : '清空结果', actionEnabled: !this.result.busy,
+      onPress: () => { this.reveal = false; this.tests.clear(); } })
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      SectionTitle({ title: '主动连通性测试', label: 'CONNECTIVITY', category: 'SPEED' })
+      if (this.result.message) { Detail({ value: this.result.message }) }
+      if (this.result.phase && this.result.phase !== 'idle') {
+        this.readings()
+      } else if (this.result.phase === 'idle') {
+        Detail({ value: '尚未测试。仅在确认后访问填写的地址。' })
+      }
+      if (this.result.phase && this.result.phase !== 'running' && this.targets.length) {
+        this.inputs()
+      }
+      if (this.session) {
+        EfAction({ label: '刷新测试状态', actionEnabled: !this.result.busy, onPress: () => {
+          if (this.result.phase) this.tests.refresh();
+          else this.sessionChanged();
+        } })
+      }
+    }.alignItems(HorizontalAlign.Start).width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .backgroundColor($r('app.color.surface')).border({ width: { top: 1 }, color: $r('app.color.edge') })
+  }
 }
 
 @Component
@@ -6387,6 +6613,27 @@ struct Index {
   @Builder
   tests() {
     Column({ space: 16 }) {
+      if (this.view?.guard === 'blocked') {
+        Detail({ value: '内核已阻断，主动测试不可用。排除故障后请到「网络增强」解除阻断。' })
+      } else {
+        MeasurementPanel({ session: this.view?.controlsAvailable ? this.captureSession() : '', hiddenEpoch: this.hiddenEpoch,
+          nodes: (): Member[] => this.view ? matchingNodes(this.view, '', false, '', false) : [],
+          current: (refresh: boolean): string => {
+            if (!this.showTools || this.toolPage !== '测试') return '';
+            if (refresh) this.refresh();
+            if (!this.view?.controlsAvailable || this.view.guard === 'blocked') return '';
+            return this.captureSession();
+          } })
+      }
+      Column({ space: 10 }) {
+        SectionTitle({ title: '路径与规则命中', label: 'ROUTE TRACE', category: 'TRACE' })
+        Detail({ value: !this.view ? '连接 VPN 后可查实际连接。未连接时可使用下方离线模拟。' : !this.view.paths ?
+          '当前系统或内核未提供逐跳探测权限或能力。可查看连接建立时的规则与出站链，不等同于逐跳路径。' :
+          '在节点详情中查看已采样的网络路径。加密隧道内的中间跳不可见。' })
+        EfAction({ label: '节点路径与出口', onPress: () => { this.showTools = false; this.openPolicy('nodes'); } })
+        EfAction({ label: '查看规则命中统计', onPress: () => { this.showTools = false; this.openPolicy('rules'); } })
+        EfAction({ label: '查看实际连接与命中链', onPress: () => { this.showTools = false; this.drillRule(-1); } })
+      }.alignItems(HorizontalAlign.Start).panel()
       Column({ space: 12 }) {
         SectionTitle({ title: '离线 TCP 路由模拟', label: 'OFFLINE TCP ROUTE SIMULATION', category: 'TRACE' })
         Detail({ value: this.imported ? '使用配置默认成员模拟，不含临时和已保存的选择。' : '请先在「配置」导入文件。' })
@@ -6398,7 +6645,7 @@ struct Index {
         EfAction({ label: '模拟路由', actionEnabled: this.imported && this.host.trim().length > 0,
           primary: true, onPress: () => this.trace() })
         if (this.decision) {
-          Text(this.decision).fontFamily(CODE).fontSize(14).fontColor($r('app.color.ink')).width('100%')
+          Text(this.decision).fontFamily(CODE).fontSize(14).fontColor($r('app.color.ink')).width('100%').privacySensitive(true)
         }
       }.alignItems(HorizontalAlign.Start).panel()
       this.probePanel()
