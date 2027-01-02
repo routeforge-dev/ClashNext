@@ -334,6 +334,9 @@ impl LiveClient {
             }
             (None, Some(raw)) => {
                 let addr = parse_http_controller_endpoint(raw)?;
+                if args.secret.as_deref().is_some_and(|token| token.chars().any(char::is_control)) {
+                    return Err("invalid controller secret".into());
+                }
                 Ok(Self::HttpController {
                     addr,
                     secret: args.secret.clone(),
@@ -461,6 +464,20 @@ impl LiveClient {
         })
         .await
         .map_err(|_| "HTTP controller request timed out".to_string())?
+    }
+
+    /// Never route a capture command (including clear) over the JSON-line socket.
+    pub(crate) fn tun_capture(&self, body: &Value) -> Result<(u16, Value), crate::capture::Error> {
+        use crate::capture::Error;
+        let (addr, secret) = settings_controller(self).map_err(|_| Error::Denied)?;
+        if !addr.ip().is_loopback() || addr.port() == 0 {
+            return Err(Error::Denied);
+        }
+        block_on_cli(Self::http_call(
+            addr, Some(secret), "POST", "/v2/tun-capture", Some(body), DEFAULT_CTRL_TIMEOUT,
+        ))
+        .map_err(|_| Error::Unconfirmed)?
+        .map_err(|_| Error::Unconfirmed)
     }
 
     pub(crate) async fn snapshot_value_with_timeout(
@@ -836,6 +853,20 @@ pub(crate) fn probe_reading(ms: Option<u64>, error: Option<&str>, missing: &str)
         return "超时".into();
     }
     ms.map_or_else(|| missing.into(), |n| format!("{n}ms"))
+}
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn probe_note(report: &Value, target: &str) -> String {
+    // The controller envelope can succeed even when this particular probe failed.
+    let result = &report["results"][target];
+    match (result["ok"].as_bool(), result["delay_ms"].as_u64()) {
+        (Some(true), Some(ms)) => {
+            let handshake = probe_reading(result["handshake_rtt_ms"].as_u64(), None, UNSAMPLED);
+            format!("测速完成 │ HTTP {ms}ms │ 握手 {handshake}")
+        }
+        (Some(false), _) => "测速失败，未获得本次延迟。".into(),
+        _ => "未取得有效的测速结果。".into(),
+    }
 }
 
 pub(crate) fn sample_age(now: u64, at: Option<u64>, missing: &str) -> String {

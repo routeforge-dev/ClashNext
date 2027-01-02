@@ -108,7 +108,7 @@ impl Form {
     }
 }
 
-pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), String>) -> Result<(), String> {
+pub(crate) fn run(client: Option<&crate::live_cli::LiveClient>, mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), String>) -> Result<(), String> {
     let mut form = Form { sources: vec![String::new()], ..Form::default() };
     let mut pending: Option<Review> = None;
     loop {
@@ -143,7 +143,7 @@ pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), St
                 lines.push((Ink::Detail, if form.message.is_empty() { " 仅读本机文件，包含与排除使用正则。".into() } else { form.message.clone() }));
                 lines.push((Ink::Help, " Tab 切换  ←/→ 选择  Ctrl+U 清空".into()));
                 lines.push((Ink::Help, " Ctrl+N 添加来源  Del 移除来源".into()));
-                lines.push((Ink::Help, " Enter 预览  Esc 返回  F11 测试与抓包".into()));
+                lines.push((Ink::Help, " Enter 预览  Esc 返回  F11 测试  F1 抓包".into()));
             }
         }
         if !fits {
@@ -173,7 +173,9 @@ pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), St
                 Err(error) => error,
             };
         } else if key.code == KeyCode::F(11) {
-            crate::dns_lab_ui::run(&mut draw)?;
+            crate::dns_lab_ui::run(None, &mut draw)?;
+        } else if key.code == KeyCode::F(1) {
+            crate::capture::ui::run(client, &mut draw)?;
         } else if key.code == KeyCode::Enter {
             match form.preview() {
                 Ok(doc) => pending = Some(doc),

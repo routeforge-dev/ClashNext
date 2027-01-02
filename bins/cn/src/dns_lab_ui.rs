@@ -1,7 +1,8 @@
-//! Local DNS self-test shared by the inline picker and dashboard. No live controller is involved.
+//! Test tools and the isolated DNS fixture used by the separate sample recorder.
 use crate::{
     conversion_ui::{edit_text, new_file_directory, Ink},
-    tui::{terminal_ui::{query_tail, review_rows}, TitleInk},
+    live_cli::{block_on_cli, LiveClient},
+    tui::{terminal_ui::{query_tail, review_rows, Link}, TitleInk},
 };
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::{net::Ipv4Addr, path::Path, thread, time::Duration};
@@ -37,26 +38,73 @@ enum Step {
     Review([u64; 2]),
 }
 
-pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), String>) -> Result<(), String> {
+pub(crate) fn run(client: Option<&LiveClient>, draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), String>) -> Result<Link, String> {
+    panel(client, false, draw)
+}
+
+pub(crate) fn sample(draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), String>) -> Result<(), String> {
+    panel(None, true, draw).map(|_| ())
+}
+
+fn trace(client: &LiveClient, target: &str) -> String {
+    let Ok(Ok(report)) = block_on_cli(client.trace_typed(Some(target), None, Some(443), Some("tcp"), None, None)) else {
+        return " 无法读取路径，请检查连接。".into();
+    };
+    let action = match report.final_action.as_deref() {
+        Some("direct") => "直连",
+        Some("proxy") => "代理",
+        Some("reject" | "reject_drop") => "拒绝",
+        _ => return " 无法确定路径，请检查目标。".into(),
+    };
+    if report.error.is_some() { return " 路由查询失败。".into(); }
+    let rule = report.rule_step.and_then(|r| r.rule_index).map_or_else(|| "未匹配".into(), |i| format!("索引 {i}"));
+    format!(" 规则{rule} │ 策略组 {} 跳 │ {action}", report.group_hops.len())
+}
+
+fn panel(client: Option<&LiveClient>, sample: bool, mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), String>) -> Result<Link, String> {
     let mut fake_ip = false;
     let mut step = Step::Ready;
     let mut report: Option<Report> = None;
     let mut output = String::new();
-    let mut message = " 尚未测试，默认不抓包。";
+    let mut message = if sample { " 仅本次授权，默认不抓包。" } else { " 隔离自测不抓包。" };
+    let mut route = None::<String>;
+    let mut result = None::<String>;
     loop {
         let (cols, rows) = crossterm::terminal::size().map_err(|e| e.to_string())?;
         let (w, h) = (usize::from(cols.saturating_sub(1)), usize::from(rows.saturating_sub(1)));
         let mut fits = w >= 42 && h >= 12;
         let modes = if fake_ip { " Redir-Host  [Fake-IP]" } else { "[Redir-Host]  Fake-IP" };
-        let mut lines = vec![
-            (Ink::Title(TitleInk::Dns), " // DNS │ 测试与抓包".into()),
-            (Ink::Text, " 普通功能 │ 路由选择：规则 / 全局 / 直连".into()),
-            (Ink::Text, " 增强功能 │ TUN 接管与 DNS 解析相互独立".into()),
-            (Ink::Detail, " 仅本地隔离自测，不读取或更改当前配置。".into()),
-            (Ink::Detail, " 不抓系统流量，不测试真实出口。".into()),
-            (if matches!(step, Step::Ready) { Ink::Focus } else { Ink::Text },
-             format!(" 增强 DNS │ {modes}")),
-        ];
+        let title = if sample { " // SAMPLE │ 隔离样例抓取" } else { " // TEST │ 测试" };
+        let mut lines = vec![(Ink::Title(TitleInk::Diagnostics), title.into())];
+        if let Some(target) = &mut route {
+            lines.push((Ink::Text, " 路径测试 │ TCP 443 / 当前路由策略".into()));
+            lines.push((Ink::Detail, " 仅查询策略，不发起实际连接。".into()));
+            lines.push((Ink::Focus, format!(" 域名或 IP │ 已输入 {} 字符", target.chars().count())));
+            if let Some(text) = &result { lines.push((Ink::Text, text.clone())); }
+            lines.push((Ink::Help, " Enter 查询  Ctrl+U 清空  Esc 返回".into()));
+            lines.truncate(h);
+            draw(&lines, w)?;
+            let Event::Key(key) = event::read().map_err(|e| e.to_string())? else { continue };
+            if key.kind != KeyEventKind::Press { continue; }
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            match key.code {
+                KeyCode::Esc => { route = None; result = None; }
+                KeyCode::Char('c' | 'C') if ctrl => return Ok(Link::Back),
+                KeyCode::Enter if fits && !target.trim().is_empty() => {
+                    result = client.map(|c| trace(c, target.trim()));
+                }
+                _ => { if edit_text(target, key.code, ctrl) { result = None; } }
+            }
+            continue;
+        }
+        if client.is_some() {
+            lines.push((Ink::Help, " t 测速当前节点或组（发送探测请求）".into()));
+            lines.push((Ink::Help, " p 路径测试  r 查看策略规则".into()));
+        } else if !sample {
+            lines.push((Ink::Detail, " 连接后还可测速、查询路径和策略。".into()));
+        }
+        lines.push((Ink::Detail, " DNS 解析 │ 仅本地隔离自测，不改配置。".into()));
+        lines.push((if matches!(step, Step::Ready) { Ink::Focus } else { Ink::Text }, format!(" 模式 │ {modes}")));
         let pcap = report.as_ref().and_then(|r| r.pcap.as_deref());
         if let Some(r) = &report {
             lines.push((Ink::Text, format!(" 解析地址 │ {}", r.address)));
@@ -66,7 +114,8 @@ pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), St
             Step::Ready => {
                 lines.push((Ink::Detail, message.into()));
                 lines.push((Ink::Help, " Tab 或 ←/→ 切换解析模式  Esc 返回".into()));
-                lines.push((Ink::Help, " Enter 测试不抓包  c 测试并抓包".into()));
+                let action = if sample { " c 抓取隔离样例" } else { " Enter 测试不抓包" };
+                lines.push((Ink::Help, action.into()));
                 if pcap.is_some() {
                     lines.push((Ink::Help, " s 另存 PCAP  x 清空".into()));
                 } else if report.is_some() {
@@ -74,9 +123,9 @@ pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), St
                 }
             }
             Step::Consent => {
-                lines.push((Ink::Detail, " 仅抓取本次自测的 DNS 请求与响应。".into()));
-                lines.push((Ink::Detail, " 仅保存在内存，另存时才写入文件。".into()));
-                lines.push((Ink::Focus, " [y] 同意抓包并测试  [Esc] 取消".into()));
+                lines.push((Ink::Detail, " 仅抓取隔离引擎的 DNS 请求与响应。".into()));
+                lines.push((Ink::Detail, " 含样例正文，另存时才写入文件。".into()));
+                lines.push((Ink::Focus, " [y] 同意抓取样例  [Esc] 取消".into()));
             }
             Step::Running(_) => {
                 lines.push((Ink::Detail, " 正在进行本地自测…".into()));
@@ -120,19 +169,25 @@ pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), St
             step = Step::Running(worker);
         }
         let event = event::read().map_err(|e| e.to_string())?;
-        if matches!(step, Step::Review(_)) && (matches!(event, Event::Resize(..))
+        if matches!(step, Step::Review(_) | Step::Consent) && (matches!(event, Event::Resize(..) | Event::FocusLost | Event::Paste(_))
             || crossterm::terminal::size().ok() != Some((cols, rows))) {
-            step = Step::Destination;
-            message = " 窗口已调整，请重新预览。";
+            step = if matches!(step, Step::Review(_)) { Step::Destination } else { Step::Ready };
+            message = " 预览已取消，请重新确认。";
+            continue;
+        }
+        if let Event::Paste(text) = &event {
+            if fits && matches!(step, Step::Destination) && output.len() + text.len() <= 4096 && !text.chars().any(char::is_control) {
+                output.push_str(text);
+            }
             continue;
         }
         let Event::Key(key) = event else { continue; };
         if key.kind != KeyEventKind::Press { continue; }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if ctrl && matches!(key.code, KeyCode::Char('c' | 'C')) { return Ok(()); }
+        if ctrl && matches!(key.code, KeyCode::Char('c' | 'C')) { return Ok(Link::Back); }
         if key.code == KeyCode::Esc {
             message = match step {
-                Step::Ready => return Ok(()),
+                Step::Ready => return Ok(Link::Back),
                 Step::Running(_) => " 已取消自测",
                 Step::Consent => " 已取消抓包",
                 Step::Destination | Step::Review(_) => " 已取消导出",
@@ -143,6 +198,14 @@ pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), St
         }
         if !fits { continue; }
         let approve = key.code == KeyCode::Char('y') && key.modifiers.is_empty();
+        if client.is_some() && matches!(step, Step::Ready) && key.modifiers.is_empty() {
+            match key.code {
+                KeyCode::Char('t') => return Ok(Link::Probe),
+                KeyCode::Char('r') => return Ok(Link::Rules),
+                KeyCode::Char('p') => { route = Some(String::new()); continue; }
+                _ => (),
+            }
+        }
         match step {
             Step::Destination => {
                 if key.code == KeyCode::Enter && !output.is_empty() {
@@ -168,22 +231,22 @@ pub(crate) fn run(mut draw: impl FnMut(&[(Ink, String)], usize) -> Result<(), St
             }
             Step::Ready | Step::Running(_) if key.code == KeyCode::Char('x') => {
                 report = None;
-                message = " 已清空自测结果与抓包";
+                message = if sample { " 已清空样例抓包" } else { " 已清空自测结果" };
                 step = Step::Ready;
             }
             Step::Ready if matches!(key.code, KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')) => {
                 fake_ip = !fake_ip;
                 report = None;
-                message = " 尚未测试，默认不抓包。";
+                message = if sample { " 仅本次授权，默认不抓包。" } else { " 隔离自测不抓包。" };
             }
             Step::Ready if key.code == KeyCode::Char('s') && pcap.is_some() => {
                 message = " 输入新文件路径（.pcap）。";
                 step = Step::Destination;
             }
-            Step::Ready if key.code == KeyCode::Char('c') => step = Step::Consent,
+            Step::Ready if sample && key.code == KeyCode::Char('c') => step = Step::Consent,
             Step::Ready | Step::Consent => {
-                let capture = matches!(step, Step::Consent);
-                let start = if capture { approve } else { key.code == KeyCode::Enter };
+                let capture = sample && matches!(step, Step::Consent);
+                let start = if sample { capture && approve } else { key.code == KeyCode::Enter };
                 if !start { continue; }
                 report = None;
                 step = match thread::Builder::new().spawn(move || test(fake_ip, capture)) {
