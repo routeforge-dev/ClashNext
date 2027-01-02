@@ -1,5 +1,7 @@
 mod capture;
 #[cfg(not(target_os = "ios"))]
+mod certificate_ui;
+#[cfg(not(target_os = "ios"))]
 mod conversion_ui;
 #[cfg(not(target_os = "ios"))]
 mod dns_lab_ui;

@@ -140,6 +140,8 @@ After ordinary merge and filtering, one to 32 ordered steps can `keep`, `remove`
 
 ### Local CA authorization and revocation
 
+`cn cui --certificate-dir DIR` and `cn tui --certificate-dir DIR` open an offline identity review for a dedicated absolute private directory. `r` reloads status. `n` reviews creation, `x` reviews revocation, and `y` confirms within 60 seconds. Esc or a resize cancels confirmation. A changed public fingerprint invalidates it. These controls neither install system trust nor authorize a host.
+
 `cn mitm revoke --state-dir DIR --expect-fingerprint SHA256` now requires the
 lowercase SHA-256 displayed by `cn mitm status --state-dir DIR`. An old review
 cannot revoke a replacement certificate. The CLI's public DER and PEM files are

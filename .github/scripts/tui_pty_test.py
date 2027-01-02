@@ -826,6 +826,47 @@ def check_batch(cn, args, denied_endpoint, source, port, started, closed):
         reload()
 
 
+def check_local_certificate(cn, root, subcmd):
+    """Disposable identity only; never install a root or enable interception."""
+    state = root / ('local-ca-' + subcmd)
+    panel = spawn_pty([cn, subcmd, '--certificate-dir', str(state)], cols=80, rows=24)
+    try:
+        def press(keys, marker):
+            if keys:
+                panel.send(keys)
+            return wait_screen(panel, marker, 80, 24, private=True)
+
+        press(None, '尚未创建本机证书')
+        press(b'n', 'y 确认创建')
+        press(b'\x1b', '已取消，未更改证书')
+        assert not state.exists()
+        press(b'n', 'y 确认创建')
+        press(b'y', '创建已回读')
+        def manage(action):
+            result = subprocess.run([cn, 'mitm', 'manage', '--state-dir', str(state)], input=json.dumps(action).encode(),
+                                    capture_output=True, timeout=TIMEOUT, check=True)
+            return json.loads(result.stdout)
+        first = manage({'op': 'status'})
+        assert first['key_protected'] and first['identity_valid']
+        screen = press(b'x', 'y 确认撤销')
+        label_cell(screen, first['fingerprint_sha256'])
+        assert manage({'op':'revoke', 'fingerprint_sha256':first['fingerprint_sha256']})['status'] == 'revoked'
+        next_cert = manage({'op':'init', 'revoked_sha256':first['fingerprint_sha256']})
+        assert next_cert['status'] == 'ready' and next_cert['fingerprint_sha256'] != first['fingerprint_sha256']
+        press(b'y', '确认失效，未更改证书')
+        assert manage({'op':'status'}) == next_cert
+        screen = press(b'x', 'y 确认撤销')
+        label_cell(screen, next_cert['fingerprint_sha256'])
+        press(b'y', '撤销已回读')
+        assert manage({'op':'status'})['status'] == 'revoked' and not (state / 'ca.key.der').exists()
+        assert not any(text in panel.output_text() for text in ('PRIVATE KEY', 'BEGIN CERTIFICATE', str(state)))
+        panel.send(b'\x1b')
+        assert panel.wait_exit() == 0
+    finally:
+        panel.close()
+    print(f'LOCAL_CERTIFICATE {subcmd}: no trust changes, cancel, fingerprint, conflict and revoke passed', flush=True)
+
+
 def check_source_review(cn, root, subcmd):
     state = root / ('source-' + subcmd)
     state.mkdir(mode=0o700)
@@ -1269,6 +1310,7 @@ rules:
             for subcmd in ("cui", "tui"):
                 check_document_tools(cn, Path(tmp), subcmd)
                 check_source_review(cn, Path(tmp), subcmd)
+                check_local_certificate(cn, Path(tmp), subcmd)
 
             # No controller: review only counts and file paths. A cancelled review
             # must not publish anything; changing the source cannot swap approved bytes.
