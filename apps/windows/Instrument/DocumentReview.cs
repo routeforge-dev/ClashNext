@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Forms = System.Windows.Forms;
 
 namespace ClashNext.Instrument;
@@ -14,6 +15,28 @@ public sealed partial class MainWindow
     private ContentDialog? documentDialog;
     private ReviewedDocument? documentReview;
     private bool pickingDocument;
+
+    private static Button? DialogButton(DependencyObject root, string text)
+    {
+        if (root is Button button && Equals(button.Content, text)) return button;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            if (DialogButton(VisualTreeHelper.GetChild(root, i), text) is { } match) return match;
+        return null;
+    }
+
+    // The default command uses AccentButtonStyle instead of CloseButtonStyle.
+    // Scope the replacement to this dialog before WinUI materializes its buttons.
+    private void StyleReviewActions(ContentDialog dialog)
+    {
+        var resources = dialog.Resources;
+        resources["AccentButtonStyle"] = dialog.CloseButtonStyle;
+        resources["AccentButtonForeground"] = Palette["InkBrush"];
+        resources["AccentButtonBackground"] = Palette["ChipBrush"];
+        resources["AccentButtonForegroundPointerOver"] = Palette["InkBrush"];
+        resources["AccentButtonBackgroundPointerOver"] = Palette["ChipBrush"];
+        resources["AccentButtonForegroundPressed"] = Palette["InkBrush"];
+        resources["AccentButtonBackgroundPressed"] = Palette["ChipBrush"];
+    }
 
     private void CloseDocumentReview()
     {
@@ -91,6 +114,7 @@ public sealed partial class MainWindow
             PrimaryButtonText = "另存…", PrimaryButtonStyle = ConsoleStyle("PrimaryButton"),
             CloseButtonText = "关闭", CloseButtonStyle = ConsoleStyle("CutButton"), DefaultButton = ContentDialogButton.Close
         };
+        StyleReviewActions(dialog);
         var expiry = new DispatcherTimer { Interval = ReviewedDocument.Lifetime };
         bool working = false;
         int generation = 0;

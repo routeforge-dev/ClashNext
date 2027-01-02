@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using ClashNext.Windows;
@@ -27,8 +28,8 @@ public sealed partial class MainWindow
         if (nodeDialog != null || quitting) return;
         var conversion = new NodeListConversion();
         var window = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        var from = new ComboBox { Header = "来源格式", HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = new[] { "URI 列表（含 Base64）", "Clash YAML", "Surge 节点列表", "sing-box JSON", "逐文件自动识别" }, SelectedIndex = 0 };
+        var from = RecipeChoice("来源格式", ["URI 列表（含 Base64）", "Clash YAML", "Surge 节点列表", "sing-box JSON",
+            "逐文件自动识别", "Quantumult X", "Loon"]);
         var to = new ComboBox { Header = "目标格式", HorizontalAlignment = HorizontalAlignment.Stretch,
             ItemsSource = new[] { "Clash YAML", "sing-box JSON", "URI 列表", "Surge 列表", "Surge Mac", "Loon",
                 "Quantumult X", "Surfboard", "Egern", "Shadowrocket", "Stash", "Clash.Meta / Mihomo", "JSON", "V2Ray / Base64" }, SelectedIndex = 0 };
@@ -150,18 +151,26 @@ public sealed partial class MainWindow
         add.Click += async (_, _) => await Run("正在选择本地文件…", async () =>
         {
             Reset("请选择 UTF-8 节点列表。");
-            var picker = new FileOpenPicker();
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, window);
-            picker.FileTypeFilter.Add("*");
-            var files = await picker.PickMultipleFilesAsync();
-            if (!Active()) return;
-            if (files.Count == 0) { Reset("已取消添加，请重新预览。"); return; }
+            IEnumerable<string> paths;
+            if (smoke) paths = smokeNodeFiles;
+            else
+            {
+                var picker = new FileOpenPicker();
+                WinRT.Interop.InitializeWithWindow.Initialize(picker, window);
+                picker.FileTypeFilter.Add("*");
+                var files = await picker.PickMultipleFilesAsync();
+                if (!Active()) return;
+                paths = files.Select(file => file.Path);
+            }
+            int before = conversion.Count;
             try
             {
-                foreach (var file in files) await conversion.AppendAsync(file.Path);
-                report.Text = $"已添加 {files.Count} 份列表。请核对顺序后预览。";
+                foreach (var path in paths) await conversion.AppendAsync(path);
+                int added = conversion.Count - before;
+                if (added == 0) { Reset("已取消添加，请重新预览。"); return; }
+                report.Text = $"已添加 {added} 份列表。请核对顺序后预览。";
             }
-            finally { if (Active()) ListSources(conversion.Count - 1); }
+            finally { if (Active() && conversion.Count != before) ListSources(conversion.Count - 1); }
         });
         dialog.PrimaryButtonClick += async (_, args) =>
         {
@@ -171,7 +180,7 @@ public sealed partial class MainWindow
                 Reset("正在本机预览…");
                 string source = from.SelectedIndex switch
                 {
-                    0 => "uri-list", 1 => "clash", 2 => "surge-list", 3 => "singbox", 4 => "auto",
+                    0 => "uri-list", 1 => "clash", 2 => "surge-list", 3 => "singbox", 4 => "auto", 5 => "qx", 6 => "loon",
                     _ => throw new InvalidOperationException()
                 };
                 var target = to.SelectedIndex switch

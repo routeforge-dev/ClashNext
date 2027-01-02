@@ -53,6 +53,7 @@ public sealed partial class MainWindow
             box.SelectionChanged += (_, _) => { if (box.SelectedIndex >= 0) Edit(edit(box.SelectedIndex)); };
             fields.Children.Add(box);
         }
+        void Hint(string text) => fields.Children.Add(new TextBlock { Text = text, Style = ConsoleStyle("Caption") });
         void Flag(string label, bool? value, Func<bool?, Step> edit, bool setting = false) =>
             Choice(label, setting ? ["不更改", "开启", "关闭"] : ["不限", "是", "否"],
                 value switch { true => 1, false => 2, _ => 0 }, index => edit(index == 0 ? null : index == 1));
@@ -60,9 +61,13 @@ public sealed partial class MainWindow
         switch (step.Op)
         {
             case "keep": case "remove": case "set":
-                fields.Children.Add(new TextBlock { Text = "至少选一个条件。填写的条件须同时满足。", Style = ConsoleStyle("Caption") });
+                Hint("至少选一个条件。填写的条件须同时满足。");
                 Text("名称正则", step.Name, v => step with { Name = v });
                 Text("协议标记（英文逗号分隔，如 SS,SOCKS5）", step.Protocols, v => step with { Protocols = v });
+                Text("地区代码（英文逗号分隔）", step.Regions, v => step with { Regions = v });
+                Hint($"{Step.RegionCodes}（不分大小写）\n仅匹配名称中唯一可辨的地区，不代表实际出口。");
+                Flag("端点格式有效", step.EndpointValid, v => step with { EndpointValid = v });
+                Hint("只检查 IP 地址或主机名和端口格式，不联网测试可达性。");
                 Text("最小端口（含）", step.MinPort, v => step with { MinPort = v });
                 Text("最大端口（含）", step.MaxPort, v => step with { MaxPort = v });
                 Text("来源序号（从 1 开始）", step.Source, v => step with { Source = v });
@@ -74,6 +79,14 @@ public sealed partial class MainWindow
                     Flag("设置 UDP", step.SetUdp, v => step with { SetUdp = v }, true);
                     Flag("设置 TFO", step.SetTfo, v => step with { SetTfo = v }, true);
                 }
+                break;
+            case "flag":
+                Choice("名称开头的旗帜", ["添加", "移除"], step.Remove ? 1 : 0, i => step with { Remove = i == 1 });
+                Hint("仅按名称中唯一可辨的地区处理，不重复添加，也不测量实际出口。");
+                break;
+            case "deduplicate":
+                Choice("保留节点", ["首个", "末个"], step.KeepLast ? 1 : 0, i => step with { KeepLast = i == 1 });
+                Hint("仅合并除名称外配置完全相同的节点。凭据、TLS 或前置代理不同的节点分别保留。");
                 break;
             case "prefix": case "suffix":
                 Text(step.Op == "prefix" ? "前缀文本" : "后缀文本", step.Text, v => step with { Text = v });

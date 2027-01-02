@@ -25,11 +25,13 @@ internal static class VerifyNodeLists
             await EditsAndCancellationConsumeReview(folder);
             await RefuseOverwriteAndPrivateErrors(folder);
             await RecipeRoundTrip(folder);
+            await DialectFiltersAndAliases(folder);
             await RecipeRefusals(folder);
         }
         finally { Directory.Delete(folder, recursive: true); }
         Console.WriteLine("node-lists: PASS redacted preview, confirmed readback, round-trip, edits, cancellation, overwrite refusal and private errors");
         Console.WriteLine("node-recipes: PASS private replay, ordered counts, edits, limits, step errors and no overwrite");
+        Console.WriteLine("node-filters: PASS strict sources, mixed replay, label hints, endpoint shape, flags, credential-safe aliases and stale approvals");
     }
 
     private static async Task PrivatePreviewAndConfirmedReadback(string folder)
@@ -191,6 +193,91 @@ internal static class VerifyNodeLists
         Require(session.StepCount == 0 && !session.RecipeEnabled, "close forgets draft");
     }
 
+    private static async Task DialectFiltersAndAliases(string folder)
+    {
+        string qx = Path.Combine(folder, "qx.list"), loon = Path.Combine(folder, "loon.list");
+        await File.WriteAllTextAsync(qx, "socks5=gate.test:1080,username=reader,password=fixture-one,tag=HK01\n" +
+            "socks5=gate.test:1080,username=reader,password=fixture-two,tag=HK02");
+        await File.WriteAllTextAsync(loon, "JP04=socks5,gate.test,1080,reader,\"fixture-one\"\n" +
+            "HK-JP=shadowsocks,other.test,443,aes-128-gcm,\"fixture-hidden\"\nUS05=http,unused.test,80");
+        var session = new NodeListConversion();
+        Task Preview(string from = "auto") => session.PreviewAsync(from, "singbox", "", "", false, false);
+        Task Stale() => session.ExportAsync(true, folder, "filters-stale");
+        foreach (var (file, format, wrong, expected) in new[] { (qx, "qx", "loon", 2), (loon, "loon", "qx", 3) })
+        {
+            await session.AppendAsync(file);
+            await Preview(format);
+            Require(session.Preview?.Nodes == expected, "explicit dialect input");
+            var error = await Refused(() => Preview(wrong));
+            Require(session.Preview == null && error.Contains("来源 1") && error.Contains("行 1") &&
+                !error.Contains(".test") && !error.Contains("fixture"), "manual dialect must not fall back to detection");
+            session.ClearSources();
+        }
+        string uri = Path.Combine(folder, "endpoint.list");
+        await File.WriteAllTextAsync(uri, "http://0.0.0.0:80#JP03");
+        await session.AppendAsync(qx);
+        await session.AppendAsync(loon);
+        await session.AppendAsync(uri);
+        foreach (var step in new NodeListConversion.Step[]
+        {
+            new("remove") { EndpointValid = false }, new("keep") { Regions = "hk, JP", EndpointValid = true },
+            new("deduplicate") { KeepLast = true }, new("flag"), new("flag"), new("flag") { Remove = true }
+        })
+        {
+            session.AddStep(step.Op);
+            session.EditStep(session.StepCount - 1, step);
+        }
+        await Preview();
+        var counts = session.Preview!;
+        Require(counts is { Sources: 3, Nodes: 2, Filtered: 3, Duplicates: 1 } && counts.Steps.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .SequenceEqual(new[]
+            {
+                "01  删除匹配项  /  6 → 5  /  增 0  删 1  改 0", "02  保留匹配项  /  5 → 3  /  增 0  删 2  改 0",
+                "03  按配置去重  /  3 → 2  /  增 0  删 1  改 0", "04  地区旗帜  /  2 → 2  /  增 0  删 0  改 2",
+                "05  地区旗帜  /  2 → 2  /  增 0  删 0  改 0", "06  地区旗帜  /  2 → 2  /  增 0  删 0  改 2"
+            }), "ambiguous labels, endpoint shape, aliases and idempotent flags");
+        await session.SaveRecipeAsync(folder, "filters");
+        await Refused(Stale);
+        string path = Path.Combine(folder, "filters.json");
+        var saved = await File.ReadAllTextAsync(path);
+        Require(!new[] { "reader", ".test", "fixture", "HK01", "JP04", "revision", folder }.Any((saved + counts).Contains),
+            "private filter review and recipe");
+        using var recipe = JsonDocument.Parse(saved);
+        var steps = recipe.RootElement.GetProperty("steps");
+        var when = steps[1].GetProperty("when");
+        Require(recipe.RootElement.GetProperty("version").GetInt32() == 1 && !steps[0].GetProperty("when").GetProperty("endpoint_valid").GetBoolean() &&
+            when.GetProperty("endpoint_valid").GetBoolean() && when.GetProperty("regions").EnumerateArray().Select(v => v.GetString()).SequenceEqual(new[] { "hk", "JP" }) &&
+            steps[2].GetProperty("keep_last").GetBoolean() && !steps[3].GetProperty("remove").GetBoolean() && steps[5].GetProperty("remove").GetBoolean(),
+            "versioned typed recipe fields");
+        session.ClearRecipe();
+        await session.LoadRecipeAsync(path);
+        await Preview();
+        Require(session.Preview == counts && session.StepAt(1).Regions == "hk,JP", "saved filters did not replay");
+        await session.ExportAsync(true, folder, "last");
+        using var last = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, "last.json")));
+        var nodes = last.RootElement.GetProperty("outbounds");
+        Require(nodes.GetArrayLength() == 2 && nodes[0].GetProperty("tag").GetString() == "HK02" && nodes[0].GetProperty("password").GetString() == "fixture-two" &&
+            nodes[1].GetProperty("tag").GetString() == "JP04" && nodes[1].GetProperty("password").GetString() == "fixture-one", "keep last must retain distinct credentials");
+        async Task Edit(int index, NodeListConversion.Step step)
+        {
+            await Preview();
+            session.EditStep(index, step);
+            await Refused(Stale);
+        }
+        await Edit(1, session.StepAt(1) with { Regions = "JP,HK" });
+        await Edit(1, session.StepAt(1) with { EndpointValid = null });
+        await Edit(2, session.StepAt(2) with { KeepLast = false });
+        await Edit(5, session.StepAt(5) with { Remove = false });
+        await Preview();
+        await session.ExportAsync(true, folder, "first");
+        using var first = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, "first.json")));
+        nodes = first.RootElement.GetProperty("outbounds");
+        const string flag = "\U0001F1ED\U0001F1F0 ";
+        Require(nodes.GetArrayLength() == 2 && nodes[0].GetProperty("tag").GetString() == flag + "HK01" &&
+            nodes[1].GetProperty("tag").GetString() == flag + "HK02" && !File.Exists(Path.Combine(folder, "filters-stale.json")),
+            "keep first, one flag per name and no stale publication");
+    }
+
     private static async Task RecipeRefusals(string folder)
     {
         var session = new NodeListConversion();
@@ -204,7 +291,9 @@ internal static class VerifyNodeLists
         foreach (var step in new NodeListConversion.Step[]
         {
             new("keep"), new("keep") { Source = "0" }, new("keep") { MinPort = "100", MaxPort = "80" },
-            new("keep") { MaxPort = "65536" }, new("keep") { Name = "[private" }, new("keep") { Name = "^missing$" }
+            new("keep") { MaxPort = "65536" }, new("keep") { Name = "[private" }, new("keep") { Name = "^missing$" },
+            new("keep") { Regions = "HK,,JP" }, new("keep") { Regions = "UK" }, new("keep") { Regions = "hk,private" },
+            new("keep") { Regions = string.Join(",", Enumerable.Repeat("HK", 33)) }
         })
         {
             session.EditStep(1, step);
@@ -219,6 +308,21 @@ internal static class VerifyNodeLists
         Require(session.Preview == null && refusal.Contains("第 1 步") && !refusal.Contains("private") && session.StepAt(0).Text == "private-", "reject unknown field without replacing draft");
         await File.WriteAllTextAsync(invalid, """{"version":1,"steps":[{"op":"priority","patterns":[null]}]}""");
         await Refused(() => session.LoadRecipeAsync(invalid));
+        foreach (var step in new[]
+        {
+            """{"op":"flag"}""", """{"op":"flag","remove":false,"when":{"endpoint_valid":true}}""",
+            """{"op":"deduplicate","keep_last":"false"}""", """{"op":"deduplicate","keep_last":false,"extra":true}""",
+            """{"op":"keep","when":{"regions":["HK,JP"]}}""", """{"op":"remove","when":{"regions":[],"endpoint_valid":false}}""",
+            """{"op":"set","when":{"endpoint_valid":true,"unknown":false},"udp":true}"""
+        })
+        {
+            await File.WriteAllTextAsync(invalid, "{\"version\":1,\"steps\":[" + step + "]}");
+            await Refused(() => session.LoadRecipeAsync(invalid));
+            Require(session.StepAt(0).Text == "private-" && session.Preview == null, "unsupported filters cannot replace the draft");
+        }
+        await File.WriteAllTextAsync(invalid, """{"version":1,"steps":[{"op":"deduplicate"}]}""");
+        await session.LoadRecipeAsync(invalid);
+        Require(session.StepAt(0) is { Op: "deduplicate", KeepLast: false }, "omitted keep_last keeps the first node");
         await File.WriteAllBytesAsync(invalid, new byte[65537]);
         await Refused(() => session.LoadRecipeAsync(invalid));
         await Refused(() => session.SaveRecipeAsync(folder, @"..\outside"));
