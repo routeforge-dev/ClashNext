@@ -201,7 +201,7 @@ internal class NodeRecipeFiles(root: File) {
                     if (!published) {
                         val reserved = Os.fstat(fd)
                         val current = Os.lstat(target.path)
-                        if (current.st_dev == reserved.st_dev && current.st_ino == reserved.st_ino) Os.unlink(target.path)
+                        if (current.st_dev == reserved.st_dev && current.st_ino == reserved.st_ino) Os.remove(target.path)
                     }
                 } finally { Os.close(fd) }
             }
