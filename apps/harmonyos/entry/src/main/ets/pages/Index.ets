@@ -35,7 +35,8 @@ import taskpool from '@ohos.taskpool';
 import systemDateTime from '@ohos.systemDateTime';
 import { backupWorker, certificateWorker, PrivateSyncFiles, readBackupWorker, remoteModuleWorker, rewriteWorker,
   PreferenceFile, preferenceSyncWorker, readPreferenceWorker, syncWorker, writeBackupWorker,
-  dnsLabWorker, measurementWorker, networkWorker, nodeListWorker, readNodesWorker, tunCaptureWorker, writeNewFileWorker } from '../ProfileSync';
+  dnsLabWorker, measurementWorker, networkWorker, nodeListWorker, nodeRecipeWorker, readNodesWorker, tunCaptureWorker,
+  writeNewFileWorker } from '../ProfileSync';
 import { MEASUREMENT_PAGE, measurementLabel, MeasurementRow, Measurements, MeasurementView } from '../Measurements';
 import { CloudInput, CloudReview, PreferenceCloud, SyncTarget } from '../PreferenceCloud';
 import { BackupDocuments, BackupReview, BackupSource, PreferenceDocuments, PreferenceReview } from '../BackupDocuments';
@@ -45,7 +46,7 @@ import { PROBE_NOTICE, ProbeConsent, START_PROBES, STOP_PROBES } from '../Health
 import { guardAction, guardOperation, NetworkReview } from '../NetworkControls';
 import { SubscriptionRow, Subscriptions } from '../Subscriptions';
 import { PrivateSubscriptions, SubscriptionDownload } from '../SubscriptionIO';
-import { NodeInput, NodeLists, NodeOptions, NodeReply } from '../NodeLists';
+import { NodeInput, NodeLists, NodeOptions, NodeReply, RecipeDraft, RECIPE_LABELS, RECIPE_OPS, recipeFilename } from '../NodeLists';
 
 interface PreferenceContext {
   source: BackupSource | undefined;
@@ -929,6 +930,10 @@ const LIST_SOURCES: ListFormat[] = [
   { value: '逐文件自动识别', code: 'auto' }
 ];
 const LIST_TARGETS: ListFormat[] = [LIST_SOURCES[1], LIST_SOURCES[3], { value: 'URI 列表', code: 'uri-list' }, LIST_SOURCES[2]];
+const STEP_CHOICES = RECIPE_LABELS.map((label: string): SelectOption => { return { value: label }; });
+const MATCH_CHOICES: SelectOption[] = [{ value: '不限' }, { value: '是' }, { value: '否' }];
+const SET_CHOICES: SelectOption[] = [{ value: '不修改' }, { value: '开启' }, { value: '关闭' }];
+const SORT_CHOICES: SelectOption[] = [{ value: '名称' }, { value: '协议' }, { value: '端口' }, { value: '来源顺序' }];
 
 @Component
 struct NodeConverter {
@@ -936,6 +941,16 @@ struct NodeConverter {
   @Prop @Watch('inactive') hiddenEpoch: number = 0;
   @StorageLink('backupBlur') @Watch('inactive') blurEpoch: number = 0;
   @State @Watch('invalidate') options: NodeOptions = new NodeOptions();
+  @State recipeOpen: boolean = false;
+  @State recipeName: string = '';
+  @State recipeNotice: string = '';
+  @State revealFields: boolean = false;
+  @State operation: number = 0;
+  @State stepIndex: number = 0;
+  @State priorityIndex: number = 0;
+  @State stepChoices: SelectOption[] = [];
+  @State priorityChoices: SelectOption[] = [];
+  @State draft: RecipeDraft = new RecipeDraft('keep');
   @State sizes: number[] = [];
   @State summary: string = '';
   @State notice: string = '';
@@ -975,7 +990,75 @@ struct NodeConverter {
     this.notice = '';
   }
 
+  private refreshSteps(index: number): void {
+    this.editRecipe();
+    this.stepChoices = this.options.steps.map((step: RecipeDraft, i: number): SelectOption => {
+      return { value: `${i + 1} / ${RECIPE_LABELS[RECIPE_OPS.indexOf(step.op)]}` };
+    });
+    this.selectStep(index);
+  }
+
+  private selectStep(index: number): void {
+    this.stepIndex = index;
+    this.draft = this.options.steps[index] ?? new RecipeDraft('keep');
+    this.selectPriority(0);
+    this.revealFields = false;
+    this.recipeNotice = '';
+  }
+
+  private selectPriority(index: number): void {
+    this.priorityIndex = index;
+    if (this.draft.op === 'priority' && this.priorityChoices.length !== this.draft.patterns.length) {
+      this.priorityChoices = this.draft.patterns.map((pattern: string, i: number): SelectOption => {
+        return { value: `第 ${i + 1} 条` };
+      });
+    }
+  }
+
+  private editRecipe(): void {
+    // ArkUI's watch on options does not observe nested draft fields.
+    this.invalidate();
+    this.recipeNotice = '';
+  }
+
+  private async recipeFile(save: boolean): Promise<void> {
+    if (this.busy || this.closed) return;
+    this.editRecipe();
+    try {
+      recipeFilename(this.recipeName);
+    } catch {
+      this.recipeNotice = '名称限 1–40 个汉字、字母、数字、短横线或下划线。';
+      return;
+    }
+    if (save) {
+      this.recipeNotice = this.options.recipeIssue();
+      if (this.recipeNotice) return;
+    }
+    this.busy = true;
+    try {
+      const context = getContext(this) as common.UIAbilityContext;
+      const task = new taskpool.Task(nodeRecipeWorker, context.filesDir, this.recipeName,
+        save ? this.options.recipeDocument() : '');
+      this.writing = task;
+      const text = await taskpool.execute(task) as string;
+      if (this.closed) return;
+      if (save) {
+        this.recipeNotice = '已在本机新建处理链。请预览以核对正则和转换结果。';
+      } else {
+        const issue = this.options.loadRecipe(text);
+        if (!issue) this.refreshSteps(0);
+        this.recipeNotice = issue || '已载入并启用。请预览当前列表以回放。';
+      }
+    } catch {
+      if (!this.closed) this.recipeNotice = save ? '未能新建，请检查名称是否已存在或空间是否足够。' : '未能载入，请检查本机名称和文件大小。';
+    } finally {
+      this.writing = undefined;
+      if (!this.closed) this.busy = false;
+    }
+  }
+
   private async pick(folder: boolean): Promise<string> {
+    this.revealFields = false;
     this.picking = true;
     try {
       const chooser = new picker.DocumentViewPicker(getContext(this) as common.UIAbilityContext);
@@ -1010,6 +1093,7 @@ struct NodeConverter {
 
   private async run(confirm: boolean): Promise<void> {
     if (this.busy || this.closed) return;
+    this.revealFields = false;
     this.busy = true;
     this.summary = '';
     this.notice = confirm ? '请选择本地文件夹。' : '正在本机预览…';
@@ -1030,6 +1114,154 @@ struct NodeConverter {
     } finally {
       this.writing = undefined;
       if (!this.closed) this.busy = false;
+    }
+  }
+
+  @Builder
+  recipeField(label: string, value: () => string, limit: number, update: (value: string) => void) {
+    Column({ space: 4 }) {
+      Detail({ value: label })
+      TextInput({ text: value() }).fieldStyle().type(InputType.Password).showPasswordIcon(false)
+        .maxLength(limit).enableAutoFill(false).copyOption(CopyOptions.None).accessibilityText(label)
+        .enabled(!this.busy).onChange((next: string) => {
+          this.editRecipe();
+          update(next);
+        })
+      if (this.revealFields && value()) {
+        Text(value()).fontFamily(CODE).fontSize(14).fontColor($r('app.color.ink')).width('100%')
+          .wordBreak(WordBreak.BREAK_ALL).privacySensitive(true)
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  recipeChoice(label: string, choices: () => SelectOption[], index: () => number, update: (next: number) => void) {
+    Row({ space: 8 }) {
+      Text(label).fontFamily(BODY).fontSize(14).fontColor($r('app.color.secondary')).layoutWeight(1)
+      Select(choices()).menuStyle().selected(index()).value(choices()[index()].value)
+        .layoutWeight(2).height(48).borderRadius(0).backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
+        .accessibilityText(label + '，' + choices()[index()].value).enabled(!this.busy).onSelect((next: number) => update(next))
+    }.width('100%')
+  }
+
+  @Builder
+  recipeConditions() {
+    Detail({ value: '至少填写一项，所有条件须同时满足。协议可多选，端口含边界。' })
+    this.recipeField('名称正则', () => this.draft.name, 1024, (v: string) => { this.draft.name = v; })
+    this.recipeField('协议标记（如 SS, SOCKS5）', () => this.draft.protocols, 8256, (v: string) => { this.draft.protocols = v; })
+    this.recipeField('起始端口', () => this.draft.minPort, 5, (v: string) => { this.draft.minPort = v; })
+    this.recipeField('结束端口', () => this.draft.maxPort, 5, (v: string) => { this.draft.maxPort = v; })
+    this.recipeField('来源列表编号（从 1 开始）', () => this.draft.source, 16, (v: string) => { this.draft.source = v; })
+    this.recipeChoice('IPv6 地址', () => MATCH_CHOICES, () => this.draft.ipv6, (v: number) => { this.editRecipe(); this.draft.ipv6 = v; })
+    this.recipeChoice('启用 TLS', () => MATCH_CHOICES, () => this.draft.tls, (v: number) => { this.editRecipe(); this.draft.tls = v; })
+    this.recipeChoice('启用 UDP', () => MATCH_CHOICES, () => this.draft.udp, (v: number) => { this.editRecipe(); this.draft.udp = v; })
+    if (this.draft.op === 'set') {
+      Divider().color($r('app.color.edge'))
+      Detail({ value: '匹配后的新状态' })
+      this.recipeChoice('设置 UDP', () => SET_CHOICES, () => this.draft.setUdp, (v: number) => { this.editRecipe(); this.draft.setUdp = v; })
+      this.recipeChoice('设置 TFO', () => SET_CHOICES, () => this.draft.setTfo, (v: number) => { this.editRecipe(); this.draft.setTfo = v; })
+    }
+  }
+
+  @Builder
+  recipePriority() {
+    Detail({ value: '按第一条命中的正则排序，未命中的节点放在最后。' })
+    this.recipeChoice('优先顺序', () => this.priorityChoices, () => this.priorityIndex, (i: number) => this.selectPriority(i))
+    this.recipeField('名称正则', () => this.draft.patterns[this.priorityIndex], 1024, (v: string) => {
+      const next = this.draft.patterns.slice();
+      next[this.priorityIndex] = v;
+      this.draft.patterns = next;
+    })
+    Row({ space: 8 }) {
+      EfAction({ label: '追加正则', actionEnabled: !this.busy && this.draft.patterns.length < 16, onPress: () => {
+        this.editRecipe();
+        this.draft.patterns = this.draft.patterns.concat('');
+        this.selectPriority(this.draft.patterns.length - 1);
+      } }).layoutWeight(1)
+      EfAction({ label: '移除正则', actionEnabled: !this.busy && this.draft.patterns.length > 1, onPress: () => {
+        this.editRecipe();
+        const next = this.draft.patterns.slice();
+        next.splice(this.priorityIndex, 1);
+        this.draft.patterns = next;
+        this.selectPriority(Math.min(this.priorityIndex, next.length - 1));
+      } }).layoutWeight(1)
+    }.width('100%')
+  }
+
+  @Builder
+  recipeStep() {
+    this.recipeChoice('编辑步骤', () => this.stepChoices, () => this.stepIndex, (i: number) => this.selectStep(i))
+    Row({ space: 6 }) {
+      EfAction({ label: '上移', actionEnabled: !this.busy && this.stepIndex > 0, onPress: () => {
+        this.options.moveStep(this.stepIndex, this.stepIndex - 1);
+        this.refreshSteps(this.stepIndex - 1);
+      } }).layoutWeight(1)
+      EfAction({ label: '下移', actionEnabled: !this.busy && this.stepIndex + 1 < this.options.steps.length, onPress: () => {
+        this.options.moveStep(this.stepIndex, this.stepIndex + 1);
+        this.refreshSteps(this.stepIndex + 1);
+      } }).layoutWeight(1)
+      EfAction({ label: '移除', actionEnabled: !this.busy, onPress: () => {
+        this.options.removeStep(this.stepIndex);
+        this.refreshSteps(Math.max(0, Math.min(this.stepIndex, this.options.steps.length - 1)));
+      } }).layoutWeight(1)
+    }.width('100%')
+    if (this.draft.op === 'keep' || this.draft.op === 'remove' || this.draft.op === 'set') {
+      this.recipeConditions()
+    } else if (this.draft.op === 'priority') {
+      this.recipePriority()
+    } else if (this.draft.op === 'sort') {
+      this.recipeChoice('排序依据', () => SORT_CHOICES, () => this.draft.sortKey, (v: number) => { this.editRecipe(); this.draft.sortKey = v; })
+      EfAction({ label: this.draft.descending ? '方向：降序' : '方向：升序', actionEnabled: !this.busy, onPress: () => {
+        this.editRecipe();
+        this.draft.descending = !this.draft.descending;
+      } })
+    } else if (this.draft.op === 'rename') {
+      this.recipeField('名称正则', () => this.draft.pattern, 1024, (v: string) => { this.draft.pattern = v; })
+      this.recipeField('替换为（字面文字，可留空删除匹配）', () => this.draft.text, 256, (v: string) => { this.draft.text = v; })
+    } else {
+      this.recipeField('要添加的文字', () => this.draft.text, 256, (v: string) => { this.draft.text = v; })
+    }
+    if (this.draft.issue()) { Detail({ value: `第 ${this.stepIndex + 1} 步 / ${this.draft.issue()}` }) }
+  }
+
+  @Builder
+  recipePanel() {
+    EfAction({ label: `处理链 / ${this.options.useRecipe ? '启用' : '停用'} / ${this.options.steps.length} 步`,
+      selected: this.recipeOpen, actionEnabled: !this.busy, onPress: () => {
+        this.recipeOpen = !this.recipeOpen;
+        this.revealFields = false;
+      } }).id('node-recipe')
+    if (this.recipeOpen) {
+      SectionTitle({ title: `本机处理链　${this.options.steps.length} / 32`, label: 'PROCESSING STEPS', category: 'NODES' })
+      Detail({ value: '合并、筛选后按步骤执行。添加或载入即启用，只按链内指定的顺序排序。预览时在本机校验正则。' })
+      EfAction({ label: this.revealFields ? '隐藏私有文字' : '显示私有文字', selected: this.revealFields,
+        actionEnabled: !this.busy, onPress: () => { this.revealFields = !this.revealFields; } })
+      this.recipeChoice('内置操作', () => STEP_CHOICES, () => this.operation, (i: number) => { this.operation = i; })
+      EfAction({ label: '添加步骤', actionEnabled: !this.busy && this.options.steps.length < 32, onPress: () => {
+        this.options.addStep(RECIPE_OPS[this.operation]);
+        this.refreshSteps(this.options.steps.length - 1);
+      } }).id('node-recipe-add')
+      if (this.options.steps.length) {
+        this.recipeStep()
+        Row({ space: 8 }) {
+          EfAction({ label: this.options.useRecipe ? '停用处理链' : '启用处理链', actionEnabled: !this.busy,
+            onPress: () => { this.options.useRecipe = !this.options.useRecipe; } }).layoutWeight(1)
+          EfAction({ label: '清空步骤', actionEnabled: !this.busy, onPress: () => {
+            this.options.clearRecipe();
+            this.refreshSteps(0);
+          } }).layoutWeight(1)
+        }.width('100%')
+      }
+      Divider().color($r('app.color.edge'))
+      Detail({ value: '只保存步骤，不保存列表。应用私有目录内明文存储，最多 64 KiB。新建不覆盖，按名称载入会替换当前步骤。' })
+      this.recipeField('本机处理链名称', () => this.recipeName, 40, (v: string) => { this.recipeName = v; })
+      Row({ space: 8 }) {
+        EfAction({ label: '保存为新链', actionEnabled: !this.busy && !!this.recipeName && !!this.options.steps.length,
+          onPress: () => { this.recipeFile(true); } }).id('node-recipe-save').layoutWeight(1)
+        EfAction({ label: '载入处理链', actionEnabled: !this.busy && !!this.recipeName,
+          onPress: () => { this.recipeFile(false); } }).id('node-recipe-load').layoutWeight(1)
+      }.width('100%')
+      if (this.recipeNotice) { Detail({ value: this.recipeNotice }) }
     }
   }
 
@@ -1090,8 +1322,11 @@ struct NodeConverter {
       TextInput({ text: this.options.exclude, placeholder: '排除名称（正则，可选）' }).fieldStyle()
         .enableAutoFill(false).copyOption(CopyOptions.None).accessibilityText('排除名称正则表达式，可选')
         .enabled(!this.busy).onChange((value: string) => { this.options.exclude = value; })
-      EfAction({ label: this.options.sort ? '按名称排序：开' : '按名称排序：关', selected: this.options.sort,
-        actionEnabled: !this.busy, onPress: () => { this.options.sort = !this.options.sort; } })
+      this.recipePanel()
+      if (!this.options.useRecipe) {
+        EfAction({ label: this.options.sort ? '按名称排序：开' : '按名称排序：关', selected: this.options.sort,
+          actionEnabled: !this.busy, onPress: () => { this.options.sort = !this.options.sort; } })
+      }
       EfAction({ label: this.options.deduplicate ? '相同节点去重：开' : '相同节点去重：关', selected: this.options.deduplicate,
         actionEnabled: !this.busy, onPress: () => { this.options.deduplicate = !this.options.deduplicate; } })
       Detail({ value: this.options.to === 'surge-list' ? '新文件名（自动添加 .list）' :
@@ -1104,6 +1339,14 @@ struct NodeConverter {
       if (this.summary) {
         SectionTitle({ title: '转换预览', label: 'PREVIEW', category: 'NODES' })
         Text(this.summary).fontFamily(DISPLAY).fontSize(16).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        if (this.options.useRecipe) {
+          Column({ space: 8 }) {
+            ForEach(this.lists.stepSummary(), (line: string) => {
+              Text(line).fontFamily(DISPLAY).fontSize(14).fontColor($r('app.color.ink')).width('100%')
+              Divider().color($r('app.color.edge'))
+            }, (line: string): string => line)
+          }.width('100%').id('node-recipe-review')
+        }
         Detail({ value: '新文件包含明文凭据。请选择安全的本地文件夹，不会覆盖原文件或同名文件。' })
         EfAction({ label: '确认明文导出并选择文件夹', primary: true, onPress: () => { this.run(true); } })
         EfAction({ label: '取消预览', onPress: () => this.invalidate() })

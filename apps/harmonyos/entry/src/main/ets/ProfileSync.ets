@@ -8,7 +8,38 @@ import core from 'libclashnext.so';
 import { decodeText, encodeText, hashText, moduleProfile, readBoundedFile, readProfile, replaceFile, revisionOf } from './Profile';
 import { SyncFiles, syncStatus } from './SyncSlot';
 import { reviewRewrites } from './SourceEdit';
-import { NodeInput, NodeReply } from './NodeLists';
+import { NodeInput, NodeReply, RECIPE_LIMIT, recipeFilename } from './NodeLists';
+
+// Recipe names never address picker, subscription or distributed storage.
+@Concurrent
+export function nodeRecipeWorker(dir: string, name: string, document: string): string {
+  const filename = recipeFilename(name);
+  if (!fs.lstatSync(dir).isDirectory() || taskpool.Task.isCanceled()) throw new Error('invalid directory');
+  if (!document) {
+    const path = dir + '/' + filename;
+    if (!fs.lstatSync(path).isFile()) throw new Error('invalid recipe');
+    const data = readProfile(path, RECIPE_LIMIT);
+    try {
+      return decodeText(data);
+    } finally {
+      new Uint8Array(data).fill(0);
+    }
+  }
+  const data = encodeText(document);
+  try {
+    if (data.byteLength > RECIPE_LIMIT) throw new Error('invalid size');
+    const folder = fs.openSync(dir, fs.OpenMode.READ_ONLY);
+    try {
+      if (taskpool.Task.isCanceled()) throw new Error('cancelled');
+      core.publishNodes(folder.fd, filename, data);
+      return '';
+    } finally {
+      fs.closeSync(folder);
+    }
+  } finally {
+    new Uint8Array(data).fill(0);
+  }
+}
 
 @Concurrent
 export function readNodesWorker(uri: string, limit: number): NodeInput {
