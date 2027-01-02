@@ -513,6 +513,37 @@ pub struct RouteTraceV2 {
     pub error: Option<ContractErrorV2>,
 }
 
+/// A route decision is not a measured hop path. Only a connection-backed
+/// query is an observation; a trace against live policy is still a prediction.
+pub fn redacted_route(doc: &Value, live: bool, observed: bool) -> Option<Value> {
+    if doc["status"] != "ok" || !doc["error"].is_null()
+        || doc["origin"] != if live { "live_runtime" } else { "offline_profile" }
+        || doc["input"]["connection_id"].as_u64().is_some() != observed || (observed && !live) { return None; }
+    let source = if observed { "connection" } else if live { "runtime_policy" } else { "offline_profile" };
+    let mode = match doc["mode"].as_str()? {
+        m @ ("direct" | "global" | "rule") => m,
+        _ => return None,
+    };
+    let rule = &doc["rule_step"];
+    let status = match rule["status"].as_str()? {
+        r @ ("matched" | "bypassed_by_mode" | "needs_address" | "no_match") => r,
+        _ => return None,
+    };
+    let action = match doc["final_action"].as_str() {
+        Some(a @ ("direct" | "proxy" | "reject" | "reject_drop")) => Some(a),
+        None if doc["final_action"].is_null() && matches!(status, "needs_address" | "no_match") => None,
+        _ => return None,
+    };
+    let rule_kind = rule["kind"].as_str().and_then(|s| {
+        let kind: cn_ir::model::RuleType = serde_json::from_value(Value::String(s.to_owned())).ok()?;
+        Some(rule_type_slug(kind))
+    });
+    Some(json!({"schema_version":1, "kind":"route", "source":source, "mode":mode,
+        "rule_status":status, "rule_index":rule["rule_index"].as_u64(), "rule_kind":rule_kind,
+        "group_hops":doc["group_hops"].as_array()?.len(), "outbound_hops":doc["outbound_chain"].as_array()?.len(),
+        "action":action}))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeDiffEntryV2 {
     pub name: String,
