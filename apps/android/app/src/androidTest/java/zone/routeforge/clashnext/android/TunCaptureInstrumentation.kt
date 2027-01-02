@@ -50,10 +50,11 @@ private fun verifySaved(bytes: ByteArray) {
     check(bytes.size == 40 + 28 && (0 until 28).all { bytes[40 + it] == packet[it] })
 }
 
-private fun Instrumentation.exerciseHeaderForm(handle: Long) {
-    val automation = checkNotNull(uiAutomation)
-    val activity = startActivitySync(mainScreen(targetContext))
-    fun find(node: AccessibilityNodeInfo?, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+internal class InspectorWindow(private val host: Instrumentation) : AutoCloseable {
+    val automation = checkNotNull(host.uiAutomation)
+    private val activity = host.startActivitySync(mainScreen(host.targetContext))
+    override fun close() = host.runOnMainSync { activity.finish() }
+    private fun find(node: AccessibilityNodeInfo?, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
         if (node == null) return null
         if (node.isVisibleToUser && match(node)) return node
         for (i in 0 until node.childCount) find(node.getChild(i), match)?.let { return it }
@@ -64,31 +65,51 @@ private fun Instrumentation.exerciseHeaderForm(handle: Long) {
         do {
             if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
             val root = automation.rootInActiveWindow
-            if (root?.packageName == targetContext.packageName) find(root, match)?.let { return it }
+            if (root?.packageName == host.targetContext.packageName) find(root, match)?.let { return it }
             SystemClock.sleep(60)
         } while (SystemClock.uptimeMillis() < deadline)
-        error("Missing protected capture control")
+        error("Missing inspector control")
+    }
+    // The consent paragraph expands the scrollable Test page. Move only the
+    // viewport, never reissue a click, and never log its protected hierarchy.
+    fun revealProbeText(label: String) {
+        val matches: (AccessibilityNodeInfo) -> Boolean = {
+            it.text?.contains(label) == true || it.contentDescription?.toString() == label
+        }
+        val scroll = await { matches(it) || it.isScrollable && !it.isEditable }
+        if (matches(scroll)) return
+        if (find(scroll, matches) == null) {
+            check(scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
+        }
+        await(matches)
+    }
+    fun clickProbe(label: String) {
+        revealProbeText(label)
+        click(label)
     }
     fun click(label: String) {
         val node = await { it.contentDescription?.toString() == label || it.text?.toString() == label }
         val action = generateSequence(node) { it.parent }.first { it.isClickable }
         check(action.isEnabled && action.performAction(AccessibilityNodeInfo.ACTION_CLICK))
     }
-    fun fill() {
-        // Set text in-process. Never dump the hierarchy or put a filter in a shell command.
-        for (value in listOf(PEER, PORT.toString())) {
-            val field = await { it.isEditable && it.text?.toString() != PEER }
-            check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
-            }))
-            await { it.isEditable && it.text?.toString() == value }
+}
+
+private fun Instrumentation.exerciseHeaderForm(handle: Long) = InspectorWindow(this).use { window ->
+    with(window) {
+        fun fill() {
+            // Set text in-process. Never dump the hierarchy or put a filter in a shell command.
+            for (value in listOf(PEER, PORT.toString())) {
+                val field = await { it.isEditable && it.text?.toString() != PEER }
+                check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+                }))
+                await { it.isEditable && it.text?.toString() == value }
+            }
+            click("协议 / UDP")
+            await { it.contentDescription?.toString() == "协议 / UDP" && (it.isChecked || it.isSelected) }
+            click("核对抓包范围")
+            await { it.text?.startsWith("确认仅本次抓包") == true }
         }
-        click("协议 / UDP")
-        await { it.contentDescription?.toString() == "协议 / UDP" && (it.isChecked || it.isSelected) }
-        click("核对抓包范围")
-        await { it.text?.startsWith("确认仅本次抓包") == true }
-    }
-    try {
         click("工具")
         click("抓包")
         click("打开当前抓包")
@@ -114,7 +135,7 @@ private fun Instrumentation.exerciseHeaderForm(handle: Long) {
         click("清除抓包")
         await { it.isEditable }
         click("关闭抓包")
-    } finally { runOnMainSync { activity.finish() } }
+    }
 }
 
 internal fun Instrumentation.exerciseTunCapture() = runBlocking {

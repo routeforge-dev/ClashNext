@@ -241,20 +241,26 @@ internal fun Modifier.hatch(ink: Color) = drawBehind {
     }
 }
 
-@Composable internal fun BrandBar(tools: () -> Unit, settings: () -> Unit) {
+@Composable internal fun BrandBar(network: () -> Unit, tools: () -> Unit, settings: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().background(colors.inverseSurface)) {
-        Row(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .fillMaxWidth().padding(start = 16.dp, end = 12.dp).heightIn(min = 52.dp),
-            horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(29.dp).signalPlate().clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
-                Text("C", color = CommandInk, style = FigureStyle.copy(fontSize = with(LocalDensity.current) { 15.dp.toSp() }))
+        BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .fillMaxWidth().padding(start = 16.dp, end = 12.dp)) {
+            val showName = maxWidth >= 468.dp
+            Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(29.dp).signalPlate().clearAndSetSemantics { if (!showName) contentDescription = "ClashNext" },
+                    contentAlignment = Alignment.Center) {
+                    Text("C", color = CommandInk, style = FigureStyle.copy(fontSize = with(LocalDensity.current) { 15.dp.toSp() }))
+                }
+                if (showName) Text("CLASHNEXT", Modifier.weight(1f).clearAndSetSemantics { contentDescription = "ClashNext" },
+                    color = CommandText, fontFamily = BrandFace, fontWeight = FontWeight.ExtraBold,
+                    fontSize = with(LocalDensity.current) { 14.dp.toSp() }, letterSpacing = 1.sp)
+                Pill("网络增强", if (showName) Modifier.width(124.dp) else Modifier.weight(1.4f), small = true, onClick = network)
+                val shortcut = if (showName) Modifier.width(84.dp) else Modifier.weight(1f)
+                Pill("工具", shortcut, small = true, onClick = tools)
+                Pill("设置", shortcut, small = true, onClick = settings)
             }
-            Text("CLASHNEXT", Modifier.weight(1f).clearAndSetSemantics { contentDescription = "ClashNext" },
-                color = CommandText, fontFamily = BrandFace, fontWeight = FontWeight.ExtraBold,
-                fontSize = with(LocalDensity.current) { 14.dp.toSp() }, letterSpacing = 1.sp)
-            Pill("工具", Modifier.width(84.dp), small = true, onClick = tools)
-            Pill("设置", Modifier.width(84.dp), small = true, onClick = settings)
         }
         Row(Modifier.fillMaxWidth().height(3.dp)) {
             Spacer(Modifier.weight(1f).fillMaxHeight().background(Color(0xFFFF00F0)))

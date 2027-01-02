@@ -56,7 +56,7 @@ internal object NativeProfile {
     external fun snapshot(handle: Long): ByteArray?
     external fun setRequestCapture(handle: Long, enabled: Boolean): Int
     external fun historyDir(handle: Long, local: Boolean, directory: ByteArray): Int
-    external fun healthProbes(handle: Long, local: Boolean, enabled: Boolean): Int
+    external fun network(handle: Long, local: Boolean, request: ByteArray): ByteArray?
     external fun tunCapture(handle: Long, request: ByteArray): ByteArray?
     external fun dnsLab(fakeIp: Boolean, capture: Boolean): ByteArray?
     external fun dnsQuery(handle: Long, name: ByteArray, kind: Int): ByteArray?
@@ -797,7 +797,7 @@ internal class ProfileInspector internal constructor(application: Application, p
                     pending = cmd
                     note = when (cmd) {
                         is Command.Capture -> session.applyCapture(cmd)
-                        is Command.Probes -> session.applyProbes(cmd)
+                        is Command.Network -> session.applyNetwork(cmd)
                         is Command.Mode -> modeNote(NativeProfile.localMode(handle, cmd.index))
                         is Command.Select -> if (NativeProfile.localSelect(handle, cmd.group.encodeToByteArray(),
                             cmd.member.encodeToByteArray()) == 0) "" else "策略组切换失败"

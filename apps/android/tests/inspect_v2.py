@@ -1246,8 +1246,51 @@ def exercise_request_capture():
     print('daily traffic UI: two live policy arcs verified in both palettes after request history was cleared', flush=True)
 
 
+def exercise_network_controls(scope):
+    fixture.click('网络增强')
+    fixture.app('接管方式')
+    fixture.app('内核故障阻断 / 未开启')
+    fixture.app('嗅探与覆写')
+    fixture.app('当前嗅探 / 关闭')
+    fixture.app('当前 DNS / Fake-IP')
+    fixture.app('下次连接 / 开关 跟随订阅 │ 模式 跟随订阅')
+    fixture.click('开启故障阻断')
+    fixture.app('仅本次' + scope + '连接 / 开启故障阻断')
+    fixture.click('取消')
+    fixture.app('内核故障阻断 / 未开启')
+    fixture.click('开启故障阻断')
+    fixture.click('确认开启故障阻断')
+    fixture.app('内核故障阻断 / 已开启，尚未阻断')
+    fixture.click('关闭故障阻断')
+    fixture.click('确认关闭故障阻断')
+    fixture.app('内核故障阻断 / 未开启')
+    if scope == '本地端口':
+        fixture.click('Redir-Host', scroll=True)
+        fixture.click('返回首页')
+        fixture.click('网络增强')
+        fixture.app('当前 DNS / Fake-IP')
+        fixture.app('下次连接 / 开关 跟随订阅 │ 模式 Redir-Host')
+        fixture.app('DNS 设置待重启连接。')
+        # Restore inheritance through the same editor. Do not change any of the other switches.
+        mode = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == 'Redir-Host',
+                            'saved mode', scroll=True)
+        top = int(re.findall(r'\d+', mode.get('bounds'))[1])
+        choice = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '跟随订阅'
+                              and abs(int(re.findall(r'\d+', n.get('bounds'))[1]) - top) < 12, 'DNS mode inheritance')
+        fixture.tap(choice)
+        fixture.click('返回首页')
+        fixture.click('网络增强')
+        fixture.app('下次连接 / 开关 跟随订阅 │ 模式 跟随订阅')
+        if any('DNS 设置待重启连接' in fixture.label(n) for n in fixture.tree()):
+            raise RuntimeError('Restoring inheritance left a stale DNS restart notice')
+    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    fixture.app('便携终端')
+    print('Network controls UI: ' + scope + ' direct entry, DNS and sniff readback, cancel, arm and disarm verified', flush=True)
+
+
 def exercise_dns(scope):
     fixture.click('首页')
+    exercise_network_controls(scope)
     fixture.click('工具')
     fixture.click('抓包')
     fixture.app('当前 TUN 抓包')
@@ -1695,6 +1738,13 @@ def exercise_breakpoint():
 def exercise_dns_lab():
     # Only the public entry is captured. The protected dialog is checked through
     # controls on the empty, offline installation. Do not retain its UI dump.
+    fixture.click('网络增强')
+    fixture.app('内核故障阻断 / 未连接')
+    fixture.app('当前 DNS / 未确认')
+    fixture.app('当前嗅探 / 未确认')
+    if any(fixture.label(n) in ('开启故障阻断', '授权本次测速', '开启定期测速') for n in fixture.tree()):
+        raise RuntimeError('Session-only controls offered without a connection')
+    fixture.click('返回首页')
     fixture.click('今日 DNS / 未采样')
     fixture.app('DNS 与 Fake-IP')
     fixture.app('启动本地端口或连接 VPN 后，可查询 DNS')
@@ -1882,6 +1932,7 @@ def main():
     receive(notes, fixture.PACKAGE)
     for marker in ('node search:', 'node lists:', 'DNS lab JNI:', 'private requests:', 'request reasons:', 'subscription recovery:',
                    'profile sync review:', 'profile documents:', 'session probes:',
+                   'network controls JNI:', 'automatic groups UI:',
                    'profile export:', 'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
                    'desktop preferences Windows:', 'desktop preferences Linux:',
                    'preference JNI WebDAV:', 'preference JNI S3:', 'preference cloud WebDAV:', 'preference cloud S3:',

@@ -327,9 +327,14 @@ JNIEXPORT jint JNICALL METHOD(historyDir)(JNIEnv *env, jobject self, jlong h, jb
     release(env, dir);
     return status;
 }
-JNIEXPORT jint JNICALL METHOD(healthProbes)(JNIEnv *env, jobject self, jlong h, jboolean local, jboolean enabled) {
-    return local ? (jint)cn_runtime_set_health_probes((CNRuntimeHandle *)(intptr_t)h, enabled ? 1u : 0u)
-                 : cn_tun_set_health_probes((CNTunHandle)h, enabled ? 1u : 0u);
+JNIEXPORT jbyteArray JNICALL METHOD(network)(JNIEnv *env, jobject self, jlong h, jboolean local, jbyteArray request) {
+    if (!h) return NULL;
+    Bytes command = borrow(env, request, 512);
+    if (!command.ptr) return NULL;
+    char *json = local ? cn_runtime_network_json((CNRuntimeHandle *)(intptr_t)h, command.ptr, command.len)
+                       : cn_tun_network_json((CNTunHandle)h, command.ptr, command.len);
+    release(env, command);
+    return result(env, json);
 }
 JNIEXPORT jint JNICALL METHOD(setRequestCapture)(JNIEnv *env, jobject self, jlong h, jboolean enabled) {
     return cn_tun_set_request_capture((CNTunHandle)h, enabled ? 1u : 0u);
