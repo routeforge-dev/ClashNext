@@ -1,6 +1,6 @@
 //! SSD is one Base64 JSON envelope per physical line. Defaults are inherited
 //! per field, not merged as text into a URI. Account metadata is never fetched.
-use super::{decode64, Mapping, Value};
+use super::{decode64, Mapping};
 use serde::{de::IgnoredAny, Deserialize};
 use zeroize::Zeroizing;
 
@@ -43,7 +43,7 @@ struct Server {
     plugin_options: Option<String>,
 }
 
-pub(super) fn expand(encoded: &str, line: usize, nodes: &mut Vec<Value>, budget: &mut usize) -> Option<()> {
+pub(super) fn expand(encoded: &str, line: usize, nodes: &mut Vec<Mapping>, budget: &mut usize) -> Option<()> {
     let decoded = Zeroizing::new(decode64(encoded)?);
     let bundle: Bundle = serde_json::from_str(&decoded).ok()?;
     if bundle.servers.is_empty() || bundle.servers.len() > 4096 { return None; }
@@ -69,7 +69,7 @@ pub(super) fn expand(encoded: &str, line: usize, nodes: &mut Vec<Value>, budget:
         node.insert("port".into(), port.into());
         node.insert("cipher".into(), cipher.into());
         node.insert("password".into(), password.into());
-        nodes.push(Value::Mapping(node));
+        nodes.push(node);
     }
     Some(())
 }
