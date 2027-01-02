@@ -1,3 +1,4 @@
+mod capture;
 #[cfg(not(target_os = "ios"))]
 mod conversion_ui;
 #[cfg(not(target_os = "ios"))]
@@ -128,6 +129,8 @@ enum Command {
     Nodes(live_cli::NodesArgs),
     /// Inspect, filter, sort, or close active connections on a live runtime.
     Connections(live_cli::ConnectionsArgs),
+    /// Control opt-in, fixed-header packet capture on one authorized local TUN.
+    Capture(capture::Args),
     /// Show the bounded HTTP/HTTPS request log (method, URL, User-Agent, rule, policy, status).
     Requests(live_cli::RequestsArgs),
     /// Display live upload/download rates, totals, and 60-second traffic history.
@@ -558,6 +561,9 @@ struct Proxy {
     /// Start with request observation off. Permit authenticated, metadata-only session capture.
     #[arg(long, requires_all = ["controller_secret", "http_controller"], conflicts_with = "control")]
     private_request_control: bool,
+    /// Allow authenticated TUN header capture requests. Does not start recording.
+    #[arg(long, requires_all = ["controller_secret", "http_controller"], conflicts_with = "control")]
+    allow_tun_capture: bool,
     /// Use this private module collection for one reviewed local HTTP session.
     #[arg(long, requires = "rewrite_library_revision", conflicts_with_all = ["rewrite_modules", "map_local_dir", "mitm_ca_dir", "refresh_providers"])]
     rewrite_library_dir: Option<PathBuf>,
@@ -1255,6 +1261,7 @@ fn run() -> Result<Option<Value>, String> {
         }
         Command::Nodes(args) => live_cli::run_nodes(args),
         Command::Connections(args) => live_cli::run_connections(args),
+        Command::Capture(args) => capture::run(args).map(Some),
         Command::Requests(args) => live_cli::run_requests(args),
         Command::Traffic(args) => live_cli::run_traffic(args),
         Command::Cui(args) => cui::run(args),
@@ -1704,6 +1711,7 @@ fn run() -> Result<Option<Value>, String> {
                                         secret: effective_secret,
                                         allow_rewrite_control: args.allow_rewrite_control,
                                         private_request_control: args.private_request_control,
+                                        allow_tun_capture: args.allow_tun_capture,
                                         selection_store,
                                         default_profile_path: Some(args.profile.clone()),
                                         default_format: default_fmt_str,

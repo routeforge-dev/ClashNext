@@ -364,6 +364,11 @@ int32_t cn_tun_recv_packet(CNTunHandle handle, uint8_t *out, size_t cap, size_t 
 int32_t cn_tun_set_mode(CNTunHandle handle, uint32_t mode);
 /* Same consent and reset semantics as cn_runtime_set_request_capture. */
 int32_t cn_tun_set_request_capture(CNTunHandle handle, uint32_t enabled);
+
+/* Separate explicit host grant. One live TUN only, JSON request 1..512 bytes.
+ * Status, start, stop, clear or export fixed TCP/UDP headers. Export contains
+ * private packet metadata. Never log it. Release with cn_json_free. */
+char *cn_tun_capture_json(CNTunHandle handle, const uint8_t *request, size_t len);
 /* Same consent semantics as cn_runtime_set_health_probes, for this TUN session. */
 int32_t cn_tun_set_health_probes(CNTunHandle handle, uint32_t enabled);
 int32_t cn_tun_select_group(CNTunHandle handle, const uint8_t *group_ptr, size_t group_len,

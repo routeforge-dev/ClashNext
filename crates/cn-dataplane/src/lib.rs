@@ -34,6 +34,7 @@ pub mod mitm;
 mod naive;
 pub mod outbound;
 pub mod packet;
+mod packet_capture;
 pub mod path_probe;
 pub mod prober;
 pub mod protocols;
