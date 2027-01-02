@@ -9,7 +9,9 @@ struct NodeListSheet: View {
     @State private var session = NodeListConversion()
     @State private var picking = false
     @State private var picker: Selection?
-    private enum Selection { case sources, folder }
+    @State private var editingRecipe = false
+    @State private var recipeFilename = "nodes"
+    private enum Selection { case sources, folder, loadRecipe, saveRecipe }
     @FocusState private var field: Field?
     private enum Field { case filter, exclude, name }
 
@@ -17,37 +19,27 @@ struct NodeListSheet: View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                InstrumentHeading(eyebrow: "NODE CONVERSION", section: .subscriptions, title: "节点转换")
+                InstrumentHeading(eyebrow: editingRecipe ? "RECIPE" : "NODE CONVERSION", section: .subscriptions,
+                                  title: editingRecipe ? "处理链" : "节点转换")
                 Spacer()
+                Button(editingRecipe ? "返回转换" : "处理链") {
+                    field = nil
+                    editingRecipe.toggle()
+                }
+                .buttonStyle(InstrumentButtonStyle(selected: !editingRecipe && session.options.useRecipe))
+                .accessibilityIdentifier(editingRecipe ? "node-recipe-back" : "node-conversion-recipe")
+                .disabled(session.operation != nil || picking)
                 Button { reset(); dismiss() } label: { Image(systemName: "xmark") }
                     .buttonStyle(InstrumentButtonStyle()).accessibilityLabel("关闭节点转换")
                     .keyboardShortcut(.cancelAction)
             }
             InstrumentRule()
-            ScrollViewReader { scroll in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("只在本机合并节点，不连接、不应用配置。混合格式请选择逐文件自动识别。UTF-8 文件合计不超过 8 MiB，单份 URI 列表不超过 4 MiB。")
-                            .font(InstrumentType.text(.subheadline)).foregroundStyle(palette.inkSecondary)
-                        sources
-                        InstrumentRule()
-                        options
-                        InstrumentRule()
-                        // Include the primary pill's offset outline in the scroll target.
-                        VStack(alignment: .leading, spacing: 12) { result }
-                            .padding(.bottom, 8)
-                            .id("conversion-result")
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if editingRecipe {
+                NodeRecipeEditor(options: $session.options, filename: $recipeFilename,
+                                 load: { chooseRecipe(.loadRecipe) }, save: { chooseRecipe(.saveRecipe) })
                     .disabled(session.operation != nil || picking)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: session.summary) { _, summary in
-                    if summary != nil { scroll.scrollTo("conversion-result", anchor: .bottom) }
-                }
-                .onChange(of: session.awaitingConfirmation) { _, confirming in
-                    if confirming { scroll.scrollTo("conversion-result", anchor: .bottom) }
-                }
+            } else {
+                conversion
             }
             if !session.message.isEmpty {
                 Text(session.message).font(InstrumentType.text(.callout)).fixedSize(horizontal: false, vertical: true)
@@ -66,18 +58,57 @@ struct NodeListSheet: View {
         .privacySensitive()
         .opacity(phase == .active ? 1 : 0)
         .interactiveDismissDisabled(picking || session.operation != nil)
-        .fileImporter(isPresented: $picking, allowedContentTypes: picker == .folder ? [.folder] : [.data],
+        .fileImporter(isPresented: $picking, allowedContentTypes: picker == .folder || picker == .saveRecipe ? [.folder] : [.data],
                       allowsMultipleSelection: picker == .sources) { result in
             guard let selection = picker else { return }
             picker = nil
             guard case .success(let urls) = result, !urls.isEmpty else { session.pickerFailed(); return }
-            if selection == .folder { session.selectFolder(urls.first) } else { session.append(urls) }
+            switch selection {
+            case .sources: session.append(urls)
+            case .folder: session.selectFolder(urls.first)
+            case .loadRecipe: session.loadRecipe(urls[0])
+            case .saveRecipe: session.saveRecipe(in: urls[0], name: recipeFilename)
+            }
         } onCancellation: {
             picker = nil
             session.cancel()
         }
         .onChange(of: phase) { _, phase in if phase == .background { reset() } }
         .onDisappear { if !picking { reset() } }
+    }
+
+    private func chooseRecipe(_ selection: Selection) {
+        session.cancel()
+        picker = selection
+        picking = true
+    }
+
+    private var conversion: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("只在本机合并节点，不连接、不应用配置。混合格式请选择逐文件自动识别。UTF-8 文件合计不超过 8 MiB，单份 URI 列表不超过 4 MiB。")
+                        .font(InstrumentType.text(.subheadline)).foregroundStyle(InstrumentPalette(isDark: scheme == .dark).inkSecondary)
+                    sources
+                    InstrumentRule()
+                    options
+                    InstrumentRule()
+                    // Include the primary pill's offset outline in the scroll target.
+                    VStack(alignment: .leading, spacing: 12) { result }
+                        .padding(.bottom, 8)
+                        .id("conversion-result")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .disabled(session.operation != nil || picking)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: session.summary) { _, summary in
+                if summary != nil { scroll.scrollTo("conversion-result", anchor: .bottom) }
+            }
+            .onChange(of: session.awaitingConfirmation) { _, confirming in
+                if confirming { scroll.scrollTo("conversion-result", anchor: .bottom) }
+            }
+        }
     }
 
     @ViewBuilder private var sources: some View {
@@ -121,7 +152,12 @@ struct NodeListSheet: View {
         .textInputAutocapitalization(.never)
         #endif
         .onSubmit { field = field == .filter ? .exclude : nil }
-        Toggle("按节点名称排序", isOn: $session.options.sort).toggleStyle(InstrumentToggleStyle())
+        if session.options.useRecipe {
+            Text("处理链已启用 / \(session.options.recipe.steps.count) 步。仅按步骤排序。")
+                .font(InstrumentType.text(.headline))
+        } else {
+            Toggle("按节点名称排序", isOn: $session.options.sort).toggleStyle(InstrumentToggleStyle())
+        }
         Toggle("去除名称和内容相同的节点", isOn: $session.options.deduplicate).toggleStyle(InstrumentToggleStyle())
         Text("新文件名").font(InstrumentType.text(.headline))
         HStack {
@@ -166,6 +202,16 @@ struct NodeListSheet: View {
                 InstrumentFigure(label: "已去重", value: String(summary.duplicates))
                 InstrumentFigure(label: "导出字节", value: String(summary.bytes))
             }.accessibilityIdentifier("node-conversion-summary")
+            ForEach(summary.steps, id: \.step) { counts in
+                let operation = session.options.recipe.steps[counts.step - 1].op
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("第 \(counts.step) 步 / \(operation.title)").font(InstrumentType.text(.headline))
+                    Text("\(counts.before) → \(counts.after) / 新增 \(counts.after + counts.removed - counts.before) / 移除 \(counts.removed) / 变更 \(counts.changed)")
+                        .font(InstrumentType.text(.subheadline).monospacedDigit())
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("node-recipe-counts-\(counts.step)")
+            }
             if session.awaitingConfirmation {
                 Text("将在所选文件夹中新建「\(session.options.filename)」。文件含明文凭据，请勿共享或放入同步目录。已有文件不会被覆盖。")
                     .font(InstrumentType.text(.callout)).fixedSize(horizontal: false, vertical: true)
@@ -198,6 +244,8 @@ struct NodeListSheet: View {
         field = nil
         picker = nil
         picking = false
+        editingRecipe = false
+        recipeFilename = "nodes"
         session.clear()
         session.options = .init()
     }

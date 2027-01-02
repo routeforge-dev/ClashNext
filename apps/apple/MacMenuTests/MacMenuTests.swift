@@ -118,6 +118,21 @@ final class MacMenuTests: XCTestCase {
             XCTAssertFalse(preview.isEnabled)
             XCTAssertFalse(app.buttons["选择本地导出文件夹…"].exists)
             XCTAssertFalse(app.buttons["node-conversion-confirm"].exists)
+            let recipe = app.buttons["node-conversion-recipe"].firstMatch
+            XCTAssertTrue(recipe.isHittable && recipe.isEnabled)
+            recipe.click()
+            let keep = app.buttons["node-recipe-add-keep"].firstMatch
+            XCTAssertTrue(keep.waitForExistence(timeout: 5))
+            XCTAssertTrue(keep.isEnabled && keep.isHittable)
+            keep.click()
+            XCTAssertTrue(app.buttons["node-recipe-step-1"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["node-recipe-clear"].firstMatch.isEnabled)
+            let back = app.buttons["node-recipe-back"].firstMatch
+            XCTAssertTrue(back.isHittable)
+            back.click()
+            XCTAssertTrue(preview.waitForExistence(timeout: 5))
+            XCTAssertFalse(preview.isEnabled)
+            print("CN_MAC_NODE_RECIPE_UI_OK \(theme)")
             let close = app.buttons["关闭节点转换"].firstMatch
             XCTAssertTrue(close.isHittable)
             close.click()
