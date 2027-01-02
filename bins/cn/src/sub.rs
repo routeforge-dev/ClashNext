@@ -452,7 +452,7 @@ fn schedule(profile: &Path, state: &Path, provider: &str, to: ListTarget, output
     if revision != expected { return Err("schedule or destination changed; preview again".into()); }
     let source = item.source_revision;
     let deadline = Instant::now() + Duration::from_secs(86400);
-    let mut previous = None;
+    let mut previous: Option<ring::digest::Digest> = None;
     let mut written = 0;
     let extension = match to {
         ListTarget::Singbox | ListTarget::Json => "json",
@@ -460,12 +460,13 @@ fn schedule(profile: &Path, state: &Path, provider: &str, to: ListTarget, output
         _ => "txt",
     };
     loop {
-        if identity(&providers)? != source_id || identity(output)? != output_id || identity(profile_dir(profile))? != profile_id || item.source_revision != source {
+        if identity(&providers)? != source_id || identity(output)? != output_id || identity(profile_dir(profile))? != profile_id
+            || item.source_revision.as_ref() != source.as_ref() {
             return Err("schedule inputs changed; authorization ended".into());
         }
         if Instant::now() >= deadline { break; }
         let digest = ring::digest::digest(&SHA256, item.converted.document.as_bytes());
-        if previous != Some(digest) {
+        if previous.as_ref().is_none_or(|old| old.as_ref() != digest.as_ref()) {
             let name = format!("nodes-{}-{}.{extension}", item.meta.fetched_at, written + 1);
             item.save(&output.join(name), output_id)?;
             written += 1;
