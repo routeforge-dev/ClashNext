@@ -485,7 +485,9 @@ struct MeasurementPanel {
     if (this.session) {
       choices.push({ value: '直连 / DIRECT', target: 'DIRECT' });
       choices.push({ value: '全部代理节点', target: '' });
-      for (const node of this.nodes()) choices.push({ value: '节点 │ ' + node.name, target: node.name });
+      // API 12 Select has no protected label. Keep the menu anonymous and
+      // show the selected name only in a privacy-sensitive Text below.
+      for (const node of this.nodes()) choices.push({ value: `节点 ${choices.length - 1}`, target: node.name });
     }
     this.targets = choices;
     this.picked = 0;
@@ -535,8 +537,12 @@ struct MeasurementPanel {
   inputs() {
     Select(this.targets).menuStyle().selected(this.picked).value(this.targets[this.picked].value)
       .width('100%').height(48).borderRadius(0).backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
-      .privacySensitive(true).accessibilityText('测试范围，' + this.targets[this.picked].value)
+      .accessibilityText('测试范围，' + this.targets[this.picked].value)
       .enabled(!this.result.busy).onSelect((index: number) => { this.picked = index; })
+    if (this.picked > 1) {
+      Text(this.targets[this.picked].target).fontFamily(BODY).fontSize(14).fontColor($r('app.color.ink'))
+        .privacySensitive(true).wordBreak(WordBreak.BREAK_ALL)
+    }
     Detail({ value: '输入可信 HTTP(S) 地址，无账号或片段。全部测试最多 256 个代理节点，不含直连。' })
     TextInput({ text: this.url, placeholder: '测试地址（必填）' }).fieldStyle().type(InputType.Password)
       .enableAutoFill(false).showPasswordIcon(false).copyOption(CopyOptions.None)
