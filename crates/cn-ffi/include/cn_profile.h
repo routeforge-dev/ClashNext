@@ -56,6 +56,10 @@ char *cn_node_list_json(const uint8_t *request, size_t len,
  * limits as cn_node_list_json; never applies the output to a live session. */
 char *cn_sub_artifact_json(const uint8_t *request, size_t len,
                            const uint8_t *expected, size_t expected_len);
+/* Complete static profile, not node lists. JSON {from,to,profile}. Review
+ * before exporting, release with cn_json_free, never log request or result. */
+char *cn_profile_conversion_json(const uint8_t *request, size_t len,
+                                 const uint8_t *expected, size_t expected_len);
 
 /* Pure composition. Pass a UTF-8 flat settings object (<=64 KiB). The profile
  * returned in the owned JSON can contain secrets; never log or sync it. Free

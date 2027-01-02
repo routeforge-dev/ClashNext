@@ -80,6 +80,12 @@ The private host API `cn_tun_capture_json(handle, request, len)` and authenticat
 
 Success returns `status: ok`, `mode`, `address`, `elapsed_us`, `packets`. With explicit capture, `packets` is 2 and private `pcap_hex` encodes PCAP 2.4, little endian, microseconds, LINKTYPE_RAW (101). Otherwise the count is zero and the field is absent. On failure never offer an export. Do not log packet bytes, include them in telemetry or silently overwrite a file. `cn test dns --mode redir-host` never captures; `cn capture sample --mode fake-ip --output NEW_FILE` opts in once for an isolated sample. The WinUI child protocol may request bytes via a redirected pipe only.
 
+### Reviewed full profiles
+
+`cn profile convert --from clash --to singbox --profile FILE --preview` validates a standalone profile, including its groups, routing, DNS and non-node settings. Replace `--preview` with `--expect-revision REV --output NEW_FILE` to approve the exact bytes and formats. Review refuses unresolved providers, Surge warnings and changed semantics. A failed or stale review writes nothing. The legacy direct conversion continues to support cached profiles; file output also requires a new path. Raw stdout without either option is private.
+
+The equivalent `cn_profile_conversion_json` request is `{"from":"clash","to":"singbox","profile":"…"}`. Inputs: `clash`, `singbox`, `surge`. Outputs: `clash`, `singbox`. A preview returns `nodes`, `groups`, `rules`, `bytes` and `revision`. Only an exact approved request returns `document`. Never pass a complete profile to the node-list merger.
+
 ### Offline node lists
 
 For files, `cn sub convert --preview` returns counts and a private `revision`. Repeat the same conversion with `--expect-revision REV --output NEW_FILE` to confirm. The CLI checks the ordered file contents (including filtered entries), input and output formats, both patterns, sort and deduplication settings, and the rendered document. A mismatch writes nothing. File names are not identities. Direct `--output` without a revision still accepts the current inputs. Do not interchange this revision with a private `cn sub render` request revision.

@@ -486,9 +486,15 @@ struct Convert {
     from: Format,
     #[arg(long, value_enum)]
     to: OutputFormat,
-    /// Optional destination file; prints the converted profile to stdout when omitted.
+    /// Create a new private file; without --preview or --output prints a private document.
     #[arg(long)]
     output: Option<PathBuf>,
+    /// Check a standalone profile for semantic loss without outputting its contents.
+    #[arg(long, conflicts_with_all = ["output", "state_dir", "expect_revision"])]
+    preview: bool,
+    /// Export the exact reviewed standalone profile, never replacing an existing file.
+    #[arg(long, requires = "output", conflicts_with = "state_dir")]
+    expect_revision: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -1194,6 +1200,23 @@ fn run() -> Result<Option<Value>, String> {
             }
         }
         Command::Profile(ProfileAction::Convert(args)) => {
+            if args.preview || args.expect_revision.is_some() {
+                let bytes = sync_cli::read_document(&args.profile, cn_client::MAX_PROFILE_BYTES as u64)?;
+                let from = match args.from { Format::Surge => "surge", Format::Singbox => "singbox", Format::Clash => "clash" };
+                let to = match args.to { OutputFormat::Clash => "clash", OutputFormat::Singbox => "singbox" };
+                let mut result = cn_client::profile_conversion::convert(from, to, &bytes, args.expect_revision.as_deref());
+                if args.preview && result["status"] == "preview" { return Ok(Some(result)); }
+                if result["status"] == "conflict" { return Err("profile review changed; preview again".into()); }
+                if result["status"] != "rendered" {
+                    return Err(format!("profile cannot be converted without loss: {}", result["category"].as_str().unwrap_or("source")));
+                }
+                let path = args.output.as_deref().ok_or("choose a new private file")?;
+                let Value::String(data) = result["document"].take() else { return Err("missing reviewed profile".into()) };
+                let data = zeroize::Zeroizing::new(data);
+                sync_cli::publish_document(path, data.as_bytes(), parent_id(path).map_err(|_| "cannot identify output directory")?)?;
+                return Ok(Some(json!({"status":"saved", "nodes":result["nodes"],"groups":result["groups"],
+                    "rules":result["rules"], "bytes":data.len()})));
+            }
             let ir = load_cached(
                 args.from,
                 &read_profile(&args.profile)?,
@@ -1207,8 +1230,8 @@ fn run() -> Result<Option<Value>, String> {
                 OutputFormat::Singbox => export_singbox_json(&ir).map_err(|e| e.to_string())?,
             };
             if let Some(output_path) = &args.output {
-                fs::write(output_path, rendered.as_bytes())
-                    .map_err(|_| "cannot write converted profile".to_string())?;
+                sync_cli::publish_document(output_path, rendered.as_bytes(),
+                    parent_id(output_path).map_err(|_| "cannot identify output directory")?)?;
                 Ok(Some(json!({
                     "nodes": ir.nodes.len(),
                     "groups": ir.groups.len(),
