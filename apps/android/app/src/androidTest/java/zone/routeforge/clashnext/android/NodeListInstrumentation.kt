@@ -250,6 +250,7 @@ internal fun Instrumentation.exerciseNodeLists() = runBlocking {
         check(!lists.putStep(3, large) && "64 KiB" in lists.message && lists.steps.size == 3)
         lists.clearRecipe()
         android.util.Log.i("ClashNextVPN", "node recipes: ordered JNI receipts, stale approval, exclusive local save and replay passed")
+        exerciseNodeFilters(recipeRoot, ::file)
 
         lists.clearInputs()
         lists.configure(NodeOptions())
@@ -270,5 +271,134 @@ internal fun Instrumentation.exerciseNodeLists() = runBlocking {
         lists.close()
         recipeRoot.deleteRecursively()
         for (uri in files) resolver.delete(uri, null, null)
+    }
+}
+
+private suspend fun Instrumentation.exerciseNodeFilters(root: File, file: (ByteArray?) -> Uri) {
+    val resolver = targetContext.contentResolver
+    val lists = NodeLists(resolver, root)
+    val replay = NodeLists(resolver, root)
+    val qx = file(("http=edge.test:8080,username=member,password=private-sentinel,tag=HK01\n" +
+        "http=edge.test:8080,username=member,password=other-sentinel,tag=JP02\n" +
+        "http=bridge.test:8080,tag=HK-JP\nhttp=0.0.0.0:8080,tag=HK03").encodeToByteArray())
+    val loon = file(("HK05=http,edge.test,8080,member,\"private-sentinel\"\n" +
+        "SG04=shadowsocks,extra.test,443,aes-128-gcm,\"ss-sentinel\"").encodeToByteArray())
+    val mixed = NodeOptions(from = NodeFormat.Auto, to = NodeFormat.SingBox)
+    fun redacted(text: String) {
+        check(listOf(".test", "0.0.0.0", "sentinel", "member", "HK01", "JP02", "HK05", "SG04", "revision", "document")
+            .none { it in text } && !Regex("[a-f0-9]{64}").containsMatchIn(text))
+    }
+    suspend fun NodeLists.review(): NodeCounts {
+        prepare()
+        redacted(message)
+        return checkNotNull(preview).also { counts ->
+            redacted(counts.summary)
+            counts.steps.forEach { redacted(it.summary) }
+        }
+    }
+    suspend fun NodeLists.render(counts: NodeCounts): String {
+        val target = file(null)
+        check(approve(counts))
+        save(target)
+        redacted(message)
+        check("新建并回读" in message && !saving && preview == null)
+        return BackupDocuments.read(resolver, target).also { check(it.size == counts.bytes) }.decodeToString()
+    }
+    try {
+        lists.append(qx)
+        lists.configure(NodeOptions(from = NodeFormat.Qx, to = NodeFormat.Loon))
+        val manual = lists.review()
+        check(manual.nodes == 4 && "HK01=http,edge.test,8080,member,\"private-sentinel\"" in lists.render(manual))
+        val targets = NodeFormat.primary + NodeFormat.additional
+        check(targets.size == 14 && targets.toSet() == NodeFormat.entries.toSet() - NodeFormat.Auto)
+        for (target in targets) {
+            lists.configure(NodeOptions(from = NodeFormat.Qx, to = target, filter = "^HK01$"))
+            val selected = lists.review()
+            check(selected.nodes == 1 && selected.filtered == 3 && selected.duplicates == 0)
+        }
+        lists.configure(NodeOptions(from = NodeFormat.Loon, to = NodeFormat.Qx))
+        lists.prepare()
+        check(lists.preview == null && "第 1 行" in lists.message)
+        redacted(lists.message)
+        lists.clearInputs()
+        lists.append(loon)
+        val positional = lists.review()
+        check(positional.nodes == 2 && "shadowsocks=extra.test:443,method=aes-128-gcm,password=ss-sentinel,tag=SG04" in
+            lists.render(positional))
+        lists.append(qx)
+        lists.moveUp(1)
+        lists.configure(mixed)
+        val combined = lists.review()
+        check(combined.sources == 2 && combined.nodes == 6)
+        for (bad in listOf("UK", "HK,,JP", "US,", "HK，ZZ", "HK,".repeat(32) + "JP")) {
+            check(!lists.putStep(0, NodeStep(NodeOperation.Keep, regions = bad, endpointValid = true)))
+            check("地区代码" in lists.message && lists.steps.isEmpty() && !lists.approve(combined))
+        }
+        val operations = listOf(
+            NodeStep(NodeOperation.Remove, endpointValid = false),
+            NodeStep(NodeOperation.Keep, regions = "hk, JP", endpointValid = true),
+            NodeStep(NodeOperation.Deduplicate, keepLast = true),
+            NodeStep(NodeOperation.Flag), NodeStep(NodeOperation.Flag), NodeStep(NodeOperation.Flag, remove = true)
+        )
+        operations.forEachIndexed { i, step -> check(lists.putStep(i, step)) }
+        val reviewed = lists.review()
+        check(reviewed == NodeCounts(2, 2, 3, 1, reviewed.bytes, listOf(
+            NodeStepCounts(1, NodeOperation.Remove, 6, 1, 0, 5),
+            NodeStepCounts(2, NodeOperation.Keep, 5, 2, 0, 3),
+            NodeStepCounts(3, NodeOperation.Deduplicate, 3, 1, 0, 2),
+            NodeStepCounts(4, NodeOperation.Flag, 2, 0, 2, 2),
+            NodeStepCounts(5, NodeOperation.Flag, 2, 0, 0, 2),
+            NodeStepCounts(6, NodeOperation.Flag, 2, 0, 2, 2)
+        )))
+        lists.saveRecipe("地区_2")
+        check("新建并回读" in lists.message)
+        val saved = File(root, "node-recipes/地区_2.json").readText()
+        redacted(saved)
+        val steps = JSONObject(saved).getJSONArray("steps")
+        val condition = steps.getJSONObject(1).getJSONObject("when")
+        check(condition.getJSONArray("regions").toString() == "[\"hk\",\"JP\"]" && condition.get("endpoint_valid") == true)
+        check(steps.getJSONObject(0).getJSONObject("when").get("endpoint_valid") == false)
+        check(steps.getJSONObject(2).get("keep_last") == true && steps.getJSONObject(3).get("remove") == false &&
+            steps.getJSONObject(5).get("remove") == true)
+        val stale = file(null)
+        check(lists.approve(reviewed))
+        check(lists.putStep(1, operations[1].copy(regions = "HK，jp", endpointValid = null)))
+        lists.save(stale)
+        check(!lists.saving && lists.preview == null && !lists.approve(reviewed))
+        check(checkNotNull(resolver.openFileDescriptor(stale, "r")).use { it.statSize == 0L })
+        val sameResult = lists.review()
+        check(sameResult == reviewed && !lists.approve(reviewed))
+        check(lists.putStep(2, NodeStep(NodeOperation.Deduplicate)))
+        check(!lists.approve(sameResult))
+        val first = JSONObject(lists.render(lists.review())).getJSONArray("outbounds")
+        check(first.length() == 2 && first.getJSONObject(0).getString("tag") == "HK01" &&
+            first.getJSONObject(1).getString("tag") == "JP02")
+        lists.removeStep(5)
+        val flagged = JSONObject(lists.render(lists.review())).getJSONArray("outbounds")
+        check(flagged.getJSONObject(0).getString("tag") == "\uD83C\uDDED\uD83C\uDDF0 HK01" &&
+            flagged.getJSONObject(1).getString("tag") == "\uD83C\uDDEF\uD83C\uDDF5 JP02")
+
+        replay.configure(mixed)
+        replay.append(qx)
+        replay.append(loon)
+        check(replay.loadRecipe("地区_2") && replay.steps == operations && replay.recipeEnabled)
+        val restored = replay.review()
+        check(restored == reviewed)
+        val last = JSONObject(replay.render(restored)).getJSONArray("outbounds")
+        check(last.length() == 2 && last.getJSONObject(0).getString("tag") == "JP02" &&
+            last.getJSONObject(1).getString("tag") == "HK05")
+        check(last.getJSONObject(0).getString("password") == "other-sentinel" &&
+            last.getJSONObject(1).getString("password") == "private-sentinel")
+        for (unsupported in listOf(saved.replace("\"regions\":", "\"future\":true,\"regions\":"),
+            saved.replace("\"keep_last\":true", "\"keep_last\":\"true\""), saved.replace("\"remove\":true", "\"future\":true"))) {
+            File(root, "node-recipes/invalid.json").writeText(unsupported)
+            val before = replay.review()
+            check(!replay.loadRecipe("invalid") && replay.steps == operations && !replay.approve(before))
+            redacted(replay.message)
+        }
+        android.util.Log.i("ClashNextVPN", "node filters JNI: manual and mixed sources, region and endpoint receipts, flags, credential-safe deduplication, replay and revocation passed")
+    } finally {
+        lists.close()
+        replay.close()
     }
 }

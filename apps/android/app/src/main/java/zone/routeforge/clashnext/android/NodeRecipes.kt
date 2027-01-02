@@ -11,10 +11,12 @@ import org.json.JSONObject
 
 internal const val MAX_NODE_STEPS = 32
 private const val RECIPE_LIMIT = 64 * 1024
+internal val nodeRegions = setOf("HK", "TW", "SG", "JP", "US", "KR", "GB", "DE", "CA", "FR", "AU", "CN")
 
 internal enum class NodeOperation(val title: String) {
     Keep("保留匹配节点"), Remove("移除匹配节点"), Prefix("添加前缀"), Suffix("添加后缀"),
-    Rename("替换名称"), Priority("优先排列"), Sort("排序"), Set("设置 UDP / TFO");
+    Rename("替换名称"), Priority("优先排列"), Sort("排序"), Set("设置 UDP / TFO"),
+    Flag("地区旗帜"), Deduplicate("按配置去重");
 
     val wire = name.lowercase()
     val conditional get() = this == Keep || this == Remove || this == Set
@@ -23,6 +25,8 @@ internal enum class NodeOperation(val title: String) {
         Set -> "请检查匹配条件和正则，至少设置一项。"
         Priority -> "请检查各行的正则表达式及复杂度。"
         Sort -> "请重新选择排序字段。"
+        Flag -> "请检查旗帜处理后的名称，不能重名、留空、过长或使用保留名称。"
+        Deduplicate -> "请检查去重后的节点依赖，节点不能引用自身。"
         Prefix, Suffix, Rename -> "请检查正则和名称，结果不能重名、留空、过长或使用保留名称。"
     }
 }
@@ -38,12 +42,14 @@ internal data class NodeStep(
     val pattern: String = "", val text: String = "", val priority: String = "",
     val protocols: String = "", val minPort: String = "", val maxPort: String = "", val source: String = "",
     val tls: Boolean? = null, val udp: Boolean? = null, val ipv6: Boolean? = null,
+    val regions: String = "", val endpointValid: Boolean? = null,
+    val remove: Boolean = false, val keepLast: Boolean = false,
     val setUdp: Boolean? = null, val setTfo: Boolean? = null,
     val by: NodeSortKey = NodeSortKey.Name, val descending: Boolean = false
 ) {
     override fun toString() = "NodeStep($op)"
 
-    private fun badges() = protocols.split(',', '，', limit = 33).map { it.trim() }
+    private fun String.items() = split(',', '，', limit = 33).map { it.trim() }
 
     fun problem(): String? {
         fun String.plain() = utf8Size() <= 256 && none { it.isISOControl() }
@@ -51,9 +57,16 @@ internal data class NodeStep(
         fun String.port() = isEmpty() || (toIntOrNull() ?: 0) in 1..65535
         if (op.conditional) {
             if (pattern.isEmpty() && protocols.isBlank() && minPort.isEmpty() && maxPort.isEmpty() && source.isEmpty() &&
-                tls == null && udp == null && ipv6 == null) return "请至少选择一个条件。"
+                tls == null && udp == null && ipv6 == null && regions.isBlank() && endpointValid == null)
+                return "请至少选择一个条件。"
+            if (regions.isNotEmpty()) {
+                val values = regions.items()
+                if (values.size > 32 || values.any { code ->
+                    code.length != 2 || code.any { it !in 'a'..'z' && it !in 'A'..'Z' } || code.uppercase() !in nodeRegions
+                }) return "请填写 1 至 32 个支持的地区代码，用逗号分隔。"
+            }
             if (protocols.isNotEmpty()) {
-                val values = badges()
+                val values = protocols.items()
                 if (values.size > 32 || values.any { it.isEmpty() || !it.plain() }) return "请填写 1 至 32 个协议标记，用逗号分隔。"
             }
             if (!minPort.port() || !maxPort.port() || (minPort.toIntOrNull() ?: 1) > (maxPort.toIntOrNull() ?: 65535))
@@ -76,17 +89,21 @@ internal data class NodeStep(
         if (op.conditional) {
             json.name("when").beginObject()
             if (pattern.isNotEmpty()) json.name("name").value(pattern)
-            if (protocols.isNotEmpty()) {
-                json.name("protocols").beginArray()
-                for (badge in badges()) json.value(badge)
+            fun writeItems(key: String, text: String) {
+                if (text.isEmpty()) return
+                json.name(key).beginArray()
+                for (item in text.items()) json.value(item)
                 json.endArray()
             }
+            writeItems("protocols", protocols)
             if (minPort.isNotEmpty()) json.name("min_port").value(minPort.toLong())
             if (maxPort.isNotEmpty()) json.name("max_port").value(maxPort.toLong())
             if (source.isNotEmpty()) json.name("source").value(source.toLong())
             tls?.let { json.name("tls").value(it) }
             udp?.let { json.name("udp").value(it) }
             ipv6?.let { json.name("ipv6").value(it) }
+            writeItems("regions", regions)
+            endpointValid?.let { json.name("endpoint_valid").value(it) }
             json.endObject()
         }
         when (op) {
@@ -96,6 +113,8 @@ internal data class NodeStep(
                 setTfo?.let { json.name("tfo").value(it) }
             }
             NodeOperation.Sort -> json.name("by").value(by.wire).name("descending").value(descending)
+            NodeOperation.Flag -> json.name("remove").value(remove)
+            NodeOperation.Deduplicate -> json.name("keep_last").value(keepLast)
             NodeOperation.Rename -> json.name("pattern").value(pattern).name("replacement").value(text)
             NodeOperation.Prefix, NodeOperation.Suffix -> json.name("text").value(text)
             NodeOperation.Priority -> {
@@ -121,6 +140,8 @@ private fun JSONObject.step(): NodeStep {
             protocols = if (match.has("protocols")) match.strings("protocols", ", ") else "",
             minPort = match.optString("min_port"), maxPort = match.optString("max_port"), source = match.optString("source"),
             tls = match.opt("tls") as? Boolean, udp = match.opt("udp") as? Boolean, ipv6 = match.opt("ipv6") as? Boolean,
+            regions = if (match.has("regions")) match.strings("regions", ", ") else "",
+            endpointValid = match.opt("endpoint_valid") as? Boolean,
             setUdp = opt("udp") as? Boolean, setTfo = opt("tfo") as? Boolean)
     }
     return when (op) {
@@ -128,6 +149,8 @@ private fun JSONObject.step(): NodeStep {
             val key = getString("by")
             NodeStep(op, by = requireNotNull(NodeSortKey.entries.find { it.wire == key }), descending = getBoolean("descending"))
         }
+        NodeOperation.Flag -> NodeStep(op, remove = getBoolean("remove"))
+        NodeOperation.Deduplicate -> NodeStep(op, keepLast = getBoolean("keep_last"))
         NodeOperation.Rename -> NodeStep(op, pattern = getString("pattern"), text = getString("replacement"))
         NodeOperation.Priority -> NodeStep(op, priority = strings("patterns", "\n"))
         else -> NodeStep(op, text = getString("text"))

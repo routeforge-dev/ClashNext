@@ -21,6 +21,7 @@ import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -166,15 +167,33 @@ internal object CreateLocalFile : ActivityResultContracts.CreateDocument("applic
     }
 }
 
+@Composable internal fun NodeChoices(count: Int, modifier: Modifier = Modifier,
+                                     choice: @Composable (Int, Modifier) -> Unit) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val paired = maxWidth >= 320.dp * LocalDensity.current.fontScale
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (paired) {
+                // Give the long URI source its own row, then keep each pair at equal width.
+                if (count % 2 != 0) choice(0, Modifier.fillMaxWidth())
+                for (index in count % 2 until count step 2) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        choice(index, Modifier.weight(1f))
+                        choice(index + 1, Modifier.weight(1f))
+                    }
+                }
+            } else repeat(count) { choice(it, Modifier.fillMaxWidth()) }
+        }
+    }
+}
+
 @Composable private fun NodeForm(lists: NodeLists, add: () -> Unit, recipe: () -> Unit, prepare: () -> Unit) {
     val options = lists.options
     Reading("仅在本机合并和转换节点，不联网、不启动连接。关闭后清除本次输入。")
     Text("来源格式", Modifier.semantics { heading() }, fontWeight = FontWeight.Bold)
-    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (format in NodeFormat.sources) {
-            Action(format.label, Modifier.fillMaxWidth(), selected = options.from == format) {
-                lists.configure(lists.options.copy(from = format))
-            }
+    NodeChoices(NodeFormat.sources.size, Modifier.selectableGroup()) { index, modifier ->
+        val format = NodeFormat.sources[index]
+        Action(format.label, modifier, selected = options.from == format) {
+            lists.configure(lists.options.copy(from = format))
         }
     }
     Reading("混合格式请选择逐文件自动识别。UTF-8 文件合计不超过 8 MiB，URI 列表每份不超过 4 MiB。")
