@@ -9,6 +9,8 @@ use url::{Host, Url};
 const LIMIT: usize = 4 * 1024 * 1024;
 
 pub(crate) mod share;
+mod ssd;
+mod vmess;
 
 fn decode64(s: &str) -> Option<String> {
     [
@@ -56,71 +58,11 @@ fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
         return link(&format!("ss://{encoded}@{host}{fragment}"), index, converting);
     }
     if let Some(data) = line.strip_prefix("vmess://").filter(|s| !s.contains('@')) {
-        let v: serde_json::Value = serde_json::from_str(&decode64(data)?).ok()?;
-        // Provider compatibility permits extra VMess metadata. Conversion may not
-        // promise a faithful re-export when the importer does not model a field.
-        if converting {
-            let fields = v.as_object()?;
-            for (k, value) in fields {
-                match k.as_str() {
-                    "ps" | "net" | "tls" if value.is_string() => (),
-                    "add" | "port" | "id" => (),
-                    "aid" if value.as_u64().is_some_and(|n| n <= u16::MAX as u64)
-                        || value.as_str().is_some_and(|s| s.parse::<u16>().is_ok()) => (),
-                    "v" if value == "2" || value == 2 => (),
-                    "type" if value == "none" || value == "" => (),
-                    "scy" if value == "auto" => (),
-                    "path" | "host" if value == "" || (v["net"] == "ws" && value.is_string()) => (),
-                    "sni" if value == "" || (v["tls"] == "tls" && value.is_string()) => (),
-                    _ => return None,
-                }
-            }
-        }
-        let num = |key: &str| {
-            v[key]
-                .as_str()
-                .and_then(|s| s.parse::<u16>().ok())
-                .or_else(|| u16::try_from(v[key].as_u64()?).ok())
-        };
-        let mut m = Mapping::new();
-        m.insert("type".into(), "vmess".into());
-        m.insert(
-            "name".into(),
-            v["ps"]
-                .as_str()
-                .unwrap_or(&format!("node-{}", index + 1))
-                .into(),
-        );
-        m.insert("server".into(), v["add"].as_str()?.into());
-        m.insert("port".into(), num("port")?.into());
-        m.insert("uuid".into(), v["id"].as_str()?.into());
-        m.insert("alterId".into(), num("aid").unwrap_or(0).into());
-        m.insert("network".into(), v["net"].as_str().unwrap_or("tcp").into());
-        if v["net"] == "ws" {
-            let mut ws = Mapping::new();
-            ws.insert("path".into(), v["path"].as_str().unwrap_or("/").into());
-            if let Some(host) = v["host"].as_str().filter(|s| !s.is_empty()) {
-                let mut headers = Mapping::new();
-                headers.insert("Host".into(), host.into());
-                ws.insert("headers".into(), headers.into());
-            }
-            m.insert("ws-opts".into(), ws.into());
-        }
-        match v["tls"].as_str().unwrap_or("") {
-            "tls" => {
-                m.insert("tls".into(), true.into());
-                if let Some(sni) = v["sni"].as_str().filter(|s| !s.is_empty()) {
-                    m.insert("sni".into(), sni.into());
-                }
-            }
-            "" | "none" => (),
-            _ => return None,
-        }
-        return Some(m);
+        return vmess::parse(data, index, converting);
     }
     let url = Url::parse(line).ok()?;
     if !matches!(url.path(), "" | "/")
-        || (matches!(url.scheme(), "ss" | "socks5" | "http" | "https") && url.query().is_some())
+        || (matches!(url.scheme(), "socks5" | "http" | "https") && url.query().is_some())
     {
         return None;
     }
@@ -128,6 +70,7 @@ fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
         "ss" | "trojan" | "socks4" | "socks4a" | "socks5" | "juicity" | "vless" | "vmess" | "hysteria2" | "tuic" | "anytls" => {
             url.scheme()
         }
+        "hysteria" => "hysteria",
         "hy2" => "hysteria2",
         "http" | "https" => "http",
         _ => return None,
@@ -166,6 +109,9 @@ fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
             }
             put("cipher", cipher.into());
             put("password", password.into());
+        }
+        "hysteria" => {
+            if !user.is_empty() || pass.is_some() { return None; }
         }
         "vmess" | "vless" | "tuic" => {
             if kind == "tuic" {
@@ -210,6 +156,10 @@ pub fn import_subscription(input: &str) -> Result<Vec<OutboundNode>, ImportError
 }
 
 pub(crate) fn parse_links(input: &str, converting: bool) -> Result<Vec<OutboundNode>, ImportError> {
+    parse_located(input, converting, None)
+}
+
+pub(crate) fn parse_located(input: &str, converting: bool, mut lines: Option<&mut Vec<usize>>) -> Result<Vec<OutboundNode>, ImportError> {
     let invalid = |reason| ImportError {
         path: "subscription".into(),
         reason,
@@ -228,17 +178,22 @@ pub(crate) fn parse_links(input: &str, converting: bool) -> Result<Vec<OutboundN
         &decoded_list
     };
     let mut nodes = Vec::new();
+    let mut budget = LIMIT;
     for (i, raw) in list.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() {
             continue;
         }
-        nodes.push(Value::Mapping(link(line, i, converting).ok_or_else(|| {
-            ImportError {
-                path: format!("subscription line {}", i + 1),
-                reason: "invalid or unsupported share link",
-            }
-        })?));
+        let bad_line = || ImportError {
+            path: format!("subscription line {}", i + 1),
+            reason: "invalid or unsupported share link",
+        };
+        if let Some(encoded) = line.strip_prefix("ssd://") {
+            ssd::expand(encoded, i + 1, &mut nodes, &mut budget).ok_or_else(bad_line)?;
+        } else {
+            nodes.push(Value::Mapping(link(line, i, converting).ok_or_else(bad_line)?));
+        }
+        if let Some(rows) = &mut lines { rows.resize(nodes.len(), i + 1); }
     }
     if nodes.is_empty() {
         return Err(invalid("empty node list"));
@@ -303,6 +258,72 @@ mod tests {
             transport: crate::model::TransportOpts::Ws { path, headers, .. }, ..
         } if path == "/x?a=1+b" && headers.get("Host").is_some_and(|v| v == "ws.test")));
         assert!(matches!(&nodes[0].settings, OutboundSettings::Shadowsocks { password, .. } if password == "test:@value"));
+    }
+
+    #[test]
+    fn ssd_preserves_defaults_overrides_plugin_and_physical_lines() {
+        use crate::{model::ProxyProviderFormat::UriList, node_list::{Conversion, Error, Source, SourceLine, Target}};
+        let payload = r#"{"airport":"Example","port":443,"encryption":"aes-128-gcm","password":"a:b@/", "servers":[
+            {"remarks":"East","server":"2001:db8::1"},
+            {"remarks":"West","server":"edge.test","port":"8443","password":"override","plugin":"simple-obfs","plugin_options":"obfs=tls;obfs-host=site.test"}]}"#;
+        let list = format!("\nssd://{}\n\nanytls://fixture@tls.test:443#Secure", b64::URL_SAFE_NO_PAD.encode(payload));
+        let expected = import_subscription(&list).unwrap();
+        assert_eq!(expected.len(), 3);
+        assert!(matches!(&expected[0].settings, OutboundSettings::Shadowsocks {password, ..} if password == "a:b@/"));
+        assert!(matches!(&expected[1].settings, OutboundSettings::Shadowsocks {password, plugin_opts, ..}
+            if password == "override" && plugin_opts["host"] == "site.test" && expected[1].port == 8443));
+        let converted = Conversion::new(None, None, false).unwrap().add_source(Source::Auto, &list).unwrap().finish(Target::UriList, false).unwrap();
+        assert!(converted.document.contains("/?plugin=obfs-local%3Bobfs%3Dtls"));
+        assert!(import_subscription(&converted.document).unwrap() == expected);
+        let wrapped = b64::STANDARD.encode(&list);
+        let rejected = Conversion::new(Some("Secure"), None, false).unwrap().add(UriList, &wrapped).unwrap().finish(Target::Loon, false);
+        assert!(matches!(rejected, Err(Error::Unsupported {input:1, node:3, location:SourceLine(Some(4))})));
+    }
+
+    #[test]
+    fn invalid_ssd_member_or_plugin_rejects_the_entire_input_privately() {
+        for field in [r#""port":0"#, r#""server":"unexpected.test"#, r#""extra":"ignored"#,
+            r#""plugin":"unknown"#, r#""plugin":"simple-obfs","plugin_options":"obfs=tls;obfs=http"#] {
+            let body = format!(r#"{{"port":443,"encryption":"aes-128-gcm","password":"fixture-secret","servers":[{{"server":"a.test"}},{{"server":"b.test",{field}}}]}}"#);
+            let error = import_subscription(&format!("http://local.test\nssd://{}", b64::STANDARD.encode(body))).unwrap_err();
+            assert_eq!(error.path, "subscription line 2");
+            assert!(!error.to_string().contains("fixture-secret"));
+        }
+        for query in ["plugin=other", "plugin=obfs-local%3Bobfs%3Dhttp&plugin=x", "plugin=obfs-local%3Bobfs%3Dtls%3Bunknown%3D1", "security=tls"] {
+            assert!(import_subscription(&format!("ss://aes-128-gcm:fixture@host.test:443/?{query}")).is_err());
+        }
+    }
+
+    #[test]
+    fn vmess_v2_and_hysteria_preserve_transport_auth_and_verified_tls() {
+        use crate::{model::ProxyProviderFormat::UriList, node_list::{Conversion, Target}};
+        let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        for (net, host, path) in [("grpc", "", "svc-name"), ("grpc", "", "/service/path"),
+            ("h2", "first.test,second.test", "/p"), ("ws", "host.test", "/endpoint")] {
+            let json = serde_json::json!({"v":2,"add":"node.test","port":"443","id":id,"aid":0,
+                "scy":"aes-128-gcm","net":net,"host":host,"path":path,"tls":"tls","sni":"cert.test","fp":"chrome","alpn":"h2,http/1.1"});
+            let line = format!("vmess://{}", b64::STANDARD.encode(json.to_string()));
+            let rendered = Conversion::new(None, None, false).unwrap().add(UriList, &line).unwrap().finish(Target::UriList, false).unwrap();
+            let nodes = import_subscription(&rendered.document).unwrap();
+            let tls = nodes[0].tls.as_ref().unwrap();
+            assert!(tls.enabled && !tls.skip_cert_verify && tls.alpn == ["h2", "http/1.1"] && tls.utls_fingerprint.as_deref() == Some("chrome"));
+            assert!(matches!(&nodes[0].settings, OutboundSettings::Vmess { cipher, .. } if cipher == "aes-128-gcm"));
+            assert!(nodes == import_subscription(&line).unwrap());
+        }
+        let line = "hysteria://hy.test:8443?protocol=udp&auth=fixture%2B%40%3A&peer=cert.test&upmbps=12&downmbps=99&alpn=h3#edge";
+        let rendered = Conversion::new(None, None, false).unwrap().add(UriList, line).unwrap().finish(Target::UriList, false).unwrap();
+        let nodes = import_subscription(&rendered.document).unwrap();
+        assert!(matches!(&nodes[0].settings, OutboundSettings::Hysteria {auth_str, up_mbps:12, down_mbps:99, ..} if auth_str == "fixture+@:"));
+        assert_eq!(nodes[0].tls.as_ref().unwrap().sni.as_deref(), Some("cert.test"));
+        for fields in [r#""net":"grpc","type":"multi""#, r#""net":"tcp","tls":"tls","tls":"none""#,
+            r#""net":"tcp","fp":"chrome""#, r#""net":"tcp","tls":"tls","alpn":"h2,""#] {
+            let data = format!(r#"{{"add":"node.test","id":"{id}","port":"443",{fields}}}"#);
+            let line = format!("vmess://{}", b64::STANDARD.encode(data));
+            assert!(Conversion::new(None,None,false).unwrap().add(UriList, &line).is_err());
+        }
+        for field in ["protocol=faketcp", "insecure=true", "peer=one.test&sni=two.test", "auth=x&auth=y", "downmbps=0"] {
+            assert!(import_subscription(&format!("hysteria://hy.test:443?{field}")).is_err());
+        }
     }
 
     #[test]

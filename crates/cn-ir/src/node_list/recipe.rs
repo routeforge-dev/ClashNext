@@ -23,6 +23,8 @@ enum Step {
     Sort { by: Key, #[serde(default)] descending: bool },
     Priority { patterns: Vec<String> },
     Set { when: Condition, udp: Option<bool>, tfo: Option<bool> },
+    Flag { remove: bool },
+    Deduplicate { #[serde(default)] keep_last: bool },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -40,6 +42,8 @@ struct Condition {
     tls: Option<bool>,
     udp: Option<bool>,
     ipv6: Option<bool>,
+    regions: Option<Vec<String>>,
+    endpoint_valid: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -51,6 +55,42 @@ pub struct Counts {
     after: usize,
 }
 
+/// A single unambiguous label hint, never a measured exit location.
+pub fn region_hint(name: &str) -> Option<&'static str> {
+    let upper = if name.bytes().any(|b| b.is_ascii_lowercase()) {
+        std::borrow::Cow::Owned(name.to_ascii_uppercase())
+    } else {
+        std::borrow::Cow::Borrowed(name)
+    };
+    let mut found = None;
+    for (cc, aliases) in [
+        ("HK", "香港|🇭🇰|HONG KONG|HONGKONG"),
+        ("TW", "台湾|台灣|臺灣|🇹🇼|TAIWAN"),
+        ("SG", "新加坡|狮城|🇸🇬|SINGAPORE"),
+        ("JP", "日本|东京|東京|🇯🇵|JAPAN|TOKYO"),
+        ("US", "美国|美國|🇺🇸|UNITED STATES|USA"),
+        ("KR", "韩国|韓國|🇰🇷|KOREA"),
+        ("GB", "英国|英國|🇬🇧|UNITED KINGDOM|UK"),
+        ("DE", "德国|德國|🇩🇪|GERMANY"),
+        ("CA", "加拿大|🇨🇦|CANADA"),
+        ("FR", "法国|法國|🇫🇷|FRANCE"),
+        ("AU", "澳大利亚|澳洲|🇦🇺|AUSTRALIA"),
+        ("CN", "中国大陆|中国内地|🇨🇳|CHINA"),
+    ] {
+        // Match standalone country tags (including SG01), never US in RUSSIA.
+        let word = |tag: &str| upper.split(|ch: char| !ch.is_ascii_alphabetic()).any(|s| s == tag);
+        if word(cc) || aliases.split('|').any(|s| {
+            if s.bytes().all(|b| b.is_ascii_alphabetic()) { word(s) } else { upper.contains(s) }
+        }) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(cc);
+        }
+    }
+    found
+}
+
 fn pattern(value: &str) -> Option<Regex> {
     if value.is_empty() || value.len() > 1024 { return None; }
     regex::RegexBuilder::new(value).size_limit(1 << 20).build().ok()
@@ -60,13 +100,36 @@ fn plain(text: &str) -> bool {
     text.len() <= 256 && !text.chars().any(char::is_control)
 }
 
+fn endpoint_valid(host: &str, port: u16) -> bool {
+    if port == 0 { return false; }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return !ip.is_unspecified() && !ip.is_multicast() && ip != std::net::Ipv4Addr::BROADCAST;
+    }
+    let host = host.strip_suffix('.').unwrap_or(host);
+    !host.is_empty() && host.len() <= 253 && !host.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && host.split('.').all(|label| (1..=63).contains(&label.len()) && !label.starts_with('-') && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+fn flag_name(name: &str, remove: bool) -> Option<String> {
+    let Some(region) = region_hint(name) else { return Some(name.to_owned()); };
+    let flag: String = region.bytes().map(|c| char::from_u32(0x1f1e6 + u32::from(c - b'A')).unwrap()).collect();
+    if remove {
+        return Some(name.strip_prefix(&flag).map(str::trim_start).unwrap_or(name).to_owned());
+    }
+    if name.contains(&flag) { Some(name.to_owned()) } else { Some(format!("{flag} {name}")) }
+}
+
 impl Condition {
     fn compile(&self) -> Option<impl Fn(&Selected) -> bool + '_> {
         if self.min_port == Some(0) || self.source == Some(0)
+            || self.regions.as_ref().is_some_and(|codes| codes.is_empty() || codes.len() > 32
+                || codes.iter().any(|code| code.len() != 2 || region_hint(code).is_none_or(|cc| !cc.eq_ignore_ascii_case(code))))
             || self.min_port.unwrap_or(1) > self.max_port.unwrap_or(u16::MAX)
             || self.protocols.as_ref().is_some_and(|v| v.is_empty() || v.len() > 32 || v.iter().any(|p| p.is_empty() || !plain(p)))
             || (self.name.is_none() && self.protocols.is_none() && self.min_port.is_none() && self.max_port.is_none()
-                && self.source.is_none() && self.tls.is_none() && self.udp.is_none() && self.ipv6.is_none()) { return None; }
+                && self.source.is_none() && self.tls.is_none() && self.udp.is_none() && self.ipv6.is_none()
+                && self.regions.is_none() && self.endpoint_valid.is_none()) { return None; }
         let regex = match &self.name { None => None, Some(p) => Some(pattern(p)?) };
         Some(move |item: &Selected| {
             let n = &item.node;
@@ -77,6 +140,9 @@ impl Condition {
                 && self.ipv6.is_none_or(|v| n.server.parse::<std::net::Ipv6Addr>().is_ok() == v)
                 && self.protocols.as_ref().is_none_or(|kinds| kinds.iter().any(|p| p.eq_ignore_ascii_case(n.kind().display_badge())))
                 && regex.as_ref().is_none_or(|p| p.is_match(&n.name))
+                && self.endpoint_valid.is_none_or(|v| endpoint_valid(&n.server, n.port) == v)
+                && self.regions.as_ref().is_none_or(|codes| region_hint(&n.name)
+                    .is_some_and(|cc| codes.iter().any(|code| cc.eq_ignore_ascii_case(code))))
         })
     }
 }
@@ -97,7 +163,8 @@ impl Recipe {
             let after = list.nodes.len();
             if after == 0 { return Err(Error::EmptyStep(step)); }
             let removed = before - after;
-            list.filtered += removed;
+            if matches!(op, Step::Deduplicate { .. }) { list.duplicates += removed; }
+            else { list.filtered += removed; }
             list.steps.push(Counts { step, before, removed, changed, after });
         }
         Ok(())
@@ -107,6 +174,8 @@ impl Recipe {
 impl Step {
     fn apply(&self, entries: &mut Vec<Selected>) -> Option<usize> {
         match self {
+            Self::Flag { remove } => rename(entries, |name| flag_name(name, *remove)),
+            Self::Deduplicate { keep_last } => deduplicate(entries, *keep_last),
             Self::Keep { when } | Self::Remove { when } => {
                 let matches = when.compile()?;
                 let keep = matches!(self, Self::Keep { .. });
@@ -171,6 +240,39 @@ impl Step {
             _ => None,
         }
     }
+}
+
+// Compare the entire node except its display name. A digest is only an
+// index: equality (including credentials, TLS and dialer) is authoritative.
+fn deduplicate(entries: &mut Vec<Selected>, keep_last: bool) -> Option<usize> {
+    use sha2::{Digest, Sha256};
+    let mut index = HashMap::<[u8; 32], usize>::new();
+    let mut aliases = HashMap::new();
+    let mut names: Vec<_> = entries.iter_mut().map(|e| std::mem::take(&mut e.node.name)).collect();
+    for pos in 0..entries.len() {
+        let i = if keep_last { entries.len() - 1 - pos } else { pos };
+        let mut digest = Sha256::new();
+        serde_json::to_writer(&mut digest, &entries[i].node).ok()?;
+        let key: [u8; 32] = digest.finalize().into();
+        if let Some(&previous) = index.get(&key) {
+            if entries[i].node != entries[previous].node { return None; }
+            aliases.insert(std::mem::take(&mut names[i]), previous);
+        } else { index.insert(key, i); }
+    }
+    let mut changed = 0;
+    for (i, entry) in entries.iter_mut().enumerate() {
+        if names[i].is_empty() { continue; }
+        if let Some(via) = &mut entry.node.dialer_proxy {
+            if let Some(&destination) = aliases.get(via) {
+                if i == destination { return None; }
+                via.clone_from(&names[destination]);
+                changed += 1;
+            }
+        }
+    }
+    for (entry, name) in entries.iter_mut().zip(names) { entry.node.name = name; }
+    entries.retain(|e| !e.node.name.is_empty());
+    Some(changed)
 }
 
 fn moved(entries: &[Selected], previous: Vec<(usize, usize)>) -> usize {

@@ -285,6 +285,65 @@ fn proxy_serves_singbox_json_profile_over_loopback() {
 }
 
 #[test]
+fn private_host_keeps_template_and_full_profile_reviews_separate() {
+    use std::process::Stdio;
+    let call = |kind: &str, body: &Value, revision: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cn"));
+        command.args(["sub", "render", "--kind", kind]);
+        if let Some(token) = revision { command.args(["--expect-revision", token]); }
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), body).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let template = json!({"version":1,"artifact":{"kind":"rule-set","behavior":"classical","format":"text","rules":["DOMAIN,private.test"]}});
+    let full = json!({"from":"clash","to":"clash","profile":"rules: ['DOMAIN,private.test,REJECT', 'MATCH,DIRECT']\n"});
+    for (kind, input, wrong) in [("profile", &full, &template), ("artifact", &template, &full)] {
+        let preview = call(kind, input, None);
+        assert_eq!(preview["status"], "preview");
+        assert!(!preview.to_string().contains("private.test"));
+        let token = preview["revision"].as_str().unwrap();
+        assert!(call(kind, wrong, Some(token)).get("document").is_none());
+        assert!(call(kind, input, Some(token))["document"].as_str().unwrap().contains("private.test"));
+    }
+}
+
+#[test]
+fn reviewed_profile_does_not_expose_secrets_follow_changes_or_replace_its_source() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("source.yaml");
+    let dest = root.path().join("new.yaml");
+    let source = "proxies: [{name: node, type: socks5, server: private.test, port: 1080, username: account, password: fixture}]\nproxy-groups: [{name: Example, type: select, proxies: [node]}]\nrules: ['MATCH,Example']\n";
+    fs::write(&file, source).unwrap();
+    let run = |options: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_cn")).args(["profile", "convert", "--from", "clash", "--to", "clash", "--profile"])
+            .arg(&file).args(options).output().unwrap();
+        for data in [&result.stdout, &result.stderr] {
+            let text = String::from_utf8_lossy(data);
+            assert!(!text.contains("private.test") && !text.contains("account") && !text.contains("fixture"));
+        }
+        result
+    };
+    let result = run(&["--preview"]);
+    assert!(result.status.success());
+    let preview: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(preview["groups"], 1);
+    assert_eq!(preview["rules"], 1);
+    let revision = preview["revision"].as_str().unwrap();
+    assert!(!run(&["--output", file.to_str().unwrap()]).status.success());
+    assert!(fs::read_to_string(&file).unwrap() == source);
+    let export = ["--expect-revision", revision, "--output", dest.to_str().unwrap()];
+    fs::write(&file, format!("# changed\n{source}")).unwrap();
+    assert!(!run(&export).status.success() && !dest.exists());
+    fs::write(&file, source).unwrap();
+    assert!(run(&export).status.success());
+    assert!(!run(&export).status.success());
+    let converted = fs::read_to_string(dest).unwrap();
+    assert!(cn_ir::clash::import_clash_yaml(&converted).unwrap() == cn_ir::clash::import_clash_yaml(source).unwrap());
+}
+
+#[test]
 fn convert_fails_closed_without_echoing_credentials() {
     let bad = temp_path("bad-singbox.json");
     let secret = "top-secret-token-99";

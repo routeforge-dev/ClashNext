@@ -27,10 +27,25 @@ pub(crate) enum Action {
         #[arg(long, requires = "output", conflicts_with = "preview")]
         expect_revision: Option<String>,
     },
-    /// Convert local node lists offline. Preview returns counts and a review revision, never nodes.
+    /// Convert local lists offline by default. DNS and local scripts require independent grants.
     Convert {
         #[command(flatten)]
         list: ListJob,
+        /// Local JavaScript producing a bounded recipe. Preview first for its exact SHA-256.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["recipe", "sort"])]
+        processor: Option<PathBuf>,
+        /// Authorize that exact local script for this invocation. No network or storage access.
+        #[arg(long, value_name = "SHA256", requires = "processor")]
+        allow_processor: Option<String>,
+        /// Prepare a separate grant for direct DNS queries to one numeric resolver (no system fallback).
+        #[arg(long, value_name = "IP:PORT")]
+        resolve_via: Option<std::net::SocketAddr>,
+        /// Resolve AAAA instead of A records.
+        #[arg(long, requires = "resolve_via")]
+        resolve_ipv6: bool,
+        /// Permit sending only the prepared server names to this resolver for this invocation.
+        #[arg(long, requires = "resolve_via", value_name = "PLAN")]
+        allow_resolve: Option<String>,
         #[arg(long, conflicts_with = "output", required_unless_present = "output")]
         preview: bool,
         /// Contains node credentials. Never replaces an existing file.
@@ -47,10 +62,24 @@ pub(crate) enum Action {
         #[arg(long, value_name = "FILE")]
         recipe: Option<PathBuf>,
     },
-    /// Private host protocol. Reads a node-list request from stdin. Confirmed output contains credentials.
+    /// Private host protocol. Read an offline request from stdin. Confirmed output may contain credentials.
     Render {
+        #[arg(long, value_enum, default_value = "nodes")]
+        kind: RenderKind,
         #[arg(long)]
         expect_revision: Option<String>,
+    },
+    /// Review or privately export one fresh cached provider. Never downloads or publishes a URL.
+    Export {
+        #[arg(long)] profile: PathBuf,
+        #[arg(long)] state_dir: PathBuf,
+        #[arg(long)] provider: String,
+        #[arg(long, value_enum)] to: ListTarget,
+        #[arg(long, required_unless_present = "output", conflicts_with = "output")] preview: bool,
+        #[arg(long, requires_all = ["expect_revision", "allow_credentials"])] output: Option<PathBuf>,
+        #[arg(long, requires = "output")] expect_revision: Option<String>,
+        /// Authorize writing the reviewed cleartext credentials to this new file only.
+        #[arg(long, requires = "output")] allow_credentials: bool,
     },
     /// Fetch subscriptions directly and atomically replace validated caches.
     Update {
@@ -71,7 +100,10 @@ pub(crate) enum Action {
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
-pub(crate) enum ListSource { UriList, Clash, SurgeList, Singbox, Auto }
+pub(crate) enum RenderKind { Nodes, Artifact, Profile }
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum ListSource { UriList, Clash, SurgeList, Singbox, Auto, Qx, Loon }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum ListTarget {
@@ -105,18 +137,35 @@ pub(crate) struct ListJob {
     pub sort: bool,
 }
 
+impl ListTarget {
+    fn target(self) -> cn_ir::node_list::Target {
+        use cn_ir::node_list::Target;
+        match self {
+            Self::Clash => Target::Clash,
+            Self::Singbox => Target::SingBox,
+            Self::UriList => Target::UriList,
+            Self::SurgeList => Target::SurgeList,
+            Self::SurgeMac => Target::SurgeMac,
+            Self::Loon => Target::Loon,
+            Self::Qx => Target::Qx,
+            Self::Surfboard => Target::Surfboard,
+            Self::Egern => Target::Egern,
+            Self::Shadowrocket => Target::Shadowrocket,
+            Self::Stash => Target::Stash,
+            Self::Mihomo => Target::Mihomo,
+            Self::Json => Target::Json,
+            Self::V2ray => Target::V2ray,
+        }
+    }
+}
+
 impl ListJob {
     pub fn render(&self, inline: Option<&cn_ir::node_list::recipe::Recipe>) -> Result<cn_ir::node_list::Converted, String> {
-        self.render_reviewed(None, inline)
+        self.prepare(None, inline, None)?.finish(self.to.target(), self.sort).map_err(|e| e.to_string())
     }
 
-    fn render_reviewed(&self, mut review: Option<&mut Context>, inline: Option<&cn_ir::node_list::recipe::Recipe>) -> Result<cn_ir::node_list::Converted, String> {
-        // Length-prefix variable fields, including filtered-out input and file
-        // boundaries. Hash the buffers used below, not a second read of the paths.
-        fn field(ctx: &mut Context, bytes: &[u8]) {
-            ctx.update(&(bytes.len() as u64).to_be_bytes());
-            ctx.update(bytes);
-        }
+    fn prepare(&self, mut review: Option<&mut Context>, inline: Option<&cn_ir::node_list::recipe::Recipe>,
+               processor: Option<&[u8]>) -> Result<cn_ir::node_list::Conversion, String> {
         if let Some(ctx) = review.as_deref_mut() {
             ctx.update(b"cn-node-list-review-v1");
             field(ctx, self.from.to_possible_value().unwrap().get_name().as_bytes());
@@ -128,29 +177,15 @@ impl ListJob {
             ctx.update(&[self.deduplicate as u8, self.sort as u8]);
             ctx.update(&(self.input.len() as u64).to_be_bytes());
         }
-        use cn_ir::{model::ProxyProviderFormat as Format, node_list::{Conversion, Source, Target}};
+        use cn_ir::{model::ProxyProviderFormat as Format, node_list::{Conversion, Source}};
         let from = match self.from {
             ListSource::UriList => Source::Fixed(Format::UriList),
             ListSource::Clash => Source::Fixed(Format::Clash),
             ListSource::SurgeList => Source::Fixed(Format::SurgeList),
             ListSource::Singbox => Source::Fixed(Format::SingBox),
             ListSource::Auto => Source::Auto,
-        };
-        let target = match self.to {
-            ListTarget::Clash => Target::Clash,
-            ListTarget::Singbox => Target::SingBox,
-            ListTarget::UriList => Target::UriList,
-            ListTarget::SurgeList => Target::SurgeList,
-            ListTarget::SurgeMac => Target::SurgeMac,
-            ListTarget::Loon => Target::Loon,
-            ListTarget::Qx => Target::Qx,
-            ListTarget::Surfboard => Target::Surfboard,
-            ListTarget::Egern => Target::Egern,
-            ListTarget::Shadowrocket => Target::Shadowrocket,
-            ListTarget::Stash => Target::Stash,
-            ListTarget::Mihomo => Target::Mihomo,
-            ListTarget::Json => Target::Json,
-            ListTarget::V2ray => Target::V2ray,
+            ListSource::Qx => Source::Qx,
+            ListSource::Loon => Source::Loon,
         };
         let mut conversion = Conversion::new(self.filter.as_deref(), self.exclude.as_deref(), self.deduplicate)
             .map_err(|e| e.to_string())?;
@@ -158,9 +193,23 @@ impl ListJob {
             let bytes = crate::sync_cli::read_document(path, conversion.remaining_bytes() as u64)?;
             let text = std::str::from_utf8(&bytes).map_err(|_| "node list is not UTF-8")?;
             if let Some(ctx) = review.as_deref_mut() { field(ctx, &bytes); }
-            conversion = conversion.add(from.resolve(text), text).map_err(|e| e.to_string())?;
+            conversion = conversion.add_source(from, text).map_err(|e| e.to_string())?;
         }
-        let recipe = if let Some(path) = &self.recipe {
+        let recipe = if let Some(script) = processor {
+            let source = std::str::from_utf8(script).map_err(|_| "invalid local processor")?;
+            let input = conversion.processor_input().map_err(|_| "local processors accept at most 256 nodes")?;
+            let output = cn_script::execute(source, &input).map_err(|_| "local processor failed")?;
+            if !output["writes"].as_object().is_some_and(|v| v.is_empty()) || !output["notifications"].as_array().is_some_and(|v| v.is_empty()) {
+                return Err("processor store writes and notifications are not allowed".into());
+            }
+            let bytes = serde_json::to_vec(&output["result"]).map_err(|_| "invalid processor result")?;
+            if let Some(ctx) = review.as_deref_mut() {
+                field(ctx, b"cn-local-processor-v1");
+                field(ctx, script);
+                field(ctx, &bytes);
+            }
+            Some(cn_ir::node_list::recipe::Recipe::parse(&bytes).map_err(|_| "processor must return a local recipe")?)
+        } else if let Some(path) = &self.recipe {
             let bytes = crate::sync_cli::read_document(path, 65536)?;
             if let Some(ctx) = review.as_deref_mut() {
                 field(ctx, b"cn-recipe-v1");
@@ -168,14 +217,34 @@ impl ListJob {
             }
             Some(cn_ir::node_list::recipe::Recipe::parse(&bytes).map_err(|e| e.to_string())?)
         } else { None };
-        let result = conversion.render(target, self.sort, recipe.as_ref().or(inline)).map_err(|e| match e {
+        conversion.process(self.sort, recipe.as_ref().or(inline)).map_err(|e| match e {
             cn_ir::node_list::Error::Recipe(step) if inline.is_some() =>
                 format!("第 {step} 步失败：检查重名、名称长度或节点依赖。"),
             _ => e.to_string(),
-        })?;
-        if let Some(ctx) = review { field(ctx, result.document.as_bytes()); }
-        Ok(result)
+        })
     }
+}
+
+// Bind the exact input buffers, including filtered-out entries and file boundaries.
+fn field(ctx: &mut Context, bytes: &[u8]) {
+    ctx.update(&(bytes.len() as u64).to_be_bytes());
+    ctx.update(bytes);
+}
+
+async fn resolve_selected(names: std::collections::BTreeSet<&str>, addr: std::net::SocketAddr, ipv6: bool)
+    -> Result<BTreeMap<String, std::net::IpAddr>, &'static str> {
+    use cn_dns::resolver::{fixed_address, RecordType};
+    use ring::rand::{SecureRandom, SystemRandom};
+    let random = SystemRandom::new();
+    let ty = if ipv6 { RecordType::AAAA } else { RecordType::A };
+    let mut answers = BTreeMap::new();
+    for name in names {
+        let mut id = [0; 2];
+        random.fill(&mut id).map_err(|_| "DNS request unavailable")?;
+        let ip = fixed_address(addr, name, ty, u16::from_be_bytes(id)).await.map_err(|_| "no unique direct DNS answer")?;
+        answers.insert(name.to_owned(), ip);
+    }
+    Ok(answers)
 }
 
 fn report(name: &str, meta: Option<&Metadata>, failure: Option<&RefreshFailure>) -> Value {
@@ -241,8 +310,57 @@ fn list(state: &Path) -> Result<Value, String> {
     Ok(json!({"providers":providers}))
 }
 
+fn export_cached(profile: &Path, state: &Path, provider: &str, to: ListTarget,
+                 expected: Option<&str>, output: Option<&Path>) -> Result<Value, String> {
+    use crate::sync_cli::{publish_document, read_document};
+    use cn_ir::providers::{Cache, LIMIT};
+    let source = read_document(profile, LIMIT as u64)?;
+    let profile = cn_ir::clash::import_clash_yaml(std::str::from_utf8(&source).map_err(|_| "invalid profile")?)
+        .map_err(|_| "cannot read provider configuration")?;
+    let spec = profile.proxy_providers.get(provider).ok_or("unknown provider")?;
+    cn_ir::providers::validate(provider, spec).map_err(|_| "invalid provider")?;
+    let dir = state.join("providers");
+    let lock = fs::File::open(dir.join(format!("{provider}.lock"))).map_err(|_| "refresh provider before export")?;
+    fs2::FileExt::try_lock_shared(&lock).map_err(|_| "provider refresh in progress")?;
+    if dir.join(format!("{provider}.error")).try_exists().map_err(|_| "cannot verify provider health")? {
+        return Err("provider requires a successful refresh before export".into());
+    }
+    let metadata = read_document(&dir.join(format!("{provider}.json")), 65536)?;
+    let meta: Metadata = serde_json::from_slice(&metadata).map_err(|_| "invalid provider metadata")?;
+    let expired = || !meta.current_for(spec);
+    if expired() { return Err("provider refresh due; no export authorized".into()); }
+    let raw = read_document(&dir.join(format!("{provider}.yaml")), (LIMIT * 6 + 1024) as u64)?;
+    let cache = Cache::reviewed(&raw, spec, &meta.sha256).map_err(|_| "provider payload or source changed")?;
+    let result = cn_ir::node_list::Conversion::new(spec.filter.as_deref(), spec.exclude_filter.as_deref(), false)
+        .and_then(|c| c.add(spec.format, &cache.payload)).and_then(|c| c.finish(to.target(), false))
+        .map_err(|e| e.to_string())?;
+    let mut review = Context::new(&SHA256);
+    for input in [b"cn-provider-export-v1".as_slice(), source.as_slice(), provider.as_bytes(), metadata.as_slice(),
+                  to.to_possible_value().unwrap().get_name().as_bytes(), result.document.as_bytes()] {
+        review.update(&(input.len() as u64).to_be_bytes());
+        review.update(input);
+    }
+    let revision = hex::encode(review.finish());
+    let mut reply = json!({"status":"preview", "nodes":result.nodes, "filtered":result.filtered,
+        "bytes":result.document.len(), "interval_secs":spec.interval_secs, "age_secs":meta.age(), "contains_credentials":true});
+    match (expected, output) {
+        (None, None) => reply["revision"] = json!(revision),
+        (Some(previous), Some(path)) if previous == revision && !expired() => {
+            let parent = crate::parent_id(path).map_err(|_| "cannot identify output directory")?;
+            publish_document(path, result.document.as_bytes(), parent)?;
+            reply["status"] = json!("saved");
+        }
+        _ => return Err("provider review changed; preview again".into()),
+    }
+    Ok(reply)
+}
+
 pub(crate) fn run(action: Action) -> Result<Value, String> {
     match action {
+        Action::Export { profile, state_dir, provider, to, preview, output, expect_revision, allow_credentials } => {
+            if !preview && !allow_credentials { return Err("explicit credential export required".into()); }
+            export_cached(&profile, &state_dir, &provider, to, expect_revision.as_deref(), output.as_deref())
+        }
         Action::Artifact { template, preview, output, expect_revision } => {
             let raw = crate::sync_cli::read_document(&template, cn_client::node_list::REQUEST_LIMIT as u64)?;
             let mut result = cn_client::sub_artifact::request(&raw, expect_revision.as_deref());
@@ -258,9 +376,49 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
         }
         #[cfg(not(target_os = "ios"))]
         Action::Recipe { recipe } => crate::cui::edit_recipe(recipe.as_deref()),
-        Action::Convert { list, output, preview, expect_revision } => {
+        Action::Convert { list, output, preview, expect_revision, processor, allow_processor, resolve_via, resolve_ipv6, allow_resolve } => {
+            let script = if let Some(path) = processor {
+                if !preview && expect_revision.is_none() { return Err("preview the processor result before export".into()); }
+                let name = path.to_string_lossy();
+                if name.contains("://") || name.starts_with("//") || name.starts_with(r"\\") {
+                    return Err("choose a local processor file".into());
+                }
+                let bytes = crate::sync_cli::read_document(&path, 256 * 1024)?;
+                let sha = hex::encode(ring::digest::digest(&SHA256, &bytes));
+                if preview && allow_processor.is_none() {
+                    return Ok(json!({"status":"permission_required","processor_sha256":sha,"bytes":bytes.len()}));
+                }
+                if allow_processor.as_deref() != Some(sha.as_str()) { return Err("processor not approved or changed".into()); }
+                Some(bytes)
+            } else { None };
             let mut review = (preview || expect_revision.is_some()).then(|| Context::new(&SHA256));
-            let result = list.render_reviewed(review.as_mut(), None)?;
+            let mut prepared = list.prepare(review.as_mut(), None, script.as_ref().map(|s| s.as_slice()))?;
+            let mut resolved = 0;
+            if let Some(addr) = resolve_via {
+                if addr.port() == 0 || addr.ip().is_unspecified() || addr.ip().is_multicast() || addr.ip() == std::net::Ipv4Addr::BROADCAST {
+                    return Err("choose a numeric unicast DNS endpoint".into());
+                }
+                let ctx = review.as_mut().ok_or("review the DNS plan before export")?;
+                let names = prepared.resolution_hosts().map_err(|e| e.to_string())?;
+                if names.is_empty() { return Err("no domain endpoints selected".into()); }
+                field(ctx, b"cn-explicit-dns-v1");
+                field(ctx, addr.to_string().as_bytes());
+                ctx.update(&[resolve_ipv6 as u8]);
+                for name in &names { field(ctx, name.as_bytes()); }
+                let grant = hex::encode(ctx.clone().finish());
+                if allow_resolve.is_none() && preview {
+                    return Ok(json!({"status":"dns_permission_required", "plan":grant, "domains":names.len(),
+                        "record_type":if resolve_ipv6 {"AAAA"} else {"A"}}));
+                }
+                if allow_resolve.as_deref() != Some(grant.as_str()) { return Err("DNS plan changed or not approved".into()); }
+                let answers = crate::live_cli::block_on_cli(async {
+                    tokio::time::timeout(Duration::from_secs(15), resolve_selected(names, addr, resolve_ipv6)).await
+                })?.map_err(|_| "DNS plan timed out")??;
+                resolved = answers.len();
+                prepared = prepared.pin_addresses(&answers).map_err(|e| e.to_string())?;
+            }
+            let result = prepared.finish(list.to.target(), list.sort).map_err(|e| e.to_string())?;
+            if let Some(ctx) = review.as_mut() { field(ctx, result.document.as_bytes()); }
             let revision = review.map(|ctx| hex::encode(ctx.finish()));
             if expect_revision.is_some() && expect_revision != revision {
                 return Err("node list review changed; preview again".into());
@@ -273,17 +431,24 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
                 "sources":list.input.len(), "nodes":result.nodes, "filtered":result.filtered,
                 "duplicates":result.duplicates, "bytes":result.document.len()});
             if !result.steps.is_empty() { report["steps"] = json!(result.steps); }
+            if resolved != 0 { report["resolved_domains"] = json!(resolved); }
             if preview { report["revision"] = json!(revision); }
             Ok(report)
         }
-        Action::Render { expect_revision } => {
-            use cn_client::node_list::{request, REQUEST_LIMIT};
+        Action::Render { kind, expect_revision } => {
+            use cn_client::node_list::REQUEST_LIMIT;
             let mut bytes = zeroize::Zeroizing::new(Vec::new());
             std::io::stdin().lock().take(REQUEST_LIMIT as u64 + 1).read_to_end(&mut bytes)
-                .map_err(|_| "cannot read private node-list request")?;
+                .map_err(|_| "cannot read private request")?;
+            if bytes.len() > REQUEST_LIMIT { return Err("private request too large".into()); }
+            let request = match kind {
+                RenderKind::Nodes => cn_client::node_list::request,
+                RenderKind::Artifact => cn_client::sub_artifact::request,
+                RenderKind::Profile => cn_client::profile_conversion::request,
+            };
             let reply = request(&bytes, expect_revision.as_deref());
             if reply["status"] == "rendered" && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-                return Err("confirmed node-list output requires a private pipe".into());
+                return Err("confirmed output requires a private pipe".into());
             }
             Ok(reply)
         }

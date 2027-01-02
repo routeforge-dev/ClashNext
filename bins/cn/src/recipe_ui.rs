@@ -16,11 +16,11 @@ const INVALID: &str = "处理链格式无效，仅支持本机内置操作。";
 
 #[derive(Clone, Copy)]
 enum Field {
-    Name, Protocols, MinPort, MaxPort, Source, Tls, Udp, Ipv6,
+    Name, Protocols, MinPort, MaxPort, Source, Tls, Udp, Ipv6, Regions, EndpointValid, RemoveFlag, KeepLast,
     Text, Pattern, Replacement, Priority, By, Descending, SetUdp, SetTfo,
 }
 use Field::*;
-const CONDITIONS: &[Field] = &[Name, Protocols, MinPort, MaxPort, Source, Tls, Udp, Ipv6];
+const CONDITIONS: &[Field] = &[Name, Protocols, MinPort, MaxPort, Source, Tls, Udp, Ipv6, Regions, EndpointValid];
 
 struct Operation {
     key: &'static str,
@@ -38,6 +38,8 @@ const OPS: &[Operation] = &[
     Operation { key: "priority", title: "优先级", conditional: false, fields: &[Priority] },
     Operation { key: "sort", title: "排序", conditional: false, fields: &[By, Descending] },
     Operation { key: "set", title: "设置", conditional: true, fields: &[SetUdp, SetTfo] },
+    Operation { key: "flag", title: "地区标记", conditional: false, fields: &[RemoveFlag] },
+    Operation { key: "deduplicate", title: "节点去重", conditional: false, fields: &[KeepLast] },
 ];
 
 fn operation(step: &Value) -> Option<&'static Operation> {
@@ -55,6 +57,10 @@ impl Field {
             Tls => ("tls", "匹配 TLS", "节点是否启用 TLS"),
             Udp => ("udp", "匹配 UDP", "节点是否启用 UDP"),
             Ipv6 => ("ipv6", "匹配 IPv6", "服务器地址是否为 IPv6 字面量"),
+            Regions => ("regions", "名称地区", "如 HK,JP，仅按名称，不测出口"),
+            EndpointValid => ("endpoint_valid", "地址有效", "仅检查地址和端口，不联网"),
+            RemoveFlag => ("remove", "地区标记", "只处理标注唯一的地区"),
+            KeepLast => ("keep_last", "保留位置", "仅合并除名称外完全相同的节点"),
             Text => ("text", "添加文本", "按原样添加，最多 256 字节"),
             Pattern => ("pattern", "查找正则", "替换所有匹配项"),
             Replacement => ("replacement", "替换文本", "字面替换，留空删除匹配内容"),
@@ -68,7 +74,9 @@ impl Field {
 
     fn choices(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Tls | Udp | Ipv6 | SetUdp | SetTfo => &[("", "不限"), ("true", "是"), ("false", "否")],
+            Tls | Udp | Ipv6 | SetUdp | SetTfo | EndpointValid => &[("", "不限"), ("true", "是"), ("false", "否")],
+            RemoveFlag => &[("false", "添加"), ("true", "移除前缀")],
+            KeepLast => &[("false", "第一条"), ("true", "最后一条")],
             By => &[("name", "名称"), ("protocol", "协议"), ("port", "端口"), ("source", "来源")],
             Descending => &[("false", "升序"), ("true", "降序")],
             _ => &[],
@@ -80,7 +88,7 @@ impl Field {
     }
 
     fn condition(self) -> bool {
-        matches!(self, Name | Protocols | MinPort | MaxPort | Source | Tls | Udp | Ipv6)
+        matches!(self, Name | Protocols | MinPort | MaxPort | Source | Tls | Udp | Ipv6 | Regions | EndpointValid)
     }
 
     fn parse(self, value: &str) -> Result<Value, &'static str> {
@@ -89,6 +97,12 @@ impl Field {
                 if value.is_empty() || value.len() > 1024 || regex::RegexBuilder::new(value).size_limit(1 << 20).build().is_err() {
                     return Err("正则无效或过长");
                 }
+            }
+            Regions => {
+                let codes: Vec<_> = value.split(',').map(str::trim).collect();
+                if codes.len() > 32 || codes.iter().any(|code| code.len() != 2 || cn_ir::node_list::recipe::region_hint(code)
+                    .is_none_or(|cc| !cc.eq_ignore_ascii_case(code))) { return Err("请输入支持的两字母地区代码"); }
+                return Ok(json!(codes));
             }
             Protocols => {
                 let badges: Vec<_> = value.split(',').map(str::trim).collect();
@@ -102,7 +116,7 @@ impl Field {
             Source => return value.parse::<usize>().ok().filter(|n| *n != 0)
                 .map(|n| json!(n)).ok_or("来源序号须为正整数"),
             Text | Replacement if value.len() > 256 || value.chars().any(char::is_control) => return Err("文本无效或超过 256 字节"),
-            Descending | SetUdp | SetTfo | Tls | Udp | Ipv6 => return Ok(json!(value == "true")),
+            Descending | SetUdp | SetTfo | Tls | Udp | Ipv6 | EndpointValid | RemoveFlag | KeepLast => return Ok(json!(value == "true")),
             By | Text | Replacement => (),
         }
         Ok(json!(value))
@@ -129,7 +143,7 @@ impl Draft {
                     rows.extend(patterns.iter().map(|p| (Priority, p.as_str().unwrap_or_default().to_owned())));
                     continue;
                 }
-                (Protocols, Value::Array(names)) => names.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","),
+                (Protocols | Regions, Value::Array(names)) => names.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","),
                 (_, Value::Null) => field.choices().first().map_or("", |choice| choice.0).to_owned(),
                 (_, Value::String(s)) => s.clone(),
                 _ => raw.to_string(),
@@ -318,8 +332,9 @@ impl Chain {
                 lines.push((Ink::Help, " s 另存  l 加载  Esc 返回".into()));
             }
             Screen::Add(selected) => {
-                lines.push((Ink::Detail, " 选择内置操作  1–8 或 ↑↓ Enter".into()));
-                for (i, op) in OPS.iter().enumerate() {
+                lines.push((Ink::Detail, " 选择内置操作  1–9、0 或 ↑↓ Enter".into()));
+                let start = (*selected + 1).saturating_sub(h - 4);
+                for (i, op) in OPS.iter().enumerate().skip(start).take(h - 4) {
                     lines.push((focus(i == *selected), format!(" {} │ {} / {}", i + 1, op.title, op.key)));
                 }
                 lines.push((Ink::Help, " Esc 取消".into()));
@@ -421,7 +436,8 @@ impl Chain {
                     match key.code {
                         KeyCode::Up => { *selected = (*selected + OPS.len() - 1) % OPS.len(); continue; }
                         KeyCode::Down => { *selected = (*selected + 1) % OPS.len(); continue; }
-                        KeyCode::Char(c @ '1'..='8') => *selected = c as usize - '1' as usize,
+                        KeyCode::Char(c @ '1'..='9') => *selected = c as usize - '1' as usize,
+                        KeyCode::Char('0') => *selected = 9,
                         KeyCode::Enter => (),
                         _ => continue,
                     }

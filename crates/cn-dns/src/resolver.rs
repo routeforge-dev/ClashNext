@@ -633,6 +633,27 @@ pub(crate) fn decode_ips(reply_bytes: &[u8], record_type: RecordType) -> io::Res
     Ok((ips, min_ttl.unwrap_or(60)))
 }
 
+/// For an explicit static export, require exactly one directly owned answer.
+/// Never choose a random record, flatten a CNAME chain, or persist a negative.
+pub async fn fixed_address(resolver: SocketAddr, host: &str, ty: RecordType, id: u16) -> io::Result<IpAddr> {
+    let (request, wire) = encode_query(host, ty, id)?;
+    let endpoint = UpstreamEndpoint::UdpTcp(resolver);
+    let (packet, _) = timeout(Duration::from_secs(3), exchange_endpoint(&endpoint, &wire, &request))
+        .await.map_err(|_| io::ErrorKind::TimedOut)??;
+    let reply = Message::from_vec(&packet).map_err(|_| io::ErrorKind::InvalidData)?;
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    let [record] = reply.answers() else { return Err(invalid()); };
+    if reply.response_code() != ResponseCode::NoError || reply.truncated() || record.name() != request.queries()[0].name()
+        || record.dns_class() != DNSClass::IN || record.ttl() == 0 { return Err(invalid()); }
+    let ip = match (ty, record.data()) {
+        (RecordType::A, Some(RData::A(ip))) => IpAddr::V4(ip.0),
+        (RecordType::AAAA, Some(RData::AAAA(ip))) => IpAddr::V6(ip.0),
+        _ => return Err(invalid()),
+    };
+    if ip.is_unspecified() || ip.is_multicast() || ip == std::net::Ipv4Addr::BROADCAST { return Err(invalid()); }
+    Ok(ip)
+}
+
 pub async fn query_ips(
     endpoint: &UpstreamEndpoint,
     domain: &str,

@@ -74,6 +74,16 @@ pub unsafe extern "C" fn cn_sub_artifact_json(
     unsafe { reviewed_list_json(request, len, expected, expected_len, cn_client::sub_artifact::request) }
 }
 
+/// # Safety
+/// Both input buffers must be readable as for cn_node_list_json. The request
+/// contains a complete static profile, not a mergeable node-list document.
+#[no_mangle]
+pub unsafe extern "C" fn cn_profile_conversion_json(
+    request: *const u8, len: usize, expected: *const u8, expected_len: usize,
+) -> *mut c_char {
+    unsafe { reviewed_list_json(request, len, expected, expected_len, cn_client::profile_conversion::request) }
+}
+
 unsafe fn reviewed_list_json(
     request: *const u8, len: usize, expected: *const u8, expected_len: usize,
     process: fn(&[u8], Option<&str>) -> Value,

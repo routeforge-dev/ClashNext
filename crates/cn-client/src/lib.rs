@@ -9,6 +9,7 @@ pub mod runtime_config;
 pub mod providers;
 pub mod node_list;
 pub mod sub_artifact;
+pub mod profile_conversion;
 pub mod series;
 pub mod v2;
 pub use v2::*;

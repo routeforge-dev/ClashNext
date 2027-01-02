@@ -28,10 +28,27 @@ fn bare(s: &str) -> bool {
         && !s.contains([',', '=', '#', ';', '"', '\'', '\\', '[', ']', '{', '}']) && !s.contains("//")
 }
 
+fn ss(n: &OutboundNode) -> Option<(&str, &str)> {
+    let Node::Shadowsocks { cipher, password, plugin: None, plugin_opts } = &n.settings else { return None; };
+    if n.tfo || n.mptcp || n.udp || n.interface_name.is_some() || n.routing_mark.is_some() || n.dialer_proxy.is_some()
+        || n.tls.is_some() || !plugin_opts.is_empty() || password.is_empty()
+        || !matches!(cipher.as_str(), "aes-128-gcm" | "aes-256-gcm" | "chacha20-ietf-poly1305") { return None; }
+    Some((cipher, password))
+}
+
 pub(super) fn line(target: Target, n: &OutboundNode, out: &mut String) -> Option<()> {
+    if !bare(&n.name) || !bare(&n.server) || n.server.contains(['/', '@', ':']) || n.server.chars().any(char::is_whitespace) { return None; }
+    if let Some((cipher, password)) = ss(n) {
+        if !bare(password) { return None; }
+        return match target {
+            Target::Qx => write!(out, "shadowsocks={}:{},method={cipher},password={password},tag={}", n.server, n.port, n.name).ok(),
+            Target::Loon => write!(out, "{}=shadowsocks,{},{},{cipher},\"{password}\"", n.name, n.server, n.port).ok(),
+            Target::Surfboard => write!(out, "{}=ss,{},{},encrypt-method={cipher},password=\"{password}\"", n.name, n.server, n.port).ok(),
+            _ => None,
+        };
+    }
     let (kind, auth) = basic(n)?;
-    if !bare(&n.name) || !bare(&n.server) || n.server.contains(['/', '@', ':']) || n.server.chars().any(char::is_whitespace)
-        || auth.is_some_and(|(u,p)| !bare(u) || !bare(p)) { return None; }
+    if auth.is_some_and(|(u,p)| !bare(u) || !bare(p)) { return None; }
     match target {
         Target::Qx => {
             let protocol = if kind == "https" { "http" } else { kind };
@@ -53,36 +70,105 @@ pub(super) fn line(target: Target, n: &OutboundNode, out: &mut String) -> Option
 }
 
 fn qx_line(s: &str, out: &mut String) -> Option<()> {
-    let mut parts = s.split(',');
+    let mut parts = s.split(',').map(str::trim);
     let (kind, endpoint) = parts.next()?.split_once('=')?;
-    let (server, port) = endpoint.rsplit_once(':')?;
-    let mut user = None;
-    let mut pass = None;
-    let mut name = None;
-    let mut tls = false;
-    let mut verified = false;
+    let kind = kind.trim();
+    let (server, port) = endpoint.trim().rsplit_once(':')?;
+    let server = match server.strip_prefix('[') {
+        Some(address) => {
+            let address = address.strip_suffix(']')?;
+            address.parse::<std::net::Ipv6Addr>().ok()?;
+            address
+        }
+        None if !server.contains(':') && bare(server) => server,
+        _ => return None,
+    };
+    let port = port.parse::<u16>().ok().filter(|n| *n > 0)?;
+    let mut fields = std::collections::BTreeMap::new();
     for part in parts {
-        let (k,v) = part.split_once('=')?;
-        match k {
-            "tag" => name = Some(v), "username" => user = Some(v), "password" => pass = Some(v),
-            "over-tls" if v == "true" && kind == "http" => tls = true,
-            "tls-verification" if v == "true" => verified = true,
+        let (key, value) = part.split_once('=')?;
+        if !bare(value) || fields.insert(key.trim(), value).is_some() { return None; }
+    }
+    let name = fields.remove("tag")?;
+    if kind == "shadowsocks" {
+        let method = fields.remove("method")?;
+        let pass = fields.remove("password")?;
+        write!(out, "{name}=ss,{server},{port},encrypt-method={method},password=\"{pass}\"").ok()?;
+    } else {
+        let protocol = match (kind, fields.remove("over-tls"), fields.remove("tls-verification")) {
+            ("http", Some("true"), Some("true")) => "https",
+            ("http" | "socks5", None, None) => kind,
             _ => return None,
+        };
+        write!(out, "{name}={protocol},{server},{port}").ok()?;
+        if let Some(user) = fields.remove("username") {
+            let pass = fields.remove("password")?;
+            write!(out, ",\"{user}\",\"{pass}\"").ok()?;
         }
     }
-    if tls != verified || user.is_some() != pass.is_some() { return None; }
-    write!(out, "{}={},{server},{port}", name?, if tls { "https" } else { kind }).ok()?;
-    if let (Some(u),Some(p)) = (user, pass) { write!(out, ",{u},{p}").ok()?; }
-    out.push('\n');
-    Some(())
+    fields.is_empty().then_some(())
+}
+
+fn loon_line(s: &str, out: &mut String) -> Option<()> {
+    let (name, body) = s.split_once('=')?;
+    let name = name.trim();
+    let mut parts = body.split(',').map(str::trim);
+    let kind = parts.next()?;
+    let server = parts.next()?;
+    let port = parts.next()?.parse::<u16>().ok().filter(|n| *n > 0)?;
+    if !bare(name) || !bare(server) { return None; }
+    fn password(raw: &str) -> Option<&str> {
+        let value = raw.strip_prefix('"')?.strip_suffix('"')?;
+        bare(value).then_some(value)
+    }
+    match kind {
+        "shadowsocks" => {
+            let method = parts.next()?;
+            if !bare(method) { return None; }
+            let pass = password(parts.next()?)?;
+            write!(out, "{name}=ss,{server},{port},encrypt-method={method},password=\"{pass}\"").ok()?;
+        }
+        "http" | "https" | "socks5" => {
+            write!(out, "{name}={kind},{server},{port}").ok()?;
+            if let Some(user) = parts.next() {
+                if !bare(user) { return None; }
+                let pass = password(parts.next()?)?;
+                write!(out, ",\"{user}\",\"{pass}\"").ok()?;
+            }
+        }
+        _ => return None,
+    }
+    parts.next().is_none().then_some(())
+}
+
+// Normalize only the selected line grammar. Preserve blank lines so the
+// reviewed location refers to the user's input, not a compacted list.
+pub(super) fn normalize(text: &str, qx: bool) -> Result<Zeroizing<String>, usize> {
+    let mut lines = Zeroizing::new(String::new());
+    for (index, row) in text.lines().enumerate() {
+        let row = row.trim();
+        if row.starts_with("#!") { return Err(index + 1); }
+        if !row.is_empty() && !row.starts_with(['#', ';']) && !row.starts_with("//") {
+            let parsed = if qx { qx_line(row, &mut lines) } else { loon_line(row, &mut lines) };
+            parsed.ok_or(index + 1)?;
+        }
+        lines.push('\n');
+    }
+    Ok(lines)
 }
 
 fn egern(n: &OutboundNode) -> Option<Mapping> {
-    let (kind, auth) = basic(n)?;
+    let shadow = ss(n);
+    let (kind, auth) = if shadow.is_some() { ("shadowsocks", None) } else { basic(n)? };
     let mut fields = Mapping::new();
     fields.insert("name".into(), n.name.as_str().into());
     fields.insert("server".into(), n.server.as_str().into());
     fields.insert("port".into(), n.port.into());
+    if let Some((method, password)) = shadow {
+        let method = if method == "chacha20-ietf-poly1305" { "chacha20-poly1305" } else { method };
+        fields.insert("method".into(), method.into());
+        fields.insert("password".into(), password.into());
+    }
     if let Some((u,p)) = auth {
         fields.insert("username".into(), u.into());
         fields.insert("password".into(), p.into());
@@ -100,7 +186,11 @@ fn unwrap_egern(bytes: &str) -> Option<Vec<Mapping>> {
         if map.len() != 1 { return None; }
         let (kind, fields) = map.into_iter().next()?;
         let Value::Mapping(mut fields) = fields else { return None; };
-        if kind.as_str()? == "https" {
+        if kind.as_str()? == "shadowsocks" {
+            let method = fields.remove("method")?;
+            fields.insert("cipher".into(), if method.as_str()? == "chacha20-poly1305" { "chacha20-ietf-poly1305".into() } else { method });
+            fields.insert("type".into(), "ss".into());
+        } else if kind.as_str()? == "https" {
             fields.insert("tls".into(), true.into());
             fields.insert("type".into(), "http".into());
         } else { fields.insert("type".into(), kind); }
@@ -112,7 +202,9 @@ pub(super) fn object(entry: &Selected, i: usize, target: Target) -> Result<Mappi
     let node = &entry.node;
     match target {
         Target::Egern => return egern(node).ok_or_else(|| entry.unsupported()),
-        Target::Stash | Target::Shadowrocket => { basic(node).ok_or_else(|| entry.unsupported())?; }
+        Target::Stash | Target::Shadowrocket => {
+            if ss(node).is_none() && basic(node).is_none() { return Err(entry.unsupported()); }
+        }
         Target::Mihomo => {
             if node.tls.as_ref().is_some_and(|t| t.skip_cert_verify) { return Err(entry.unsupported()); }
         }
@@ -129,9 +221,8 @@ pub(super) fn object(entry: &Selected, i: usize, target: Target) -> Result<Mappi
 pub(super) fn readback(target: Target, format: ProxyProviderFormat, bytes: &str) -> Result<Vec<OutboundNode>, Error> {
     let parse = |text: &str| parse_nodes(format, text, true).map_err(|_| Error::Lossy);
     match target {
-        Target::Qx => {
-            let mut lines = Zeroizing::new(String::new());
-            for row in bytes.lines() { qx_line(row, &mut lines).ok_or(Error::Lossy)?; }
+        Target::Qx | Target::Loon => {
+            let lines = normalize(bytes, matches!(target, Target::Qx)).map_err(|_| Error::Lossy)?;
             parse(&lines)
         }
         Target::Json | Target::Egern => {

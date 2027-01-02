@@ -889,40 +889,7 @@ pub(crate) fn optional_count(n: Option<u64>) -> String {
     n.map_or_else(|| UNSAMPLED.into(), |n| n.to_string())
 }
 
-fn region_hint(name: &str) -> Option<&'static str> {
-    let upper = if name.bytes().any(|b| b.is_ascii_lowercase()) {
-        Cow::Owned(name.to_ascii_uppercase())
-    } else {
-        Cow::Borrowed(name)
-    };
-    let mut found = None;
-    for (cc, aliases) in [
-        ("HK", "香港|🇭🇰|HONG KONG|HONGKONG"),
-        ("TW", "台湾|台灣|臺灣|🇹🇼|TAIWAN"),
-        ("SG", "新加坡|狮城|🇸🇬|SINGAPORE"),
-        ("JP", "日本|东京|東京|🇯🇵|JAPAN|TOKYO"),
-        ("US", "美国|美國|🇺🇸|UNITED STATES|USA"),
-        ("KR", "韩国|韓國|🇰🇷|KOREA"),
-        ("GB", "英国|英國|🇬🇧|UNITED KINGDOM|UK"),
-        ("DE", "德国|德國|🇩🇪|GERMANY"),
-        ("CA", "加拿大|🇨🇦|CANADA"),
-        ("FR", "法国|法國|🇫🇷|FRANCE"),
-        ("AU", "澳大利亚|澳洲|🇦🇺|AUSTRALIA"),
-        ("CN", "中国大陆|中国内地|🇨🇳|CHINA"),
-    ] {
-        // Match standalone country tags (including SG01), never US in RUSSIA.
-        let word = |tag: &str| upper.split(|ch: char| !ch.is_ascii_alphabetic()).any(|s| s == tag);
-        if word(cc) || aliases.split('|').any(|s| {
-            if s.bytes().all(|b| b.is_ascii_alphabetic()) { word(s) } else { upper.contains(s) }
-        }) {
-            if found.is_some() {
-                return None;
-            }
-            found = Some(cc);
-        }
-    }
-    found
-}
+use cn_ir::node_list::recipe::region_hint;
 
 fn measured_country(code: &str) -> Option<Cow<'_, str>> {
     let code = code.trim();

@@ -31,6 +31,10 @@ pub mod recipe;
 pub enum Source {
     #[serde(rename = "auto")]
     Auto,
+    #[serde(rename = "qx")]
+    Qx,
+    #[serde(rename = "loon")]
+    Loon,
     #[serde(untagged)]
     Fixed(ProxyProviderFormat),
 }
@@ -38,23 +42,32 @@ pub enum Source {
 impl Source {
     // Select one strict parser per file. Never retry malformed documents as
     // another format, or interpret Base64 padding as a Surge assignment.
-    pub fn resolve(self, text: &str) -> ProxyProviderFormat {
+    fn resolve(self, text: &str) -> Self {
         use ProxyProviderFormat::*;
-        if let Self::Fixed(format) = self { return format; }
+        if !matches!(self, Self::Auto) { return self; }
         let text = text.trim_start();
         if let Some(object) = text.strip_prefix('{') {
-            return if object.trim_start().starts_with("\"outbounds\"") { SingBox } else { Clash };
+            return Self::Fixed(if object.trim_start().starts_with("\"outbounds\"") { SingBox } else { Clash });
         }
         let first = text.lines().map(str::trim).find(|line| {
             !line.is_empty() && !line.starts_with(['#', ';']) && !line.starts_with("//")
         }).unwrap_or_default();
         if first == "---" || first.split_once(':').is_some_and(|(k, _)| {
             matches!(k.trim_end(), "proxies" | "\"proxies\"" | "'proxies'")
-        }) { return Clash; }
-        if first.split_once('=').is_some_and(|(name, value)| !name.contains("://") && value.contains(',')) {
-            return SurgeList;
+        }) { return Self::Fixed(Clash); }
+        if let Some((name, body)) = first.split_once('=').filter(|(name, body)| !name.contains("://") && body.contains(',')) {
+            if matches!(name.trim(), "shadowsocks" | "http" | "socks5") && body.split(',').next().is_some_and(|v| v.contains(':')) {
+                return Self::Qx;
+            }
+            // Basic Loon HTTP and SOCKS lines also parse as Surge. Pick Loon
+            // for the entire document when it includes a positional SS row.
+            if text.lines().any(|s| !s.trim_start().starts_with(['#', ';', '/']) && s.split_once('=')
+                .is_some_and(|(_, fields)| fields.split(',').next().is_some_and(|kind| kind.trim() == "shadowsocks"))) {
+                return Self::Loon;
+            }
+            return Self::Fixed(SurgeList);
         }
-        UriList
+        Self::Fixed(UriList)
     }
 }
 
@@ -140,25 +153,41 @@ impl Conversion {
     pub fn remaining_bytes(&self) -> usize { self.remaining }
 
     /// Consume the builder so an error cannot result in publishing a partial list.
-    pub fn add(mut self, format: ProxyProviderFormat, text: &str) -> Result<Self, Error> {
+    pub fn add(self, format: ProxyProviderFormat, text: &str) -> Result<Self, Error> {
+        self.add_source(Source::Fixed(format), text)
+    }
+
+    pub fn add_source(mut self, source: Source, text: &str) -> Result<Self, Error> {
         self.remaining = self.remaining.checked_sub(text.len()).ok_or(Error::Size)?;
         self.sources += 1;
         let input = self.sources;
-        let nodes = parse_nodes(format, text, true).map_err(|e| {
+        let normalized;
+        let (format, text) = match source.resolve(text) {
+            Source::Fixed(format) => (format, text),
+            dialect @ (Source::Qx | Source::Loon) => {
+                normalized = dialects::normalize(text, matches!(dialect, Source::Qx)).map_err(|line| Error::Link { input, line })?;
+                (ProxyProviderFormat::SurgeList, normalized.as_str())
+            }
+            Source::Auto => unreachable!(),
+        };
+        let mut uri_lines = Vec::new();
+        let nodes = match format {
+            ProxyProviderFormat::UriList => crate::subscription::parse_located(text, true, Some(&mut uri_lines)),
+            _ => parse_nodes(format, text, true),
+        }.map_err(|e| {
             match e.path.strip_prefix("subscription line ").and_then(|s| s.parse().ok()) {
                 Some(line) => Error::Link { input, line },
                 None => Error::Invalid(input),
             }
         })?;
         if nodes.is_empty() { return Err(Error::Invalid(input)); }
-        let line_based = matches!(format, ProxyProviderFormat::UriList) && text.contains("://")
-            || matches!(format, ProxyProviderFormat::SurgeList);
+        let line_based = matches!(format, ProxyProviderFormat::SurgeList);
         let mut lines = text.lines().enumerate().filter(|(_, line)| {
             let line = line.trim_start();
             !line.is_empty() && !line.starts_with([';', '#']) && !line.starts_with("//")
         });
         for (index, node) in nodes.into_iter().enumerate() {
-            let location = SourceLine(if line_based { lines.next().map(|(i, _)| i + 1) } else { None });
+            let location = SourceLine(if line_based { lines.next().map(|(i, _)| i + 1) } else { uri_lines.get(index).copied() });
             if matches!(node.settings, OutboundSettings::Direct | OutboundSettings::Reject { .. }) {
                 return Err(Error::Invalid(input));
             }
@@ -181,14 +210,58 @@ impl Conversion {
         Ok(self)
     }
 
+    /// Only simple endpoints without implicit TLS identity, transport host or
+    /// upstream dialer semantics can be pinned to an address without loss.
+    pub fn resolution_hosts(&self) -> Result<std::collections::BTreeSet<&str>, Error> {
+        let mut hosts = std::collections::BTreeSet::new();
+        for entry in &self.nodes {
+            let n = &entry.node;
+            if n.server.parse::<std::net::IpAddr>().is_ok() { continue; }
+            if n.tls.is_some() || n.dialer_proxy.is_some() || !matches!(&n.settings,
+                OutboundSettings::Http { .. } | OutboundSettings::Socks { version: 5, .. }
+                | OutboundSettings::Shadowsocks { plugin: None, .. }) { return Err(entry.unsupported()); }
+            hosts.insert(n.server.as_str());
+            if hosts.len() > 64 { return Err(Error::Size); }
+        }
+        Ok(hosts)
+    }
+
+    pub fn pin_addresses(mut self, answers: &std::collections::BTreeMap<String, std::net::IpAddr>) -> Result<Self, Error> {
+        let hosts = self.resolution_hosts()?;
+        if answers.len() != hosts.len() || hosts.into_iter().any(|s| !answers.contains_key(s)) { return Err(Error::Lossy); }
+        for entry in &mut self.nodes {
+            if let Some(ip) = answers.get(&entry.node.server) { entry.node.server = ip.to_string(); }
+        }
+        Ok(self)
+    }
+
+    /// The local script host sees classification data only. No labels, server
+    /// addresses, credentials, protocol settings or original input strings.
+    pub fn processor_input(&self) -> Result<String, Error> {
+        if self.nodes.len() > 256 { return Err(Error::Size); }
+        let nodes = self.nodes.iter().map(|entry| {
+            let node = &entry.node;
+            serde_json::json!({"source":entry.input,"ordinal":entry.ordinal,
+                "protocol":node.kind().display_badge(),"port":node.port,
+                "region":recipe::region_hint(&node.name),"udp":node.udp,
+                "tls":node.tls.as_ref().is_some_and(|tls| tls.enabled),
+                "ipv6":node.server.parse::<std::net::Ipv6Addr>().is_ok()})
+        }).collect::<Vec<_>>();
+        Ok(serde_json::json!({"argument":{"nodes":nodes,"sources":self.sources}}).to_string())
+    }
+
     /// Explicit recipes run after the merge. Refuse an implicit final sort
     /// that could override the reviewed priority order.
-    pub fn render(mut self, target: Target, sort: bool, recipe: Option<&recipe::Recipe>) -> Result<Converted, Error> {
+    pub fn render(self, target: Target, sort: bool, recipe: Option<&recipe::Recipe>) -> Result<Converted, Error> {
+        self.process(sort, recipe)?.finish(target, sort)
+    }
+
+    pub fn process(mut self, sort: bool, recipe: Option<&recipe::Recipe>) -> Result<Self, Error> {
         if let Some(chain) = recipe {
             if sort { return Err(Error::Recipe(0)); }
             chain.apply(&mut self)?;
         }
-        self.finish(target, sort)
+        Ok(self)
     }
 
     pub fn finish(mut self, target: Target, sort: bool) -> Result<Converted, Error> {

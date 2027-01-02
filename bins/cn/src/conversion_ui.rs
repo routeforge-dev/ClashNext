@@ -22,10 +22,11 @@ pub(crate) fn new_file_directory(output: &str) -> Result<[u64; 2], &'static str>
     crate::parent_id(path).map_err(|_| "无法打开输出目录")
 }
 
-const FROM: [(ListSource, &str); 5] = [
+const FROM: [(ListSource, &str); 7] = [
     (ListSource::UriList, "URI / Base64"), (ListSource::Clash, "Clash"),
     (ListSource::SurgeList, "Surge"), (ListSource::Singbox, "sing-box"),
     (ListSource::Auto, "逐文件自动识别"),
+    (ListSource::Qx, "Quantumult X"), (ListSource::Loon, "Loon"),
 ];
 const TO: [(ListTarget, &str); 14] = [
     (ListTarget::Clash, "Clash"), (ListTarget::Singbox, "sing-box"),
