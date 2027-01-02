@@ -24,21 +24,18 @@ public sealed partial class MainWindow
         return null;
     }
 
-    // WinUI swaps the command styles when focus moves to the default button. Keep Close
-    // as the safe keyboard default, but give the native buttons stable, theme-paired faces.
-    private void StyleReviewActions(ContentDialog dialog, ContentDialogOpenedEventArgs args)
+    // The default command uses AccentButtonStyle instead of CloseButtonStyle.
+    // Scope the replacement to this dialog before WinUI materializes its buttons.
+    private void StyleReviewActions(ContentDialog dialog)
     {
-        void Apply(string text, bool primary)
-        {
-            if (DialogButton(dialog, text) is not { } button) return;
-            button.Template = (ControlTemplate)Application.Current.Resources["CutButtonTemplate"];
-            button.Background = (Brush)Palette[primary ? "AccentBrush" : "ChipBrush"];
-            button.Foreground = (Brush)Palette[primary ? "OnAccentBrush" : "InkBrush"];
-            button.HorizontalContentAlignment = HorizontalAlignment.Center;
-            button.MinHeight = 44;
-        }
-        Apply(dialog.PrimaryButtonText, true);
-        Apply(dialog.CloseButtonText, false);
+        var resources = dialog.Resources;
+        resources["AccentButtonStyle"] = dialog.CloseButtonStyle;
+        resources["AccentButtonForeground"] = Palette["InkBrush"];
+        resources["AccentButtonBackground"] = Palette["ChipBrush"];
+        resources["AccentButtonForegroundPointerOver"] = Palette["InkBrush"];
+        resources["AccentButtonBackgroundPointerOver"] = Palette["ChipBrush"];
+        resources["AccentButtonForegroundPressed"] = Palette["InkBrush"];
+        resources["AccentButtonBackgroundPressed"] = Palette["ChipBrush"];
     }
 
     private void CloseDocumentReview()
@@ -117,7 +114,7 @@ public sealed partial class MainWindow
             PrimaryButtonText = "另存…", PrimaryButtonStyle = ConsoleStyle("PrimaryButton"),
             CloseButtonText = "关闭", CloseButtonStyle = ConsoleStyle("CutButton"), DefaultButton = ContentDialogButton.Close
         };
-        dialog.Opened += StyleReviewActions;
+        StyleReviewActions(dialog);
         var expiry = new DispatcherTimer { Interval = ReviewedDocument.Lifetime };
         bool working = false;
         int generation = 0;
