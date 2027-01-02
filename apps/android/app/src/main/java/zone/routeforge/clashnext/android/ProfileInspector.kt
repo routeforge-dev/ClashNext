@@ -25,6 +25,8 @@ internal object NativeProfile {
     external fun inspect(format: Int, profile: ByteArray): ByteArray?
     external fun validateSubscription(format: Int, profile: ByteArray, dns: Boolean, selections: ByteArray?): Boolean
     external fun nodeList(request: ByteArray, expected: ByteArray?): ByteArray?
+    external fun subArtifact(request: ByteArray, expected: ByteArray?): ByteArray?
+    external fun profileConversion(request: ByteArray, expected: ByteArray?): ByteArray?
     external fun runtimeProfile(format: Int, profile: ByteArray, settings: ByteArray, includeProfile: Boolean): ByteArray?
     external fun syncProfile(directory: ByteArray, request: ByteArray): ByteArray?
     external fun syncPreferences(request: ByteArray): ByteArray?

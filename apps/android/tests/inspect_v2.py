@@ -1018,17 +1018,20 @@ def exercise_managed_replacement(profile):
     print('managed replacement: draft rejected, managed copy unchanged', flush=True)
 
 
+def conversion_button(node, label, enabled=True):
+    # Compose can expose the text as a child of the actual button.
+    if node.get('package') != fixture.PACKAGE or node.get('enabled') != str(enabled).lower():
+        return False
+    if node.get('clickable') != 'true' and (enabled or node.get('class') != 'android.widget.Button'):
+        return False
+    if not any(fixture.label(child) == label for child in node.iter('node')):
+        return False
+    left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+    return min(right - left, bottom - top) >= 48 * 2.25
+
+
 def exercise_node_conversion():
-    def button(node, label, enabled=True):
-        # Compose can expose the text as a child of the actual button.
-        if node.get('package') != fixture.PACKAGE or node.get('enabled') != str(enabled).lower():
-            return False
-        if node.get('clickable') != 'true' and (enabled or node.get('class') != 'android.widget.Button'):
-            return False
-        if not any(fixture.label(child) == label for child in node.iter('node')):
-            return False
-        left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
-        return min(right - left, bottom - top) >= 48 * 2.25
+    button = conversion_button
 
     def empty_form():
         nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
@@ -1083,10 +1086,75 @@ def exercise_node_conversion():
     print('Node conversion UI: source formats, enabled picker, target format, disabled empty preview, no export and close verified', flush=True)
 
 
+def exercise_reviewed_documents():
+    # Do not capture, save or print the private dialog, its tree, or picker contents.
+    def action(label):
+        return fixture.wait(lambda n: conversion_button(n, label), 'reviewed document action', scroll=True)
+
+    def choose(label, sample):
+        action(label)
+        fixture.choose(label, sample)
+
+    def inspect(expected=None, counts=None):
+        nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+        text = '\n'.join(fixture.label(n) for n in nodes)
+        if re.search(r'review\.test|ReviewGroup|content://|/storage/|review\.json|whole\.txt|[0-9a-f]{64}|private-sentinel', text):
+            raise RuntimeError('Private input leaked into the document dialog')
+        if expected is None:
+            if '确认并新建文件' in text or '导出预览' in text:
+                raise RuntimeError('Unreviewed or cancelled input still authorizes an export')
+        elif expected not in text or counts not in text or not re.search(r'输出 [1-9][0-9]* 字节', text):
+            raise RuntimeError('Missing reviewed type, counts or size')
+
+    fixture.tap(action('模板产物'))
+    fixture.app('规则集 / rule-set')
+    fixture.app('模块 / module', scroll=True)
+    fixture.app('订阅配置 / subscription', scroll=True)
+    inspect()
+    choose('选择并预览模板', 'review.json')
+    fixture.app('导出预览')
+    inspect('规则集', '节点 0 / 规则 1')
+    fixture.tap(action('确认并新建文件'))
+    fixture.tap(fixture.wait(lambda n: 'documentsui' in n.get('package', '') and n.get('enabled') == 'true'
+                             and fixture.label(n).lower() == 'save', 'new local document'))
+    fixture.app('已新建并回读文件，未应用到当前配置。')
+    inspect()
+    fixture.tap(action('返回配置管理'))
+
+    fixture.tap(action('完整配置转换'))
+    fixture.tap(action('读取 Surge'))
+    fixture.tap(action('读取 sing-box'))
+    choose('选择并预览配置', 'review.json')
+    fixture.app('配置无效')
+    inspect()
+    fixture.tap(action('读取 Clash'))
+    action('输出 sing-box')
+    fixture.tap(action('输出 Clash'))
+    choose('选择并预览配置', 'whole.txt')
+    fixture.app('导出预览')
+    inspect('Clash → Clash', '策略组 1 / 规则 1')
+    fixture.tap(action('取消并返回修改'))
+    fixture.tap(action('输出 sing-box'))
+    choose('选择并预览配置', 'whole.txt')
+    fixture.app('导出预览')
+    inspect('Clash → sing-box', '策略组 1 / 规则 1')
+    fixture.tap(action('确认并新建文件'))
+    fixture.wait(lambda n: 'documentsui' in n.get('package', ''), 'local profile destination')
+    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    if any('documentsui' in n.get('package', '') for n in fixture.tree()):
+        fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    fixture.app('已取消导出，请重新预览。')
+    inspect()
+    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    fixture.app('管理订阅')
+    print('Reviewed documents UI: local template save, format isolation, full profile reviews, cancellation and return verified', flush=True)
+
+
 def exercise_subscriptions():
     adb, click, app = fixture.adb, fixture.click, fixture.app
     click('配置')
     exercise_node_conversion()
+    exercise_reviewed_documents()
     click('管理订阅')
     app('订阅 1 / 版本与恢复')
     click('开启自动更新')
@@ -1976,7 +2044,7 @@ def main():
     from android_preference_return import receive
     receive(notes, fixture.PACKAGE)
     for marker in ('node search:', 'node lists:', 'DNS lab JNI:', 'private requests:', 'request reasons:', 'subscription recovery:',
-                   'profile sync review:', 'profile documents:', 'session probes:',
+                   'profile sync review:', 'profile documents:', 'reviewed documents:', 'session probes:',
                    'network controls JNI:', 'automatic groups UI:',
                    'profile export:', 'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
                    'desktop preferences Windows:', 'desktop preferences Linux:',

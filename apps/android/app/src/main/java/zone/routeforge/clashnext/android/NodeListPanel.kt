@@ -38,7 +38,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import java.util.UUID
 import kotlinx.coroutines.launch
 
-private object OpenNodeFile : ActivityResultContracts.OpenDocument() {
+internal object OpenLocalFile : ActivityResultContracts.OpenDocument() {
     override fun createIntent(context: Context, input: Array<String>): Intent =
         super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
 }
@@ -57,7 +57,7 @@ internal object CreateLocalFile : ActivityResultContracts.CreateDocument("applic
     var recipePage by remember { mutableStateOf<RecipePage?>(null) }
     val scope = rememberCoroutineScope()
     var choosing by remember { mutableStateOf(false) }
-    val picker = rememberLauncherForActivityResult(OpenNodeFile) { uri ->
+    val picker = rememberLauncherForActivityResult(OpenLocalFile) { uri ->
         if (choosing) {
             choosing = false
             scope.launch { lists.append(uri) }

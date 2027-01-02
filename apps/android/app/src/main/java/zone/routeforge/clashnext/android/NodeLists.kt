@@ -120,11 +120,8 @@ private class PreparedNodes(val request: ByteArray, val revision: ByteArray, val
     fun clear() { request.fill(0); revision.fill(0) }
 }
 
-private fun prepareNodes(inputs: List<NodeInput>, options: NodeOptions, steps: List<NodeStep>): PreparedNodes {
-    if (options.from == NodeFormat.Links && inputs.any { it.size > LIMIT / 2 }) {
-        throw NodeFailure("每份 URI 列表不能超过 4 MiB。")
-    }
-    // Stream escaping rather than making another string containing all the private lists.
+// Stream escaping and enforce the shared JNI limit before retaining a private request.
+internal fun reviewedRequest(write: (JsonWriter) -> Unit): ByteArray {
     val buffer = Buffer()
     val bounded = object : ForwardingSink(buffer) {
         override fun write(source: Buffer, byteCount: Long) {
@@ -132,7 +129,15 @@ private fun prepareNodes(inputs: List<NodeInput>, options: NodeOptions, steps: L
             super.write(source, byteCount)
         }
     }
-    JsonWriter(bounded.buffer().outputStream().writer(Charsets.UTF_8)).use { json ->
+    JsonWriter(bounded.buffer().outputStream().writer(Charsets.UTF_8)).use(write)
+    return buffer.readByteArray()
+}
+
+private fun prepareNodes(inputs: List<NodeInput>, options: NodeOptions, steps: List<NodeStep>): PreparedNodes {
+    if (options.from == NodeFormat.Links && inputs.any { it.size > LIMIT / 2 }) {
+        throw NodeFailure("每份 URI 列表不能超过 4 MiB。")
+    }
+    val request = reviewedRequest { json ->
         json.beginObject().name("from").value(options.from.wire).name("to").value(options.to.wire)
         json.name("inputs").beginArray()
         for (input in inputs) json.value(input.text)
@@ -142,7 +147,6 @@ private fun prepareNodes(inputs: List<NodeInput>, options: NodeOptions, steps: L
         if (steps.isNotEmpty()) json.name("recipe").recipe(steps)
         json.name("sort").value(steps.isEmpty() && options.sort).name("deduplicate").value(options.deduplicate).endObject()
     }
-    val request = buffer.readByteArray()
     var retained = false
     try {
         val operations = steps.map { it.op }
