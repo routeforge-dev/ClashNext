@@ -847,10 +847,9 @@ def exercise_overrides():
     click('仅本地端口', scroll=True)
     click('保存接管方式', scroll=True)
     fixture.screen('本地端口 / 仅前台', click='端口、局域网、日志、嗅探与 TUN', scroll=True)
-    for title in ('本地混合端口', '局域网访问', '日志级别', '流量嗅探', '嗅探协议', '跳过嗅探的域名', 'TUN MTU',
-                  '自动路由', '自动检测接口', '严格路由'):
-        app(title + ' / 跟随订阅', scroll=True)
-    click('重新读取本机设置', scroll=True)
+    titles = ('本地混合端口', '局域网访问', '日志级别', '流量嗅探', '嗅探协议', '跳过嗅探的域名', 'TUN MTU',
+              '自动路由', '自动检测接口', '严格路由')
+    fixture.screen(*(title + ' / 跟随订阅' for title in titles), click='重新读取本机设置', scroll=True)
     click('关闭', scroll=True)
     click('端口、局域网、日志、嗅探与 TUN', scroll=True)
     click('日志级别 / 跟随订阅')
@@ -2061,10 +2060,25 @@ def main():
     adb('install', '-r', fixture.APK)
     adb('install', '-r', '-t', 'apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk')
     adb('shell', 'pm', 'grant', fixture.PACKAGE, 'android.permission.POST_NOTIFICATIONS')
-    exercise_empty_home()
-    exercise_tun_capture()
-    exercise_measurements()
-    exercise_daily_large_text()
+    consumer = None
+    if sys.argv[1:] == ['--build-consumer']:
+        # Limit CPU use while the emulator is handling input. No Android or JNI
+        # artifacts are touched by this host-only build.
+        consumer = subprocess.Popen(['nice', '-n', '10', 'cargo', '+stable', 'build', '--locked',
+                                     '--config', 'profile.dev.debug=0', '-j', '2', '-p', 'cn', '--bin', 'cn'])
+    try:
+        exercise_empty_home()
+        exercise_tun_capture()
+        exercise_measurements()
+        exercise_daily_large_text()
+        if consumer is not None:
+            if consumer.wait() != 0:
+                raise RuntimeError('Desktop consumer build failed before preference exchange')
+            print('Desktop consumer ready for independent preference exchange', flush=True)
+    finally:
+        if consumer is not None and consumer.poll() is None:
+            consumer.terminate()
+            consumer.wait()
     base, rules = fixture.FIXTURE.split('\nrules: ', 1)
     profile = "hosts: {v4.example: '192.0.2.44'}\n" + base + '\nrules:\n' + ''.join(
         f"  - '{rule}'\n" for rule in ast.literal_eval(rules))
@@ -2465,8 +2479,7 @@ def main():
         fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
                                  fixture.label(n).startswith(direction + ' ') and '%' in fixture.label(n), direction, scroll=True))
         app(direction + ' / ', scroll=True)
-    for label in ('直连', '代理', '拒绝'):
-        app(label + ' / ', scroll=True)
+    fixture.screen('直连 / ', '代理 / ', '拒绝 / ', scroll=True)
     page_feedback('今日策略流量')
     fixture.tap(app('今日策略流量'))
     fixture.screen('路由模式 / 规则', '策略组 A / 当前成员 DIRECT / A › DIRECT', '规则 │ 首个策略组，实际路径以请求为准', scroll=True)

@@ -113,8 +113,6 @@ jobs:
           gradle -p apps/android --no-build-cache :app:assembleDebug
           cmp "$apk" android-artifacts/clashnext-android-debug.apk
           (cd android-artifacts && sha256sum clashnext-android-debug.apk > SHA256SUMS)
-      - name: Build the independent desktop consumer for the emulator exchange
-        run: cargo +stable build --locked -p cn --bin cn
       - name: Allow the runner to use KVM
         run: |
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
@@ -123,7 +121,9 @@ jobs:
           api-level: 35
           arch: x86_64
           disable-animations: true
-          script: '"$RUNNER_TEMP/android-ci/bin/python" -I apps/android/tests/inspect_v2.py'
+          # Build the independent consumer during the initial offline UI cases.
+          # The inspector joins it before the first cross-client exchange.
+          script: '"$RUNNER_TEMP/android-ci/bin/python" -I apps/android/tests/inspect_v2.py --build-consumer'
       - name: Keep SystemUI tile screenshots separate from release inputs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
