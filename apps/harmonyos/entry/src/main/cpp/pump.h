@@ -8,6 +8,7 @@ bool pump_prepare(const uint8_t *profile, size_t length, const uint8_t *selectio
 bool pump_start(int fd);
 bool pump_bind_capture(const char *directory, const char *id);
 char *pump_capture_request(const char *directory, const char *id, const uint8_t *request, size_t length);
+char *pump_network_request(const char *directory, const char *id, const uint8_t *request, size_t length);
 char *pump_snapshot(void);
 uint64_t pump_prepared_handle(void);
 uint64_t pump_running_handle(void);

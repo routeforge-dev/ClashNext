@@ -23,7 +23,7 @@ import { DraftUndo, editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSessio
 import { decodeText, DNS_SETTINGS, encodeText, hashText, OBSERVATION, PROFILE, readImport,
   readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
 import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETTINGS_CONFLICT, settingsFailure,
-  PREFERENCE_FIELDS, PreferenceField, preferenceSelection, PreferenceState,
+  PREFERENCE_FIELDS, PreferenceField, preferenceSelection, PreferenceState, dnsSummary, sniffSummary,
   launchFailure, LOG_LEVELS, logLevelLabel, OVERRIDES, OverrideField, SettingsPreview, vpnBlockMessage, vpnObservation } from '../DnsSettings';
 import { DnsRequest } from '../DnsQuery';
 import { DnsLab, DnsLabView } from '../DnsLab';
@@ -34,12 +34,13 @@ import taskpool from '@ohos.taskpool';
 import systemDateTime from '@ohos.systemDateTime';
 import { backupWorker, certificateWorker, PrivateSyncFiles, readBackupWorker, remoteModuleWorker, rewriteWorker,
   PreferenceFile, preferenceSyncWorker, readPreferenceWorker, syncWorker, writeBackupWorker,
-  dnsLabWorker, nodeListWorker, readNodesWorker, tunCaptureWorker, writeNewFileWorker } from '../ProfileSync';
+  dnsLabWorker, networkWorker, nodeListWorker, readNodesWorker, tunCaptureWorker, writeNewFileWorker } from '../ProfileSync';
 import { CloudInput, CloudReview, PreferenceCloud, SyncTarget } from '../PreferenceCloud';
 import { BackupDocuments, BackupReview, BackupSource, PreferenceDocuments, PreferenceReview } from '../BackupDocuments';
 import { SyncCredentials, SyncOutcome, SyncSlot } from '../SyncSlot';
 import { CertificateView, LocalCertificate } from '../LocalCertificate';
 import { PROBE_NOTICE, ProbeConsent, START_PROBES, STOP_PROBES } from '../HealthProbes';
+import { guardAction, guardOperation, NetworkReview } from '../NetworkControls';
 import { SubscriptionRow, Subscriptions } from '../Subscriptions';
 import { PrivateSubscriptions, SubscriptionDownload } from '../SubscriptionIO';
 import { NodeInput, NodeLists, NodeOptions, NodeReply } from '../NodeLists';
@@ -923,6 +924,8 @@ interface DnsField extends SelectOption {
 }
 
 const OVERRIDE_OPTIONS = OVERRIDES.map((field: OverrideField): SelectOption => { return { value: field.value }; });
+const SNIFFER = OVERRIDES.findIndex((field: OverrideField): boolean => field.key === 'sniffer.enable');
+const GUARD_SCOPE = '仅对本次连接经过内核的流量生效，含直连。不是系统防火墙，VPN 断开或进程退出后系统可能直连。';
 const LEVEL_OPTIONS = LOG_LEVELS.map((level: string): SelectOption => { return { value: logLevelLabel(level) }; });
 
 const DNS_FIELDS: DnsField[] = [
@@ -1008,7 +1011,7 @@ struct Index {
   @State nextRouting: string = '';
   @State routingMessage: string = '';
   @State routingSaved: boolean = false;
-  private titles: string[] = ['首页', '路由策略', '连接与观测', '网络增强', '配置与订阅'];
+  private titles: string[] = ['首页', '路由策略', '连接与观测', '增强功能', '配置与订阅'];
   private sections: string[] = ['HOME', 'POLICY', 'REQUESTS', 'ENHANCE', 'PROFILE'];
   @State imported: boolean = false;
   @State sampleOnly: boolean = false;
@@ -1102,6 +1105,10 @@ struct Index {
   @State view: View | null = null;
   @State requests: RequestInspector = new RequestInspector();
   @State probes: ProbeConsent = new ProbeConsent();
+  private network?: NetworkReview;
+  private controlReadAt: number = 0;
+  @State networkBusy: boolean = false;
+  @State guardMessage: string = '';
   @State query: string = '';
   @State searchFocused: boolean = false;
   @State sortRtt: boolean = false;
@@ -1209,7 +1216,7 @@ struct Index {
   }
 
   private hideSubscriptions(): void {
-    this.probes.cancel();
+    this.cancelNetwork();
     this.subscriptionEpoch++;
     this.subscriptionInput = '';
     this.subscriptionMessage = '';
@@ -1801,12 +1808,14 @@ struct Index {
     this.refresh();
     this.toolPage = page;
     this.showTools = true;
+    if (page === '网络增强') this.overrideIndex = SNIFFER;
     if (page === '网络增强' || page === '测试') this.loadPreferences(true);
   }
 
   private captureSession(): string {
     const view = this.view;
-    if (this.vpnAction || !view || !view.startedAt || view.startedAt > view.sampled ||
+    if (this.vpnAction || !view || !view.startedAt || !Number.isSafeInteger(view.startedAt) ||
+      view.startedAt < 0 || view.startedAt > view.sampled ||
       publicationPhase(view, Date.now()) !== '已连接') return '';
     return view.session;
   }
@@ -2438,6 +2447,7 @@ struct Index {
   }
 
   private blurPreferences(): void {
+    this.cancelNetwork();
     if (!this.preferenceContext) return;
     this.cancelPreferences();
   }
@@ -2941,7 +2951,6 @@ struct Index {
   }
 
   private resetCommands(): void {
-    this.probes.completed(false);
     this.pending = '';
     this.reply = '';
     this.inspecting = 0;
@@ -2985,26 +2994,98 @@ struct Index {
     }
   }
 
-  private changeProbes(): void {
-    const shown = this.view;
+  private cancelNetwork(review?: NetworkReview): void {
+    if (!this.network || (review && this.network !== review)) return;
+    this.network.cancel();
+    this.network = undefined;
+    this.networkBusy = false;
+    this.probes.cancel();
+    this.probes.completed(false);
+  }
+
+  private controlReady(): boolean {
+    return !this.networkBusy && !this.busy && !this.pending && this.view?.controlsAvailable === true && !!this.captureSession();
+  }
+
+  private currentReview(review: NetworkReview): boolean {
+    if (this.network !== review) return false;
     this.refresh();
-    if (!shown || this.view?.session !== shown.session || this.pending || this.vpnAction || this.busy) return;
-    if (shown.healthProbes === true && this.probes.enabled === true) {
-      this.submit(shown.session, STOP_PROBES);
+    if (this.network !== review) return false;
+    if (this.captureSession() === review.session && this.view?.controlsAvailable === true) return true;
+    this.cancelNetwork(review);
+    return false;
+  }
+
+  private controlReadback(review: NetworkReview): void {
+    if (!this.view || this.view.session !== review.session || review.guard === undefined || review.probes === undefined) return;
+    if (this.view.sampled > review.readStarted) return;
+    this.controlReadAt = review.readStarted;
+    this.view.guard = review.guard;
+    this.view.healthProbes = review.probes;
+    this.probes.observe(review.session, review.probes, this.probes.eligible);
+  }
+
+  private changeProbes(): void {
+    if (this.probes.enabled === true) this.reviewNetwork(STOP_PROBES);
+    else if (this.probes.enabled === false && this.probes.eligible) this.reviewNetwork(START_PROBES);
+  }
+
+  private async reviewNetwork(op: string): Promise<void> {
+    const session = this.captureSession();
+    this.refresh();
+    if (!op || !session || session !== this.captureSession() || !this.controlReady()) return;
+    const probe = op === START_PROBES || op === STOP_PROBES;
+    if (probe) this.probes.message = '';
+    else this.guardMessage = '';
+    const review = new NetworkReview(session, op, async (id: string, request: string): Promise<string> => {
+      const task = new taskpool.Task(networkWorker, this.context.cacheDir, id, request, uptime());
+      return await taskpool.execute(task) as string;
+    }, uptime);
+    this.network = review;
+    this.networkBusy = true;
+    const ready = await review.begin();
+    if (!this.currentReview(review)) return;
+    this.controlReadback(review);
+    const grant = op === START_PROBES && ready ? this.probes.begin() : null;
+    if (!ready || (op === START_PROBES && !grant)) {
+      const message = '状态已变化或未能确认，请核对本次连接后再试。';
+      if (probe) this.probes.message = message;
+      else this.guardMessage = message;
+      this.cancelNetwork(review);
       return;
     }
-    if (shown.healthProbes !== false) return;
-    const review = this.probes.begin();
-    if (!review) return;
+    if (op === STOP_PROBES) {
+      await this.confirmNetwork(review);
+      return;
+    }
+    const action = guardAction(review.guard);
+    const note = op === 'reset' ? '请先排除故障。解除后恢复流量，故障阻断仍待命，不会恢复测速授权。' :
+      op === 'arm' ? '内核检测到故障时将阻断流量，需手动解除。' : '关闭后，本次连接不再因内核故障阻断流量。';
     AlertDialog.show({
-      title: '仅本次 VPN 连接开启定期测速？', message: PROBE_NOTICE,
-      cancel: () => this.probes.cancel(),
-      primaryButton: { value: '取消', action: () => this.probes.cancel() },
-      secondaryButton: { value: '信任并仅本次开启', action: () => {
-        this.refresh();
-        if (this.probes.confirm(review) && !this.pending && !this.vpnAction) this.submit(review.session, START_PROBES);
+      title: probe ? '仅本次 VPN 连接开启定期测速？' : action + '？',
+      message: probe ? PROBE_NOTICE : note + '\n' + GUARD_SCOPE,
+      cancel: () => this.cancelNetwork(review),
+      primaryButton: { value: '取消', action: () => this.cancelNetwork(review) },
+      secondaryButton: { value: probe ? '信任并仅本次开启' : action, action: () => {
+        if (!this.currentReview(review)) return;
+        if (grant && !this.probes.confirm(grant)) {
+          this.cancelNetwork(review);
+          return;
+        }
+        this.confirmNetwork(review);
       } }
     });
+  }
+
+  private async confirmNetwork(review: NetworkReview): Promise<void> {
+    const probe = review.op === START_PROBES || review.op === STOP_PROBES;
+    if (probe) this.probes.submitted(review.op);
+    const accepted = await review.confirm(this.captureSession());
+    if (!this.currentReview(review)) return;
+    this.controlReadback(review);
+    if (probe) this.probes.completed(accepted);
+    else this.guardMessage = accepted ? '' : '操作未确认。请核对当前阻断状态后再试。';
+    this.cancelNetwork(review);
   }
 
   private reviewCapture(): void {
@@ -3072,6 +3153,9 @@ struct Index {
       const today = localDate(now.getTime());
       if (localDate(view.sampled) !== today) view.dns_today = undefined;
       if (this.view?.session !== view.session) {
+        this.cancelNetwork();
+        this.guardMessage = '';
+        this.controlReadAt = 0;
         this.ruleFilter = -1;
         this.hitOffset = 0;
         this.query = '';
@@ -3084,6 +3168,12 @@ struct Index {
         this.requestQuery = '';
         this.requestRoute = '';
       }
+      // A periodic file sample taken before the private readback must not
+      // undo that result while waiting for the next heartbeat.
+      if (this.view && view.sampled <= this.controlReadAt) {
+        view.guard = this.view.guard;
+        view.healthProbes = this.view.healthProbes;
+      }
       const revoke = this.requests.observe(view.session, view.requestCapture);
       this.probes.observe(view.session, view.healthProbes, view.groups.some((g: Group): boolean =>
         g.kind === 'url-test' || g.kind === 'fallback' || g.kind === 'load-balance' || g.kind === 'smart-ewma'));
@@ -3092,7 +3182,6 @@ struct Index {
       if (this.pending && (view.replyId === this.pending || expired)) {
         const message = view.replyId === this.pending ? view.reply : '请求超时，请重试。';
         if (this.requests.pending) this.requests.completed(view.replyId === this.pending && view.reply === '');
-        else if (this.probes.pending) this.probes.completed(view.replyId === this.pending && view.reply === '');
         else if (this.dnsPending) this.dnsReply = message;
         else this.reply = message;
         this.dnsPending = '';
@@ -3118,6 +3207,8 @@ struct Index {
     } else if (this.view) {
       this.clearRequests();
       this.requests.observe('');
+      this.cancelNetwork();
+      this.guardMessage = '';
       this.probes.observe('');
       this.traffic = new TerminalTraffic();
       this.showTraffic = false;
@@ -3163,9 +3254,7 @@ struct Index {
   private submit(session: string, op: string, group: string = '', member: string = '', connection: number = 0,
     dns?: DnsRequest): void {
     const capture = op === START_CAPTURE || op === STOP_CAPTURE;
-    const probes = op === START_PROBES || op === STOP_PROBES;
     const dnsCommand = op === 'dns' || op === 'dns-clear';
-    if (probes) this.probes.submitted(op);
     if (capture) {
       if (this.pending) this.resetCommands();
       this.requests.submitted(op);
@@ -3180,10 +3269,9 @@ struct Index {
       this.issued = cmd.issued;
       this.dnsPending = dnsCommand ? op : '';
       if (dnsCommand) this.dnsReply = '';
-      else if (!capture && !probes) this.reply = '等待扩展响应…';
+      else if (!capture) this.reply = '等待扩展响应…';
     } catch (_) {
       if (capture) this.requests.completed(false);
-      else if (probes) this.probes.completed(false);
       else if (dnsCommand) this.dnsReply = '无法提交 DNS 操作。';
       else this.reply = '无法提交请求。';
     }
@@ -3443,7 +3531,8 @@ struct Index {
         Text(this.titles[this.active === this.profileTab ? 4 : this.active]).fontFamily(BODY)
           .fontSize(18).fontWeight(FontWeight.Bold).fontColor(labelInk(this.pageCategory()))
       }.alignItems(HorizontalAlign.Start).margin({ right: 12 })
-      if (this.active === 1 && this.probes.enabled !== undefined && (this.probes.enabled || this.probes.eligible)) {
+      if (this.active === 1 && this.controlReady() && this.probes.enabled !== undefined &&
+        (this.probes.enabled || (this.probes.eligible && this.view?.guard !== 'blocked'))) {
         this.smallAction(this.probes.enabled ? '停止本次测速' : '定期测速', () => this.changeProbes())
       } else if (this.active === 2) {
         Text(this.view?.active === undefined ? '活动连接 / 未采样' : `${quantity(this.view?.active)} 个活动连接`)
@@ -5435,6 +5524,7 @@ struct Index {
       this.modulePage()
     } else {
       Column({ space: 12 }) {
+        EfAction({ label: '网络增强', onPress: () => this.openTools('网络增强') })
         if (this.localModules()) {
           SectionTitle({ title: '模块 / 改写', label: 'MODULES / REWRITE', category: 'ENHANCE' })
           Detail({ value: `${this.profileLabel()} │ 查看与管理本地模块、检查改写规则或试匹配地址。` })
@@ -5563,14 +5653,19 @@ struct Index {
   probePanel() {
     Column({ space: 10 }) {
       SectionTitle({ title: '定期测速', label: 'VPN HEALTH', category: 'SPEED' })
-      if (this.probes.enabled === undefined) {
-        Detail({ value: this.view ? '当前版本不支持定期测速。' : '默认关闭。连接 VPN 后可为本次连接授权。' })
+      if (!this.captureSession() || this.probes.enabled === undefined) {
+        Detail({ value: this.view ? '本次测速状态未确认，请等待 VPN 采样。' : '默认关闭。连接 VPN 后可为本次连接授权。' })
+      } else if (!this.view?.controlsAvailable) {
+        Detail({ value: this.probes.enabled ? '本次已开启。控制不可用，请断开 VPN 停止测速。' : '未开启。本次连接无法授权。' })
+      } else if (this.view?.guard === 'blocked') {
+        Detail({ value: '内核已阻断，不能开启测速。排除故障后请到「网络增强」解除阻断。' })
       } else if (!this.probes.enabled && !this.probes.eligible) {
         Detail({ value: '未开启。当前连接没有可测自动组。' })
       } else {
+        Detail({ value: this.probes.enabled ? '本次连接：自动组测速已开启' : '本次连接：自动组测速未开启' })
         Detail({ value: PROBE_NOTICE })
         EfAction({ label: this.probes.enabled ? '停止本次测速' : '仅本次连接开启测速', selected: this.probes.enabled === true,
-          actionEnabled: !this.pending && !this.vpnAction && !this.busy, onPress: () => this.changeProbes() })
+          actionEnabled: this.controlReady(), onPress: () => this.changeProbes() })
       }
       if (this.probes.message) { Detail({ value: this.probes.message }) }
     }.alignItems(HorizontalAlign.Start).panel()
@@ -6001,9 +6096,21 @@ struct Index {
   }
 
   @Builder
+  dnsReadback() {
+    Detail({ value: '当前 DNS：' + (this.captureSession() ? (this.view?.currentDns ?? '未确认') :
+      this.observedPhase === '未连接' && !this.vpnAction ? '未连接' : '未确认') })
+    if (this.dnsReady) {
+      Detail({ value: dnsSummary(this.captureSession() ? this.view?.currentDns : undefined, this.dns, this.savedPreview) })
+    } else {
+      Detail({ value: '已保存的 DNS 设置未确认。' })
+    }
+  }
+
+  @Builder
   dnsPanel() {
     Column({ space: 12 }) {
       SectionTitle({ title: '本机 DNS', label: 'LOCAL DNS', category: 'DNS' })
+      this.dnsReadback()
       Detail({ value: '增强 DNS 只决定解析方式。Fake-IP 返回虚拟地址，Redir-Host 返回解析地址。设置保存在本机，适用于所有配置。' })
       if (this.dnsLocked || this.view || this.vpnAction) {
         Detail({ value: 'VPN 运行中或状态未确认，断开后才能修改 DNS。' })
@@ -6122,8 +6229,12 @@ struct Index {
   @Builder
   overridePanel() {
     Column({ space: 12 }) {
-      SectionTitle({ title: '本机覆写', label: 'LOCAL OVERRIDES', category: 'SETTINGS' })
+      SectionTitle({ title: '嗅探与本机覆写', label: 'SNIFFING & OVERRIDES', category: 'SETTINGS' })
+      Detail({ value: '当前域名嗅探：' + (!this.captureSession() ?
+        (this.observedPhase === '未连接' && !this.vpnAction ? '未连接' : '未确认') :
+        this.view?.sniffEnabled === undefined ? '未确认' : this.view?.sniffEnabled ? '开' : '关') })
       if (this.dnsReady) {
+        Detail({ value: sniffSummary(this.captureSession() ? this.view?.sniffEnabled : undefined, this.dns, this.savedPreview) })
         Select(OVERRIDE_OPTIONS).menuStyle().selected(this.overrideIndex).value(OVERRIDES[this.overrideIndex].value)
           .width('100%').height(48).borderRadius(0).backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
           .accessibilityText('本机覆写设置项，' + OVERRIDES[this.overrideIndex].value)
@@ -6220,6 +6331,24 @@ struct Index {
   }
 
   @Builder
+  guardPanel() {
+    SectionTitle({ title: '内核故障阻断', label: 'KILL SWITCH', category: 'SETTINGS' })
+    if (this.guardReading() === GUARD_BLOCKED) {
+      this.homeNotice('阻断', GUARD_NOTICE, $r('app.color.ink'))
+    } else {
+      Detail({ value: '本次连接：' + this.guardReading() })
+    }
+    Detail({ value: GUARD_SCOPE })
+    if (this.captureSession() && this.view?.controlsAvailable && guardAction(this.view?.guard)) {
+      EfAction({ label: guardAction(this.view?.guard), actionEnabled: this.controlReady(),
+        onPress: () => this.reviewNetwork(guardOperation(this.view?.guard)) })
+    } else if (this.view) {
+      Detail({ value: '本次连接暂不可操作，请检查 VPN 状态。' })
+    }
+    if (this.guardMessage) { Detail({ value: this.guardMessage }) }
+  }
+
+  @Builder
   networkPanel() {
     Column({ space: 12 }) {
       Detail({ value: '系统 VPN 负责接管流量。增强 DNS、嗅探和本机证书可分别设置，不会自动发起接管。' })
@@ -6232,15 +6361,24 @@ struct Index {
         Span('虚拟网卡地址　').fontFamily(BODY)
         Span(`${TUN_V4} / ${TUN_V6}`).fontFamily(CODE)
       }.fontSize(14).fontColor($r('app.color.secondary'))
-      Detail({ value: '范围：整台设备（本应用除外）' })
-      this.vpnReadback()
+      Detail({ value: '接管整台设备（本应用除外）。鸿蒙不提供系统代理或仅本地端口模式。' })
+      Detail({ value: this.vpnReading() })
       EfAction({ label: this.switchLabel() + ' / 系统 VPN', actionEnabled: this.switchEnabled(),
         onPress: () => this.reviewVpn() })
       if (this.vpnError) { Detail({ value: this.vpnError }) }
       if (!this.disconnecting() && (!this.imported || this.sampleOnly)) {
         Detail({ value: '接管需先导入有效配置。' })
       }
-      EfAction({ label: 'DNS 状态与配置', onPress: () => { this.showTools = false; this.openPolicy('dns'); } })
+      Divider().color($r('app.color.outline'))
+      this.guardPanel()
+      Divider().color($r('app.color.outline'))
+      SectionTitle({ title: 'DNS 设置', label: 'DNS SETTINGS', category: 'DNS' })
+      this.dnsReadback()
+      EfAction({ label: 'DNS 状态与配置', onPress: () => {
+        this.showTools = false;
+        if (this.dnsReady) this.readAdvanced(0);
+        this.openPolicy('dns');
+      } })
       this.overridePanel()
       this.certificatePanel()
     }.width('100%').alignItems(HorizontalAlign.Start)
@@ -6406,7 +6544,7 @@ struct Index {
     }.width('100%').height('100%').backgroundColor($r('app.color.launch_bg'))
       .bindSheet($$this.showTools, this.settingsSheet(), {
         height: SheetSize.LARGE, showClose: false, dragBar: true, backgroundColor: $r('app.color.launch_bg'),
-        onDisappear: () => { this.resetCertificate(); this.showTools = false; }
+        onDisappear: () => { this.cancelNetwork(); this.resetCertificate(); this.showTools = false; }
       })
   }
 }
