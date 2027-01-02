@@ -92,7 +92,10 @@ public sealed partial class MainWindow
             MeasurementReveal.IsChecked = false;
             measurementPrompt?.Hide();
         }
-        MeasurementInputs.IsEnabled = MeasurementBegin.IsEnabled = trusted && !running && !measurementPending;
+        bool editable = trusted && !running && !measurementPending;
+        MeasurementTarget.IsEnabled = MeasurementUrl.IsEnabled = editable;
+        MeasurementExit.IsEnabled = MeasurementExitUrl.IsEnabled = editable;
+        MeasurementBegin.IsEnabled = editable;
         MeasurementBegin.Visibility = Show(!running);
         MeasurementCancel.Visibility = Show(running);
         MeasurementCancel.IsEnabled = available && running;

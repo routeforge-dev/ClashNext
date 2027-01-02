@@ -670,7 +670,7 @@
                 <TextBlock Text="// CONNECTIVITY" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource DiagnosticsInk}"/>
                 <TextBlock Text="主动连通性测试" Style="{StaticResource Section}"/>
                 <TextBlock Text="仅本次连接。按节点逐一访问你填写的地址，超时 5 秒。切换页面不会停止测试。" Style="{StaticResource Caption}"/>
-                <StackPanel x:Name="MeasurementInputs" Spacing="8" MaxWidth="620" HorizontalAlignment="Stretch">
+                <StackPanel Spacing="8" MaxWidth="620" HorizontalAlignment="Stretch">
                   <ComboBox x:Name="MeasurementTarget" Header="测试对象" CornerRadius="0" HorizontalAlignment="Stretch"/>
                   <PasswordBox x:Name="MeasurementUrl" Header="测试地址 / HTTP 或 HTTPS" PasswordRevealMode="Peek" CornerRadius="0"/>
                   <CheckBox x:Name="MeasurementExit" Content="同时请求出口 IP（另需授权）" Checked="ChangeMeasurementExit" Unchecked="ChangeMeasurementExit"/>
