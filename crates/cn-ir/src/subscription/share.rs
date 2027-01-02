@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 const ESCAPE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 fn escape(text: &str) -> impl std::fmt::Display + '_ { utf8_percent_encode(text, ESCAPE) }
 
-fn parameters(query: &str) -> Option<BTreeMap<String, String>> {
+pub(super) fn parameters(query: &str) -> Option<BTreeMap<String, String>> {
     let mut result = BTreeMap::new();
     for item in query.split('&') {
         let (k, v) = item.split_once('=')?;
@@ -43,6 +43,16 @@ pub(super) fn query(kind: &str, text: &str, m: &mut Mapping) -> Option<()> {
         if p.len() != 1 { return None; }
         let (plugin, options) = p.get("plugin")?.split_once(';')?;
         return ss_plugin(plugin, options, m);
+    }
+    if matches!(kind, "http" | "socks5" | "naive") {
+        for (k, v) in p {
+            match k.as_str() {
+                "sni" if !v.is_empty() => { m.insert("sni".into(), v.into()); }
+                "fp" if kind != "naive" && !v.is_empty() => { m.insert("client-fingerprint".into(), v.into()); }
+                _ => return None,
+            }
+        }
+        return Some(());
     }
     let transport = matches!(kind, "trojan" | "vless" | "vmess");
     if transport {
@@ -154,6 +164,10 @@ pub(super) fn ssr(encoded: &str, index: usize) -> Option<Mapping> {
     Some(m)
 }
 
+fn write_host(out: &mut String, host: &str) -> Option<()> {
+    if host.contains(':') { write!(out, "[{host}]").ok() } else { out.push_str(host); Some(()) }
+}
+
 pub(crate) fn write_link(n: &OutboundNode, out: &mut String) -> Option<()> {
     if n.dialer_proxy.is_some() || n.tfo || n.mptcp || n.routing_mark.is_some() || n.interface_name.is_some()
         || n.tls.as_ref().is_some_and(|t| t.skip_cert_verify || t.ech_config.is_some()) { return None; }
@@ -171,9 +185,37 @@ pub(crate) fn write_link(n: &OutboundNode, out: &mut String) -> Option<()> {
             match n.settings {
                 Node::Http { .. } => if tls.is_some() { "https" } else { "http" },
                 Node::Socks { version: 4, .. } => "socks4",
-                Node::Socks { version: 5, .. } => "socks5",
+                Node::Socks { version: 5, .. } => if tls.is_some() { "socks5+tls" } else { "socks5" },
                 _ => return None,
             }
+        }
+        Node::NaiveProxy { username, password, .. } => {
+            n.validate_naive().ok()?;
+            write!(auth, "{}:{}", escape(username), escape(password)).ok()?;
+            "naive+https"
+        }
+        Node::Mieru { username, password, port_range, transport, multiplexing, handshake_mode } => {
+            crate::clash::validate_mieru(n, "link").ok()?;
+            write!(out, "mierus://{}:{}@", escape(username), escape(password)).ok()?;
+            write_host(out, &n.server)?;
+            out.push_str("?port=");
+            if port_range.is_empty() { write!(out, "{}", n.port).ok()?; } else { out.push_str(port_range); }
+            write!(out, "&protocol={}", escape(transport)).ok()?;
+            if let Some(v) = multiplexing { write!(out, "&multiplexing={}", escape(v)).ok()?; }
+            if let Some(v) = handshake_mode { write!(out, "&handshake-mode={}", escape(v)).ok()?; }
+            return write!(out, "#{}", escape(&n.name)).ok();
+        }
+        Node::WireGuard { private_key, peer_public_key, preshared_key, local_ipv4, local_ipv6, allowed_ips,
+            mtu, keepalive_secs, reserved, amnezia: None } => {
+            crate::wireguard::OutboundPeerConfig::try_from(n).ok()?;
+            write!(out, "wireguard://{}@", escape(private_key)).ok()?;
+            write_host(out, &n.server)?;
+            write!(out, ":{}?publickey={}&address={}", n.port, escape(peer_public_key), escape(local_ipv4)).ok()?;
+            if let Some(v) = local_ipv6 { write!(out, "%2C{}", escape(v)).ok()?; }
+            write!(out, "&allowedips={}&mtu={mtu}&keepalive={keepalive_secs}&udp={}", escape(&allowed_ips.join(",")), n.udp).ok()?;
+            if let Some(v) = preshared_key { write!(out, "&presharedkey={}", escape(v)).ok()?; }
+            if let Some([a,b,c]) = reserved { write!(out, "&reserved={a}%2C{b}%2C{c}").ok()?; }
+            return write!(out, "#{}", escape(&n.name)).ok();
         }
         Node::Socks4a { username } => {
             if let Some(user) = username { write!(auth, "{}", escape(user)).ok()?; }
@@ -300,7 +342,7 @@ pub(crate) fn write_link(n: &OutboundNode, out: &mut String) -> Option<()> {
     }
     write!(out, "{scheme}://").ok()?;
     if !auth.is_empty() { out.push_str(&auth); out.push('@'); }
-    if n.server.contains(':') { write!(out, "[{}]", n.server).ok()?; } else { out.push_str(&n.server); }
+    write_host(out, &n.server)?;
     write!(out, ":{}", n.port).ok()?;
     if scheme == "ss" && !options.is_empty() { out.push('/'); }
     for (i, (key, value)) in options.into_iter().enumerate() {

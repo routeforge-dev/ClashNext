@@ -536,6 +536,24 @@ pub(crate) fn validate_tail_settings(settings: &OutboundSettings, path: &str) ->
     Ok(())
 }
 
+/// Share links have no group namespace or dialer references. Keep Naive
+/// here rather than admitting an unsupported type in Clash YAML documents.
+pub(crate) fn share_node(map: Mapping) -> Result<OutboundNode> {
+    let mut fields = Fields { path: "link".into(), map };
+    if fields.map.get("type").and_then(Value::as_str) != Some("naive") { return node(fields); }
+    fields.map.remove("type");
+    let result = OutboundNode {
+        name: fields.text("name")?, server: fields.text("server")?, port: fields.required("port")?,
+        settings: OutboundSettings::NaiveProxy { username: fields.text("username")?, password: fields.text("password")?, quic: false, padding: true },
+        udp: false, tls: tls(&mut fields, true)?, tfo: false, mptcp: false,
+        dialer_proxy: None, interface_name: None, routing_mark: None,
+    };
+    fields.finish()?;
+    if result.port == 0 { return Err(error("link", "invalid port")); }
+    result.validate_naive().map_err(|reason| error("link", reason))?;
+    Ok(result)
+}
+
 fn node(mut f: Fields) -> Result<OutboundNode> {
     let name = f.text("name")?;
     let kind = f.text("type")?;

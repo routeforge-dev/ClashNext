@@ -677,6 +677,22 @@ async fn dispatch_request(
         ("PUT", "/v2/network-context") => handle_network_context(&req.body, runtime),
         ("GET", "/v2/kill-switch") => kill_switch_status(runtime, None),
         ("PUT", "/v2/kill-switch") => handle_kill_switch(&req.body, runtime, config.allow_network_control),
+        ("POST", "/v2/mitm/exclude") => {
+            if config.secret.as_deref().is_none_or(|s| s.trim().is_empty()) { return ("403 Forbidden", None); }
+            #[derive(serde::Deserialize)]
+            #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
+            enum Operation { Preview { host: String }, Exclude { host: String, revision: String } }
+            if req.body.len() > 1024 { return ("400 Bad Request", None); }
+            let (host, revision) = match serde_json::from_slice(&req.body) {
+                Ok(Operation::Preview { host }) => (host, None),
+                Ok(Operation::Exclude { host, revision }) => (host, Some(revision)),
+                Err(_) => return ("400 Bad Request", None),
+            };
+            match runtime.mitm_authority().and_then(|a| a.exclude(&host, revision.as_deref())) {
+                Some(summary) => ("200 OK", Some(summary)),
+                None => ("409 Conflict", Some(json!({"status":"unavailable"}))),
+            }
+        }
         ("GET" | "PUT", "/v2/mitm") if config.secret.as_deref().is_none_or(|s| s.trim().is_empty()) =>
             ("403 Forbidden", None),
         ("GET", "/v2/mitm") => handle_get_mitm(runtime),

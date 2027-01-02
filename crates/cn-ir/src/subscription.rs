@@ -1,5 +1,5 @@
 //! Offline, atomic node-list import. No URL is fetched and no routing policy is synthesized.
-use crate::clash::{import_mapping, ImportError};
+use crate::clash::{share_node, ImportError};
 use crate::model::OutboundNode;
 use base64::{engine::general_purpose as b64, Engine};
 use percent_encoding::percent_decode_str;
@@ -8,6 +8,7 @@ use url::{Host, Url};
 
 const LIMIT: usize = 4 * 1024 * 1024;
 
+mod endpoints;
 pub(crate) mod share;
 mod ssd;
 mod vmess;
@@ -62,7 +63,7 @@ fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
     }
     let url = Url::parse(line).ok()?;
     if !matches!(url.path(), "" | "/")
-        || (matches!(url.scheme(), "socks5" | "http" | "https") && url.query().is_some())
+        || (matches!(url.scheme(), "socks5" | "socks" | "http") && url.query().is_some())
     {
         return None;
     }
@@ -70,6 +71,10 @@ fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
         "ss" | "trojan" | "socks4" | "socks4a" | "socks5" | "juicity" | "vless" | "vmess" | "hysteria2" | "tuic" | "anytls" => {
             url.scheme()
         }
+        "socks" | "socks5+tls" => "socks5",
+        "naive+https" => "naive",
+        "mierus" => "mieru",
+        "wg" | "wireguard" => "wireguard",
         "hysteria" => "hysteria",
         "hy2" => "hysteria2",
         "http" | "https" => "http",
@@ -80,7 +85,6 @@ fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
         Host::Ipv4(ip) => ip.to_string(),
         Host::Ipv6(ip) => ip.to_string(),
     };
-    let port = url.port_or_known_default()?;
     let name = match url.fragment() {
         Some(raw) => decoded(raw)?,
         None => format!("node-{}", index + 1),
@@ -89,12 +93,27 @@ fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
     m.insert("name".into(), name.into());
     m.insert("type".into(), kind.into());
     m.insert("server".into(), host.into());
+    if kind == "mieru" { endpoints::mieru(&url, &mut m)?; return Some(m); }
+    if kind == "wireguard" { endpoints::wireguard(&url, &mut m)?; return Some(m); }
+    let port = match url.scheme() {
+        "naive+https" | "socks5+tls" => url.port().unwrap_or(443),
+        _ => url.port_or_known_default()?,
+    };
     m.insert("port".into(), port.into());
+    if matches!(url.scheme(), "https" | "socks5+tls") { m.insert("tls".into(), true.into()); }
     if let Some(query) = url.query().filter(|s| !s.is_empty()) { share::query(kind, query, &mut m)?; }
     let mut put = |k: &str, v: Value| { m.insert(Value::from(k), v); };
     let user = decoded(url.username())?;
     let pass = url.password().map(decoded);
     match kind {
+        "socks5" if url.scheme() == "socks" && !user.is_empty() => {
+            if pass.is_some() { return None; }
+            let auth = zeroize::Zeroizing::new(decode64(&user)?);
+            let (username, password) = auth.split_once(':')?;
+            if username.is_empty() || password.is_empty() || auth.chars().any(char::is_control) { return None; }
+            put("username", username.into());
+            put("password", password.into());
+        }
         "ss" => {
             let (cipher, password) = match pass {
                 Some(password) => (user, password?),
@@ -142,9 +161,6 @@ fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
             if let Some(p) = pass {
                 put("password", p?.into());
             }
-            if url.scheme() == "https" {
-                put("tls", true.into());
-            }
         }
     }
     Some(m)
@@ -178,6 +194,8 @@ pub(crate) fn parse_located(input: &str, converting: bool, mut lines: Option<&mu
         &decoded_list
     };
     let mut nodes = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    let mut batch = Vec::new();
     let mut budget = LIMIT;
     for (i, raw) in list.lines().enumerate() {
         let line = raw.trim();
@@ -189,23 +207,26 @@ pub(crate) fn parse_located(input: &str, converting: bool, mut lines: Option<&mu
             reason: "invalid or unsupported share link",
         };
         if let Some(encoded) = line.strip_prefix("ssd://") {
-            ssd::expand(encoded, i + 1, &mut nodes, &mut budget).ok_or_else(bad_line)?;
+            ssd::expand(encoded, i + 1, &mut batch, &mut budget).ok_or_else(bad_line)?;
         } else {
-            nodes.push(Value::Mapping(link(line, i, converting).ok_or_else(bad_line)?));
+            batch.push(link(line, i, converting).ok_or_else(bad_line)?);
+        }
+        for fields in batch.drain(..) {
+            let node = share_node(fields).map_err(|_| bad_line())?;
+            if matches!(node.name.as_str(), "DIRECT" | "REJECT" | "REJECT-DROP") || !names.insert(node.name.clone()) {
+                return Err(bad_line());
+            }
+            if matches!(node.settings, crate::model::OutboundSettings::WireGuard { .. }) {
+                crate::wireguard::OutboundPeerConfig::try_from(&node).map_err(|_| bad_line())?;
+            }
+            nodes.push(node);
         }
         if let Some(rows) = &mut lines { rows.resize(nodes.len(), i + 1); }
     }
     if nodes.is_empty() {
         return Err(invalid("empty node list"));
     }
-    let mut m = Mapping::new();
-    m.insert("proxies".into(), Value::Sequence(nodes));
-    let profile = import_mapping(m)?;
-    Ok(profile
-        .nodes
-        .into_iter()
-        .filter(|n| !matches!(n.name.as_str(), "DIRECT" | "REJECT" | "REJECT-DROP"))
-        .collect())
+    Ok(nodes)
 }
 
 #[cfg(test)]
@@ -323,6 +344,32 @@ mod tests {
         }
         for field in ["protocol=faketcp", "insecure=true", "peer=one.test&sni=two.test", "auth=x&auth=y", "downmbps=0"] {
             assert!(import_subscription(&format!("hysteria://hy.test:443?{field}")).is_err());
+        }
+    }
+
+    #[test]
+    fn endpoint_share_families_round_trip_without_relaxing_identity_or_peer_scope() {
+        use crate::{model::ProxyProviderFormat::UriList, node_list::{Conversion, Target}};
+        let key = |byte| b64::STANDARD.encode([byte; 32]).replace('=', "%3D");
+        let peer = format!("wg://{}@[2001:db8::5]:51820?publickey={}&presharedkey={}&address=10.12.0.2%2F32%2Cfd00%3A%3A2%2F128&allowedips=192.0.2.0%2F24&reserved=1%2C2%2C3&keepalive=20&mtu=1320&udp=true#Peer", key(1u8),key(2),key(3));
+        let basic = b64::URL_SAFE_NO_PAD.encode("user:p:ss@");
+        let list = format!("socks://{basic}@host.test:1080#basic\nsocks5+tls://u:p@host.test:443?sni=alt.test#tls\nnaive+https://reader:p%40ss@edge.test#secure\nmierus://u:p%40ss@host.test?protocol=TCP&port=1000-1200&multiplexing=MULTIPLEXING_LOW#range\n{peer}");
+        let doc = Conversion::new(None,None,false).unwrap().add(UriList, &list).unwrap().finish(Target::UriList, false).unwrap();
+        let nodes = import_subscription(&doc.document).unwrap();
+        assert!(nodes == import_subscription(&list).unwrap());
+        assert!(matches!(&nodes[0].settings, OutboundSettings::Socks { password:Some(v), .. } if v == "p:ss@"));
+        assert_eq!(nodes[1].tls.as_ref().unwrap().sni.as_deref(), Some("alt.test"));
+        assert!(nodes[2].validate_naive().is_ok());
+        assert!(matches!(&nodes[3].settings, OutboundSettings::Mieru { port_range, .. } if port_range == "1000-1200"));
+        let wg = crate::wireguard::OutboundPeerConfig::try_from(&nodes[4]).unwrap();
+        assert_eq!(wg.allowed_ips, vec!["192.0.2.0/24".parse::<ipnet::IpNet>().unwrap()]);
+        assert_eq!(wg.reserved, Some([1,2,3]));
+        for item in [peer.replace("&allowedips=192.0.2.0%2F24", ""), peer.replace("publickey=", "publickey=bad&public-key="),
+            peer.replace("reserved=1", "reserved=256"), "naive+quic://u:p@host.test".into(),
+            "naive+https://u:p@host.test?insecure=1".into(), "socks5+tls://a:b@host.test?insecure=1".into(),
+            "mierus://u:p@host.test?protocol=UDP&port=443".into(), "mierus://u:p@host.test?protocol=TCP&port=1&port=2".into()] {
+            let result = import_subscription(&format!("http://valid.test#A\n{item}"));
+            assert!(matches!(result, Err(e) if e.path == "subscription line 2" && !e.to_string().contains("host.test")));
         }
     }
 

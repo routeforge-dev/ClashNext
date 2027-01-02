@@ -90,6 +90,8 @@ The equivalent `cn_profile_conversion_json` request is `{"from":"clash","to":"si
 
 ### Offline node lists
 
+Additional link inputs include `socks` (Base64 credentials), `socks5+tls`, authenticated `naive+https`, `mierus` (one TCP port or range), and `wg` / `wireguard` (one numeric peer). Naive QUIC and unverified TLS are not substituted. A WireGuard link needs explicit `allowedips` CIDRs and valid peer material; never infer a default route. These links are private configuration data; conversion neither installs an interface nor grants access. Generated output uses canonical schemes, not necessarily the source alias.
+
 URI-list input also accepts `ssd://` Base64 JSON containing Shadowsocks servers. Each member can override the shared port, cipher (`encryption`), password and simple-obfs settings. Only `obfs-local` / `simple-obfs` HTTP or TLS camouflage with optional host is supported; this is not TLS verification. Unsupported plugins and malformed members reject the whole list. Export expands SSD to individual SIP002 links, not account metadata. An SSD row may represent several nodes; line numbers refer to the decoded text even for a wrapped list.
 
 For files, `cn sub convert --preview` returns counts and a private `revision`. Repeat the same conversion with `--expect-revision REV --output NEW_FILE` to confirm. The CLI checks the ordered file contents (including filtered entries), input and output formats, both patterns, sort and deduplication settings, and the rendered document. A mismatch writes nothing. File names are not identities. Direct `--output` without a revision still accepts the current inputs. Do not interchange this revision with a private `cn sub render` request revision.
@@ -161,6 +163,8 @@ both operations. With authentication but without a CA the list is empty and `PUT
 Authenticated `PUT /v2/mitm` accepts `enabled` and/or `hosts`. A replacement list can
 only select normalized entries from the original command line. An empty selection
 suspends interception. A rejected update returns 400 and changes neither field.
+
+To revoke access to a **single exact host** for the rest of an existing session, supply its name on stdin to `cn mitm exclude --http-controller ADDR --secret TOKEN --preview`. Confirm with the same input and `--expect-revision REV` instead of `--preview` within 60 seconds. A newer preview or policy change invalidates the old review. Exclusions override wildcard matches and cannot be undone by pausing, resuming, or replacing the active list. The authenticated `POST /v2/mitm/exclude` accepts `preview` with `host` or `exclude` with `host` and `revision`. It cannot add permissions or change OS trust. Session exclusions are not persistent: remove the startup grant before restarting if the domain must remain excluded.
 
 Changing the active grant ends existing intercepted connections and discards cached
 leaf credentials. Both public copies (`ca.der` and the generated `ca.pem`) must match
