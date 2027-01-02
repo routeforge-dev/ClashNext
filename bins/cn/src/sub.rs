@@ -16,6 +16,17 @@ use std::{
 
 #[derive(Subcommand)]
 pub(crate) enum Action {
+    /// Build an offline rule set, module or subscription from a versioned JSON template.
+    Artifact {
+        #[arg(long)]
+        template: PathBuf,
+        #[arg(long, required_unless_present = "output", conflicts_with = "output")]
+        preview: bool,
+        #[arg(long, requires = "expect_revision")]
+        output: Option<PathBuf>,
+        #[arg(long, requires = "output", conflicts_with = "preview")]
+        expect_revision: Option<String>,
+    },
     /// Convert local node lists offline. Preview returns counts and a review revision, never nodes.
     Convert {
         #[command(flatten)]
@@ -232,6 +243,19 @@ fn list(state: &Path) -> Result<Value, String> {
 
 pub(crate) fn run(action: Action) -> Result<Value, String> {
     match action {
+        Action::Artifact { template, preview, output, expect_revision } => {
+            let raw = crate::sync_cli::read_document(&template, cn_client::node_list::REQUEST_LIMIT as u64)?;
+            let mut result = cn_client::sub_artifact::request(&raw, expect_revision.as_deref());
+            if preview && result["status"] == "preview" { return Ok(result); }
+            if result["status"] == "conflict" { return Err("template changed; preview again".into()); }
+            if result["status"] != "rendered" { return Err("invalid or unsupported local artifact".into()); }
+            let path = output.ok_or("choose a new private file")?;
+            let Value::String(text) = result["document"].take() else { return Err("missing artifact".into()) };
+            let text = zeroize::Zeroizing::new(text);
+            let parent = crate::parent_id(&path).map_err(|_| "cannot identify output directory")?;
+            crate::sync_cli::publish_document(&path, text.as_bytes(), parent)?;
+            Ok(json!({"status":"saved", "kind":result["kind"], "rules":result["rules"], "nodes":result["nodes"], "bytes":text.len()}))
+        }
         #[cfg(not(target_os = "ios"))]
         Action::Recipe { recipe } => crate::cui::edit_recipe(recipe.as_deref()),
         Action::Convert { list, output, preview, expect_revision } => {

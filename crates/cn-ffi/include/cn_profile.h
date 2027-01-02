@@ -52,6 +52,10 @@ char *cn_module_remote_json(const uint8_t *dir, size_t dir_len,
  * credentials. Never log either buffer. Free results with cn_json_free. */
 char *cn_node_list_json(const uint8_t *request, size_t len,
                         const uint8_t *expected, size_t expected_len);
+/* Offline typed rule, module or subscription artifact. Same ownership and
+ * limits as cn_node_list_json; never applies the output to a live session. */
+char *cn_sub_artifact_json(const uint8_t *request, size_t len,
+                           const uint8_t *expected, size_t expected_len);
 
 /* Pure composition. Pass a UTF-8 flat settings object (<=64 KiB). The profile
  * returned in the owned JSON can contain secrets; never log or sync it. Free
