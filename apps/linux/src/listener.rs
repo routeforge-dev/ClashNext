@@ -35,6 +35,9 @@ impl Listener {
                         .await;
                     runtime.set_private_request_capture(false);
                     runtime.set_session_health_probes(false, &tokio::runtime::Handle::current());
+                    // A reconnect can reuse this Arc. Only this Mixed server
+                    // owns it; the TUN worker runs a separate runtime.
+                    runtime.set_kill_switch(false);
                     let _ = tx.send(result.map(|_| None).map_err(|e| e.to_string()));
                 }
                 match rx.recv().await {

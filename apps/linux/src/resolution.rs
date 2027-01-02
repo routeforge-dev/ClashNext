@@ -93,9 +93,12 @@ impl Dashboard {
 
     pub(super) fn dns_dashboard(&self) -> Column<'_, Message> {
         let settings = panel(column![row![
-            column![title("DNS 配置", 16), caption("查看上游与缓存。修改 Fake-IP、Redir-Host 或分域策略请打开 DNS 覆写。")]
+            column![title(self.dns_reading(), 16), caption("查看上游、解析模式和分域策略请打开 DNS 覆写。")]
                 .spacing(4).width(Length::Fill),
-            action("打开覆写", Tone::Panel, jump(Page::Settings)),
+            action("网络增强", Tone::Panel, jump(Page::Network)),
+            action("打开覆写", Tone::Panel, if self.dns_draft.is_some() || self.reading || self.tun_confirm || self.proxy_confirm {
+                jump(Page::Network)
+            } else { Some(Message::NetworkSection(crate::dashboard::network::Section::Dns)) }),
         ].spacing(8).align_y(Center)]);
         let matrix = self.sample.dns_today.as_ref().map(Matrix::new);
         let (table, mut results, rate) = if let Some(m) = matrix {

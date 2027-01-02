@@ -1,5 +1,6 @@
 use crate::tun_service::{peer_uid, read_frame, write_frame, QUERY_LIMIT, RELEASE, RELEASED, REPORT_LIMIT, SELECT_LIMIT, SETTINGS_LIMIT, SNAPSHOT_LIMIT, VERSION};
 use crate::tun_service::{HEADERS, HEADER_CAPABILITY, HEADER_REPLY_LIMIT, HEADER_REQUEST_LIMIT};
+use crate::tun_service::{NETWORK, NETWORK_CAPABILITY, NETWORK_LIMIT};
 use serde_json::Value;
 use std::sync::Weak;
 use zeroize::Zeroizing;
@@ -25,6 +26,7 @@ pub fn installed() -> bool {
 pub enum Command {
     Capture(bool),
     Headers(Weak<()>, HeaderOp, oneshot::Sender<Value>),
+    Network(Vec<u8>, oneshot::Sender<Value>),
     Mode(RoutingMode),
     Select(String, String),
     Query(String, &'static str, oneshot::Sender<serde_json::Value>),
@@ -220,6 +222,18 @@ fn query(socket: &mut UnixStream, name: &str, kind: &str) -> io::Result<serde_js
     Ok(serde_json::from_slice(&read_frame(socket, REPORT_LIMIT)?)?)
 }
 
+// Unknown command bytes terminate older CNT4 sessions. Negotiate on this
+// authenticated connection before the first read, never at worker startup.
+fn network(socket: &mut UnixStream, support: &mut Option<bool>, request: &[u8]) -> io::Result<Value> {
+    if support.is_none() {
+        *support = Some(query(socket, "", NETWORK_CAPABILITY)?["tun_network_controls"] == true);
+    }
+    if *support != Some(true) { return Ok(serde_json::json!({"status":"unavailable"})); }
+    socket.write_all(&[NETWORK])?;
+    write_frame(socket, request, NETWORK_LIMIT)?;
+    Ok(serde_json::from_slice(&read_frame(socket, NETWORK_LIMIT)?)?)
+}
+
 impl Session {
     pub fn connect(config: &crate::dns::Config, mode: RoutingMode,
                    groups: Vec<(String, String)>) -> io::Result<Self> {
@@ -252,6 +266,7 @@ impl Session {
                 let mut first = true;
                 let mut capture = None;
                 let mut headers = HeaderChannel::default();
+                let mut network_support = None;
                 let mut requested = None;
                 let mut selection = None;
                 loop {
@@ -260,7 +275,7 @@ impl Session {
                         note = error;
                         io::ErrorKind::InvalidData
                     })?;
-                    if first && (value.capabilities.requests || !value.requests.is_empty()) {
+                    if first && (value.capabilities.requests || value.capabilities.health_probes || !value.requests.is_empty()) {
                         note = "增强模式初始隐私状态异常，已断开。";
                         return Err(io::ErrorKind::InvalidData.into());
                     }
@@ -282,6 +297,12 @@ impl Session {
                     }
                     headers.reap(&mut io)?;
                     match command {
+                        Ok(Command::Network(request, reply)) => {
+                            if !reply.is_closed() {
+                                let _ = reply.send(network(&mut io, &mut network_support, &request)?);
+                            }
+                            io.write_all(b"S")?;
+                        }
                         Ok(Command::Headers(owner, op, reply)) => {
                             if !reply.is_closed() {
                                 let _ = reply.send(headers.request(&mut io, owner, op)?);

@@ -5,7 +5,7 @@ from contextlib import ExitStack
 from datetime import date, timedelta
 from pathlib import Path
 from PIL import Image
-from overview import pixels, verify_banks
+from overview import exercise as exercise_dashboard, pixels, verify_banks
 import faulthandler
 import json
 import os
@@ -199,7 +199,7 @@ def exercise_bars(window, out, theme, image, previous, prefix):
           f'hour {len(hourly)} px', flush=True)
 
 
-def exercise(binary, out, theme, rollover):
+def exercise(binary, out, theme, rollover, *, probes=False):
     with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         origins = [stack.enter_context(listen()) for _ in POLICIES]
         profile = Path(root) / 'loopback.yaml'
@@ -215,6 +215,13 @@ def exercise(binary, out, theme, rollover):
         profile.write_text('mode: rule\nallow-lan: false\ndns:\n  enable: true\n'
                            '  nameserver: ["127.0.0.1:53"]\nproxies:\n' + nodes + '\nproxy-groups:\n' + groups +
                            'rules:\n' + rules + '  - MATCH,REJECT\n')
+        if probes:
+            # Independent transient profile. The chart cases never authorize a
+            # probe, and this window's frames stay in the disposable directory.
+            profile.write_text('mode: rule\nallow-lan: false\ndns: {enable: true, enhanced-mode: fake-ip, nameserver: ["127.0.0.1:53"]}\n'
+                               'sniffer: {enable: true, protocols: [http]}\nproxies:\n' + nodes +
+                               'proxy-groups:\n  - {name: auto, type: url-test, proxies: ["' + claims[0] +
+                               '"], url: "http://127.0.0.1:8080/check", interval: 60}\nrules: ["MATCH,auto"]\n')
         with listen() as available:
             proxy = available.getsockname()
         args = [binary, '--profile', profile, '--listen', f'{proxy[0]}:{proxy[1]}']
@@ -242,6 +249,9 @@ def exercise(binary, out, theme, rollover):
                 if app.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError(f'No drawable {theme} application window')
                 time.sleep(.2)
+            if probes:
+                exercise_dashboard(window, Path(root), theme, Path(root), probe_sink=origins[0])
+                return
             print(f'{theme}: listener ready, sending loopback traffic', flush=True)
             subprocess.run(['xdotool', 'mousemove', '--window', window, '125', '50'], check=True)
             uploaded = downloaded = 0
@@ -349,6 +359,7 @@ def exercise(binary, out, theme, rollover):
 
 
 if __name__ == '__main__':
+    exercise(sys.argv[1], Path(sys.argv[2]), 'light', False, probes=True)
     for appearance in PALETTES:
         for rollover in (False, True):
             faulthandler.dump_traceback_later(90, exit=True)
