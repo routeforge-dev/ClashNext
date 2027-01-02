@@ -4,6 +4,15 @@ set -euo pipefail
 binary=$(realpath "$1")
 out=$(realpath -m "$2")
 mkdir -p "$out"
+host_memory() {
+  awk -v host="$1" -v phase="$2" '
+    /^VmRSS:/ { rss=$2*1024 }
+    /^VmHWM:/ { peak=$2*1024 }
+    END {
+      if (rss <= 0 || peak < rss) exit 1
+      printf "HOST_MEMORY %s phase=%s rss_bytes=%.0f peak_rss_bytes=%.0f\n", host, phase, rss, peak
+    }' "/proc/$pid/status"
+}
 install -Dm755 "$binary" "$HOME/.local/bin/clashnext-linux"
 install -Dm644 clashnext.service "$HOME/.config/systemd/user/clashnext.service"
 install -Dm600 default.yaml "$HOME/.config/clashnext/profile.yaml"
@@ -31,6 +40,7 @@ with client, client.makefile('rb') as reader:
 PY
 systemctl --user is-active --quiet clashnext.service
 pid=$(systemctl --user show -p MainPID --value clashnext.service)
+host_memory linux-service after-reject
 sudo journalctl -b "_UID=$(id -u)" "_PID=$pid" -o cat --no-pager | jq -se 'map(select(.origin == "live_runtime" and .takeover.listen_addr == "127.0.0.1:7890" and .mode == "rule")) | length == 1'
 systemctl --user stop clashnext.service
 test "$(systemctl --user show -p ActiveState --value clashnext.service)" = inactive
@@ -249,7 +259,9 @@ PY
     fi
     sleep .25
   done
+  host_memory "linux-gui-$theme" empty
   /usr/bin/python3 ci/overview.py "$window" "$out" "$theme" "$home/state"
+  host_memory "linux-gui-$theme" after-overview
   kill "$pid"
   wait "$pid" || [[ $? == 143 ]]
   trap - EXIT

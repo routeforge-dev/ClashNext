@@ -16,6 +16,15 @@ namespace ClashNext.Instrument;
 
 public sealed partial class MainWindow
 {
+    private static void RecordHostMemory(string theme, string phase)
+    {
+        using var host = System.Diagnostics.Process.GetCurrentProcess();
+        var rss = host.WorkingSet64;
+        var peak = host.PeakWorkingSet64;
+        if (rss <= 0 || peak < rss) throw new InvalidDataException("Invalid WinUI working set");
+        Console.WriteLine($"HOST_MEMORY winui-{theme} phase={phase} rss_bytes={rss} peak_rss_bytes={peak}");
+    }
+
     private async Task CaptureSmoke()
     {
         var args = Environment.GetCommandLineArgs();
@@ -24,6 +33,7 @@ public sealed partial class MainWindow
             var (theme, commit, output) = (args[3], args[4], args[5]);
             if (!Regex.IsMatch(commit, "^[0-9a-f]{40}$")) throw new ArgumentException();
             await CaptureUnconfigured(theme, commit, output);
+            RecordHostMemory(theme, "empty");
             await PickProfile(args[2]);
             ExerciseReadingBoundaries();
             await ExerciseSyncReview(args[2], theme, commit, output);
@@ -77,6 +87,7 @@ public sealed partial class MainWindow
                 Route.Text = ClashNext.Windows.Presentation.Trace(await runtime.Trace(Target.Text));
                 if (!Route.Text.EndsWith("直连", StringComparison.Ordinal) || !Status.Text.Contains("监听中")) throw new InvalidDataException();
                 await SampleLoopbackTraffic();
+                RecordHostMemory(theme, "loopback");
                 Surface.UpdateLayout();
                 if (UpRate.FontFamily.Source != BrandName.FontFamily.Source || DownRate.FontFamily.Source != BrandName.FontFamily.Source)
                     throw new InvalidDataException("Live rates kept the unsampled status typeface");
@@ -136,6 +147,7 @@ public sealed partial class MainWindow
                 // Keep the DNS, rule and traffic captures on their original session.
                 await ResizeCaptureWindow(1160, 820);
                 await ExerciseTraySession(theme, commit, output);
+                RecordHostMemory(theme, "after-tray");
             }
             else throw new InvalidOperationException();
         }

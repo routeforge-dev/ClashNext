@@ -1337,6 +1337,13 @@ test('CN37-F-HARMONYOS host N-API: rejected filter, empty stop, stale review and
   assert.ok(!view.phase && command(status).status === 'idle');
 });
 
+function hostMemory(phase) {
+  const rss = process.memoryUsage.rss();
+  const peak = process.resourceUsage().maxRSS * 1024;
+  assert.ok(rss > 0 && peak >= rss);
+  console.log(`HOST_MEMORY linux-node-ohos-binding phase=${phase} rss_bytes=${rss} peak_rss_bytes=${peak}`);
+}
+
 // This host test owns only a prepared Rust TUN handle, never a system VPN or a packet descriptor.
 test('CN26-37-39-HARMONYOS host N-API: preview, prepared TUN guard readback and release without device takeover', () => {
   const profile = bytes("mode: rule\ndns: {enable: true, nameserver: ['192.0.2.53']}\nrules: ['MATCH,REJECT']\n");
@@ -1347,6 +1354,7 @@ test('CN26-37-39-HARMONYOS host N-API: preview, prepared TUN guard readback and 
   assert.equal(preview.takeover.proxy_listening, false);
   assert.deepEqual([preview.takeover.kill_switch, preview.takeover.kill_switch_tripped], [false, false]);
   assert.equal(kernelGuard(preview.takeover), undefined);
+  hostMemory('preview');
   assert.throws(() => core.snapshot(), /Native result unavailable/);
   core.prepare(profile, pins, 1500);
   try {
@@ -1358,12 +1366,14 @@ test('CN26-37-39-HARMONYOS host N-API: preview, prepared TUN guard readback and 
     assert.deepEqual([sample.takeover.kill_switch, sample.takeover.kill_switch_tripped], [false, false]);
     const guard = kernelGuard(sample.takeover);
     assert.equal(guard, 'off');
+    hostMemory('prepared');
     const preparing = { session: 'host', phase: '正在连接', sampled: sample.sampled_unix_ms, guard };
     assert.equal(guardStatus(preparing, preparing.phase, '', preparing.sampled), '无有效采样');
   } finally {
     core.stop();
   }
   assert.throws(() => core.snapshot(), /Native result unavailable/);
+  hostMemory('released');
 });
 
 for (const host of ['Windows', 'Linux']) {

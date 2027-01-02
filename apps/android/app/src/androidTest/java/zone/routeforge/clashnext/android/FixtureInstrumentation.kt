@@ -672,6 +672,16 @@ class FixtureInstrumentation : Instrumentation() {
     }
 
     private fun exerciseTrafficHistory() {
+        fun hostMemory(phase: String) {
+            val status = java.io.File("/proc/self/status").readLines()
+            fun bytes(key: String) = status.first { it.startsWith("$key:") }
+                .substringAfter(':').trim().removeSuffix("kB").trim().toLong() * 1024L
+            val rss = bytes("VmRSS")
+            val peak = bytes("VmHWM")
+            check(rss > 0 && peak >= rss)
+            android.util.Log.i("ClashNextVPN", "HOST_MEMORY android-instrumentation phase=$phase rss_bytes=$rss peak_rss_bytes=$peak")
+        }
+        hostMemory("before-local")
         val root = java.io.File(targetContext.noBackupFilesDir, java.util.UUID.randomUUID().toString())
         check(root.mkdir())
         try {
@@ -704,6 +714,7 @@ class FixtureInstrumentation : Instrumentation() {
                 check(local.historyNote(snapshot).isEmpty())
                 saved = checkNotNull(DailyTraffic.read(snapshot)).days
                 check(saved.any { it.bytes.up > 0 } && saved.any { it.bytes.down > 0 })
+                hostMemory("loopback")
             } finally { local.closeHandle() }
             val tun = Session(source)
             try {
@@ -718,6 +729,7 @@ class FixtureInstrumentation : Instrumentation() {
                 val days = checkNotNull(DailyTraffic.read(snapshot)).days
                 check(days.containsAll(saved))
             } finally { tun.closeHandle() }
+            hostMemory("after-tun-close")
         } finally { root.deleteRecursively() }
     }
 

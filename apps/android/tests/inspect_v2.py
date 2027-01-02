@@ -2073,6 +2073,12 @@ def main():
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     from android_preference_return import receive
     receive(notes, fixture.PACKAGE)
+    for phase in ('before-local', 'loopback', 'after-tun-close'):
+        pattern = rf'HOST_MEMORY android-instrumentation phase={phase} rss_bytes=\d+ peak_rss_bytes=\d+$'
+        sample = next((m for line in reversed(notes) if (m := re.search(pattern, line))), None)
+        if not sample:
+            raise RuntimeError(f'Missing Android host memory sample: {phase}')
+        print(sample.group(), flush=True)
     for marker in ('node search:', 'node lists:', 'node recipes:', 'node filters JNI:', 'DNS lab JNI:',
                    'private requests:', 'request reasons:', 'subscription recovery:',
                    'profile source range:', 'profile edit undo:',
