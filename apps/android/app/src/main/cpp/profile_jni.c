@@ -346,6 +346,13 @@ JNIEXPORT jint JNICALL METHOD(select)(JNIEnv *env, jobject self, jlong h, jbyteA
 }
 JNIEXPORT void JNICALL METHOD(trim)(JNIEnv *env, jobject self, jlong h) { cn_tun_memory_warning(h); }
 
+JNIEXPORT jbyteArray JNICALL METHOD(tunCapture)(JNIEnv *env, jobject self, jlong h, jbyteArray request) {
+    Bytes command = borrow(env, request, 512);
+    char *json = command.ptr ? cn_tun_capture_json((CNTunHandle)h, command.ptr, command.len) : NULL;
+    release(env, command);
+    return result(env, json);
+}
+
 JNIEXPORT jbyteArray JNICALL METHOD(dnsLab)(JNIEnv *env, jobject self, jboolean fake_ip, jboolean capture) {
     return result(env, cn_dns_lab_json(fake_ip == JNI_TRUE, capture == JNI_TRUE));
 }

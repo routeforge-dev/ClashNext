@@ -28,14 +28,20 @@ internal enum class LabMode(val label: String, val key: String) {
 internal class LabReading(val mode: LabMode, val address: String, val elapsedUs: Long, val packets: Int)
 private class LabRun(val reading: LabReading, val capture: ByteArray?)
 
-// Accept only the lab's two complete RAW IPv4 UDP records, never arbitrary bytes as a PCAP.
-private fun decodeCapture(hex: String): ByteArray {
-    require(hex.length in 112..(2 * (56 + 2 * 65535)) && hex.length % 2 == 0)
+internal fun rawPcap(hex: String, maxBytes: Int): ByteBuffer {
+    require(hex.length in 48..(2 * maxBytes) && hex.length % 2 == 0)
     val bytes = ByteArray(hex.length / 2) { i ->
         (hex[2 * i].digitToInt(16) * 16 + hex[2 * i + 1].digitToInt(16)).toByte()
     }
     val file = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-    require(file.getInt(0) == 0xa1b2c3d4.toInt() && file.getInt(20) == 101)
+    require(file.getInt(0) == 0xa1b2c3d4.toInt() && file.getInt(4) == 0x00040002 && file.getInt(20) == 101)
+    return file
+}
+
+// Accept only the lab's two complete RAW IPv4 UDP records, never arbitrary bytes as a PCAP.
+private fun decodeCapture(hex: String): ByteArray {
+    val file = rawPcap(hex, 56 + 2 * 65535)
+    val bytes = file.array()
     var offset = 24
     repeat(2) {
         require(bytes.size - offset >= 16)

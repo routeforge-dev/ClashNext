@@ -20,11 +20,13 @@ class FixtureInstrumentation : Instrumentation() {
     private lateinit var payload: ByteArray
     private lateinit var filename: String
     private var dailyUi = false
+    private var tunUi = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         dailyUi = arguments?.getString("dailyUi") == "1"
-        if (!dailyUi) payload = Base64.decode(requireNotNull(arguments?.getString("fixture")), Base64.DEFAULT)
+        tunUi = arguments?.getString("tunUi") == "1"
+        if (!dailyUi && !tunUi) payload = Base64.decode(requireNotNull(arguments?.getString("fixture")), Base64.DEFAULT)
         filename = if (arguments?.getString("candidate") == "1") "instrument-next.yaml" else "inspector-smoke.yaml"
         start()
     }
@@ -2040,6 +2042,11 @@ class FixtureInstrumentation : Instrumentation() {
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         try {
+            if (tunUi) {
+                exerciseTunCapture()
+                finish(Activity.RESULT_OK, Bundle().apply { putString("tun", "headers") })
+                return
+            }
             if (dailyUi) {
                 exerciseRequestCapture()
                 finish(Activity.RESULT_OK, Bundle().apply { putString("daily", "selected") })
@@ -2187,7 +2194,8 @@ class FixtureInstrumentation : Instrumentation() {
             finish(Activity.RESULT_OK, Bundle().apply { putString("fixture", "published") })
         } catch (e: Exception) {
             val frame = e.stackTrace.firstOrNull { it.fileName in listOf("FixtureInstrumentation.kt", "SubscriptionInstrumentation.kt",
-                "NodeListInstrumentation.kt", "SyncInstrumentation.kt", "DailyInstrumentation.kt", "DnsLabInstrumentation.kt") }
+                "NodeListInstrumentation.kt", "SyncInstrumentation.kt", "DailyInstrumentation.kt", "DnsLabInstrumentation.kt",
+                "TunCaptureInstrumentation.kt") }
             finish(Activity.RESULT_CANCELED, Bundle().apply {
                 putString("fixture", "${e.javaClass.simpleName}:${frame?.fileName}:${frame?.lineNumber}")
                 if (dailyUi) {

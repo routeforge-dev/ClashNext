@@ -57,6 +57,7 @@ internal object NativeProfile {
     external fun setRequestCapture(handle: Long, enabled: Boolean): Int
     external fun historyDir(handle: Long, local: Boolean, directory: ByteArray): Int
     external fun healthProbes(handle: Long, local: Boolean, enabled: Boolean): Int
+    external fun tunCapture(handle: Long, request: ByteArray): ByteArray?
     external fun dnsLab(fakeIp: Boolean, capture: Boolean): ByteArray?
     external fun dnsQuery(handle: Long, name: ByteArray, kind: Int): ByteArray?
     external fun mode(handle: Long, value: Int): Int

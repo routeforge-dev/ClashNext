@@ -173,6 +173,22 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
     } catch (_: org.json.JSONException) { "无法读取连接链路。" }
       catch (_: IllegalStateException) { "这条连接已结束。" }
 
+    fun isLiveTun(): Boolean {
+        val current = Tunnel.state.value
+        return !local && verifiedAt != null && !stopping && Tunnel.session === this &&
+            current.phase == Phase.Live && current.sessionId == id &&
+            current.snapshot?.optJSONObject("takeover")?.opt("tun_active") == true
+    }
+
+    // Background borrow only. Never pass a loopback pointer, broadcast a command, or attach
+    // the private reply to VpnState. A stale snapshot can still release this session's grant.
+    @Synchronized fun tunCapture(request: JSONObject): ByteArray? {
+        if (local || stopping || nativeHandle == 0L || Tunnel.session !== this) return null
+        if (!isLiveTun() && request.opt("op") != "clear") return null
+        val bytes = request.toString().encodeToByteArray()
+        return try { NativeProfile.tunCapture(nativeHandle, bytes) } finally { bytes.fill(0) }
+    }
+
     suspend fun clearDnsCache(): Boolean = withContext(Dispatchers.IO) {
         synchronized(this@Session) {
             !stopping && nativeHandle != 0L && NativeProfile.clearDnsCache(nativeHandle, local) == 0
@@ -583,7 +599,11 @@ class InstrumentVpnService : VpnService() {
     private inline fun nonblocking(io: () -> Int): Int = try { io() } catch (e: ErrnoException) {
         if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR) 0 else throw e
     }
-    override fun onTrimMemory(level: Int) { super.onTrimMemory(level); owner?.commands?.offer(Command.Trim) }
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Opening Android's document picker hides the UI; that is not memory pressure.
+        if (level != android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) owner?.commands?.offer(Command.Trim)
+    }
     override fun onRevoke() { owner?.let(Tunnel::revoke); super.onRevoke() }
     override fun onDestroy() { notices.cancel(); owner?.let(Tunnel::stop); super.onDestroy() }
 }
