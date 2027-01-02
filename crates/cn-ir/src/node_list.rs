@@ -144,21 +144,24 @@ impl Conversion {
         self.remaining = self.remaining.checked_sub(text.len()).ok_or(Error::Size)?;
         self.sources += 1;
         let input = self.sources;
-        let nodes = parse_nodes(format, text, true).map_err(|e| {
+        let mut uri_lines = Vec::new();
+        let nodes = match format {
+            ProxyProviderFormat::UriList => crate::subscription::parse_located(text, true, Some(&mut uri_lines)),
+            _ => parse_nodes(format, text, true),
+        }.map_err(|e| {
             match e.path.strip_prefix("subscription line ").and_then(|s| s.parse().ok()) {
                 Some(line) => Error::Link { input, line },
                 None => Error::Invalid(input),
             }
         })?;
         if nodes.is_empty() { return Err(Error::Invalid(input)); }
-        let line_based = matches!(format, ProxyProviderFormat::UriList) && text.contains("://")
-            || matches!(format, ProxyProviderFormat::SurgeList);
+        let line_based = matches!(format, ProxyProviderFormat::SurgeList);
         let mut lines = text.lines().enumerate().filter(|(_, line)| {
             let line = line.trim_start();
             !line.is_empty() && !line.starts_with([';', '#']) && !line.starts_with("//")
         });
         for (index, node) in nodes.into_iter().enumerate() {
-            let location = SourceLine(if line_based { lines.next().map(|(i, _)| i + 1) } else { None });
+            let location = SourceLine(if line_based { lines.next().map(|(i, _)| i + 1) } else { uri_lines.get(index).copied() });
             if matches!(node.settings, OutboundSettings::Direct | OutboundSettings::Reject { .. }) {
                 return Err(Error::Invalid(input));
             }

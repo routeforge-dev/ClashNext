@@ -9,6 +9,7 @@ use url::{Host, Url};
 const LIMIT: usize = 4 * 1024 * 1024;
 
 pub(crate) mod share;
+mod ssd;
 
 fn decode64(s: &str) -> Option<String> {
     [
@@ -120,7 +121,7 @@ fn link(line: &str, index: usize, converting: bool) -> Option<Mapping> {
     }
     let url = Url::parse(line).ok()?;
     if !matches!(url.path(), "" | "/")
-        || (matches!(url.scheme(), "ss" | "socks5" | "http" | "https") && url.query().is_some())
+        || (matches!(url.scheme(), "socks5" | "http" | "https") && url.query().is_some())
     {
         return None;
     }
@@ -210,6 +211,10 @@ pub fn import_subscription(input: &str) -> Result<Vec<OutboundNode>, ImportError
 }
 
 pub(crate) fn parse_links(input: &str, converting: bool) -> Result<Vec<OutboundNode>, ImportError> {
+    parse_located(input, converting, None)
+}
+
+pub(crate) fn parse_located(input: &str, converting: bool, mut lines: Option<&mut Vec<usize>>) -> Result<Vec<OutboundNode>, ImportError> {
     let invalid = |reason| ImportError {
         path: "subscription".into(),
         reason,
@@ -228,17 +233,22 @@ pub(crate) fn parse_links(input: &str, converting: bool) -> Result<Vec<OutboundN
         &decoded_list
     };
     let mut nodes = Vec::new();
+    let mut budget = LIMIT;
     for (i, raw) in list.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() {
             continue;
         }
-        nodes.push(Value::Mapping(link(line, i, converting).ok_or_else(|| {
-            ImportError {
-                path: format!("subscription line {}", i + 1),
-                reason: "invalid or unsupported share link",
-            }
-        })?));
+        let bad_line = || ImportError {
+            path: format!("subscription line {}", i + 1),
+            reason: "invalid or unsupported share link",
+        };
+        if let Some(encoded) = line.strip_prefix("ssd://") {
+            ssd::expand(encoded, i + 1, &mut nodes, &mut budget).ok_or_else(bad_line)?;
+        } else {
+            nodes.push(Value::Mapping(link(line, i, converting).ok_or_else(bad_line)?));
+        }
+        if let Some(rows) = &mut lines { rows.resize(nodes.len(), i + 1); }
     }
     if nodes.is_empty() {
         return Err(invalid("empty node list"));
@@ -303,6 +313,40 @@ mod tests {
             transport: crate::model::TransportOpts::Ws { path, headers, .. }, ..
         } if path == "/x?a=1+b" && headers.get("Host").is_some_and(|v| v == "ws.test")));
         assert!(matches!(&nodes[0].settings, OutboundSettings::Shadowsocks { password, .. } if password == "test:@value"));
+    }
+
+    #[test]
+    fn ssd_preserves_defaults_overrides_plugin_and_physical_lines() {
+        use crate::{model::ProxyProviderFormat::UriList, node_list::{Conversion, Error, Source, SourceLine, Target}};
+        let payload = r#"{"airport":"Example","port":443,"encryption":"aes-128-gcm","password":"a:b@/", "servers":[
+            {"remarks":"East","server":"2001:db8::1"},
+            {"remarks":"West","server":"edge.test","port":"8443","password":"override","plugin":"simple-obfs","plugin_options":"obfs=tls;obfs-host=site.test"}]}"#;
+        let list = format!("\nssd://{}\n\nanytls://fixture@tls.test:443#Secure", b64::URL_SAFE_NO_PAD.encode(payload));
+        let expected = import_subscription(&list).unwrap();
+        assert_eq!(expected.len(), 3);
+        assert!(matches!(&expected[0].settings, OutboundSettings::Shadowsocks {password, ..} if password == "a:b@/"));
+        assert!(matches!(&expected[1].settings, OutboundSettings::Shadowsocks {password, plugin_opts, ..}
+            if password == "override" && plugin_opts["host"] == "site.test" && expected[1].port == 8443));
+        let converted = Conversion::new(None, None, false).unwrap().add(Source::Auto.resolve(&list), &list).unwrap().finish(Target::UriList, false).unwrap();
+        assert!(converted.document.contains("/?plugin=obfs-local%3Bobfs%3Dtls"));
+        assert!(import_subscription(&converted.document).unwrap() == expected);
+        let wrapped = b64::STANDARD.encode(&list);
+        let rejected = Conversion::new(Some("Secure"), None, false).unwrap().add(UriList, &wrapped).unwrap().finish(Target::Loon, false);
+        assert!(matches!(rejected, Err(Error::Unsupported {input:1, node:3, location:SourceLine(Some(4))})));
+    }
+
+    #[test]
+    fn invalid_ssd_member_or_plugin_rejects_the_entire_input_privately() {
+        for field in [r#""port":0"#, r#""server":"unexpected.test"#, r#""extra":"ignored"#,
+            r#""plugin":"unknown"#, r#""plugin":"simple-obfs","plugin_options":"obfs=tls;obfs=http"#] {
+            let body = format!(r#"{{"port":443,"encryption":"aes-128-gcm","password":"fixture-secret","servers":[{{"server":"a.test"}},{{"server":"b.test",{field}}}]}}"#);
+            let error = import_subscription(&format!("http://local.test\nssd://{}", b64::STANDARD.encode(body))).unwrap_err();
+            assert_eq!(error.path, "subscription line 2");
+            assert!(!error.to_string().contains("fixture-secret"));
+        }
+        for query in ["plugin=other", "plugin=obfs-local%3Bobfs%3Dhttp&plugin=x", "plugin=obfs-local%3Bobfs%3Dtls%3Bunknown%3D1", "security=tls"] {
+            assert!(import_subscription(&format!("ss://aes-128-gcm:fixture@host.test:443/?{query}")).is_err());
+        }
     }
 
     #[test]

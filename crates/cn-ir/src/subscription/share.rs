@@ -19,8 +19,31 @@ fn parameters(query: &str) -> Option<BTreeMap<String, String>> {
     Some(result)
 }
 
+pub(super) fn ss_plugin(name: &str, options: &str, m: &mut Mapping) -> Option<()> {
+    if !matches!(name, "obfs-local" | "simple-obfs") { return None; }
+    let mut fields = Mapping::new();
+    for option in options.split(';') {
+        let (key, value) = option.split_once('=')?;
+        let attr = match key {
+            "obfs" if matches!(value, "http" | "tls") => "mode",
+            "obfs-host" if !value.is_empty() && !value.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '=' | '\\')) => "host",
+            _ => return None,
+        };
+        if fields.insert(attr.into(), value.into()).is_some() { return None; }
+    }
+    if !fields.contains_key("mode") { return None; }
+    m.insert("plugin".into(), "obfs".into());
+    m.insert("plugin-opts".into(), Value::Mapping(fields));
+    Some(())
+}
+
 pub(super) fn query(kind: &str, text: &str, m: &mut Mapping) -> Option<()> {
     let mut p = parameters(text)?;
+    if kind == "ss" {
+        if p.len() != 1 { return None; }
+        let (plugin, options) = p.get("plugin")?.split_once(';')?;
+        return ss_plugin(plugin, options, m);
+    }
     let transport = matches!(kind, "trojan" | "vless" | "vmess");
     if transport {
         let network = p.remove("type").unwrap_or_else(|| "tcp".into());
@@ -130,6 +153,7 @@ pub(crate) fn write_link(n: &OutboundNode, out: &mut String) -> Option<()> {
     let mut transport = None;
     let mut auth = Zeroizing::new(String::new());
     let encoding = b64::URL_SAFE_NO_PAD;
+    let mut plugin_text = String::new();
     let scheme = match &n.settings {
         Node::Http { username, password } | Node::Socks { username, password, .. } => {
             if let Some(user) = username { write!(auth, "{}", escape(user)).ok()?; }
@@ -145,7 +169,18 @@ pub(crate) fn write_link(n: &OutboundNode, out: &mut String) -> Option<()> {
             if let Some(user) = username { write!(auth, "{}", escape(user)).ok()?; }
             "socks4a"
         }
-        Node::Shadowsocks { cipher, password, plugin: None, .. } => {
+        Node::Shadowsocks { cipher, password, plugin, plugin_opts } => {
+            if let Some(plugin) = plugin {
+                if plugin != "obfs" || plugin_opts.keys().any(|k| !matches!(k.as_str(), "mode" | "host")) { return None; }
+                let mode = plugin_opts.get("mode")?;
+                if !matches!(mode.as_str(), "http" | "tls") { return None; }
+                write!(plugin_text, "obfs-local;obfs={mode}").ok()?;
+                if let Some(host) = plugin_opts.get("host") {
+                    if host.contains([';', '=', '\\']) || host.is_empty() || host.chars().any(|c| c.is_control() || c.is_whitespace()) { return None; }
+                    write!(plugin_text, ";obfs-host={host}").ok()?;
+                }
+                options.push(("plugin", plugin_text.as_str()));
+            }
             if cipher.starts_with("2022-") { write!(auth, "{}:{}", escape(cipher), escape(password)).ok()?; }
             else { encoding.encode_string(Zeroizing::new(format!("{cipher}:{password}")).as_bytes(), &mut auth); }
             "ss"
@@ -239,6 +274,7 @@ pub(crate) fn write_link(n: &OutboundNode, out: &mut String) -> Option<()> {
     if !auth.is_empty() { out.push_str(&auth); out.push('@'); }
     if n.server.contains(':') { write!(out, "[{}]", n.server).ok()?; } else { out.push_str(&n.server); }
     write!(out, ":{}", n.port).ok()?;
+    if scheme == "ss" && !options.is_empty() { out.push('/'); }
     for (i, (key, value)) in options.into_iter().enumerate() {
         write!(out, "{}{key}={}", if i == 0 { '?' } else { '&' }, escape(value)).ok()?;
     }
