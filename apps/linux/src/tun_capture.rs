@@ -384,11 +384,11 @@ impl Form {
 }
 
 impl Dashboard {
-    fn capture_ready(&self) -> bool {
+    fn tun_capture_ready(&self) -> bool {
         self.tun.is_some() && self.sample.takeover.tun_active && self.handoff.idle() && self.listener_running()
     }
 
-    pub(super) fn capture_panel(&self) -> Column<'_, Message> { self.tun_capture.view(self.capture_ready()) }
+    pub(super) fn capture_panel(&self) -> Column<'_, Message> { self.tun_capture.view(self.tun_capture_ready()) }
 
     pub(super) fn capture_event(&mut self, event: Event) -> Task<Message> {
         if self.page != Page::Capture || self.dns_lab.is_some() { return Task::none(); }
@@ -397,7 +397,7 @@ impl Dashboard {
             self.dns_lab = Some(super::dns_lab::Form::default());
             return hub::top();
         }
-        if !self.capture_ready() { return Task::none(); }
+        if !self.tun_capture_ready() { return Task::none(); }
         self.tun_capture.update(event, self.tun.as_ref().unwrap())
     }
 }
