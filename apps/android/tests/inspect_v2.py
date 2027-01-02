@@ -1294,7 +1294,7 @@ def exercise_network_controls(scope):
         fixture.click('网络增强')
         fixture.app('当前 DNS / Fake-IP')
         fixture.app('下次连接 / 开关 跟随订阅 │ 模式 Redir-Host')
-        fixture.app('DNS 设置待重启连接。')
+        fixture.app('DNS 设置待重启连接。', scroll=True)
         # Restore inheritance through the same editor. Do not change any of the other switches.
         mode = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == 'Redir-Host',
                             'saved mode', scroll=True)
@@ -1305,6 +1305,9 @@ def exercise_network_controls(scope):
         fixture.click('返回首页')
         fixture.click('网络增强')
         fixture.app('下次连接 / 开关 跟随订阅 │ 模式 跟随订阅')
+        # Inspect through the following row; an off-screen notice is not proof
+        # that restoring inheritance removed the pending state.
+        fixture.app('IPv4 ', scroll=True)
         if any('DNS 设置待重启连接' in fixture.label(n) for n in fixture.tree()):
             raise RuntimeError('Restoring inheritance left a stale DNS restart notice')
     fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
