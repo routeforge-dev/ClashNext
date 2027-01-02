@@ -22,6 +22,7 @@ import { BackupDocuments, PreferenceDocuments } from '../entry/src/main/ets/Back
 import { certificateCurrent, LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
 import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
 import { guardAction, guardOperation } from '../entry/src/main/ets/NetworkControls.ts';
+import { NodeOptions, RECIPE_LABELS, RECIPE_OPS } from '../entry/src/main/ets/NodeLists.ts';
 import { checkAddress, SubscriptionBody, SUBSCRIPTION_LIMIT, REFRESH_INTERVAL, Subscriptions } from '../entry/src/main/ets/Subscriptions.ts';
 import { captureState, RequestInspector, requestDetail, requestReply, requestStatus,
   START_CAPTURE, STOP_CAPTURE } from '../entry/src/main/ets/RequestCapture.ts';
@@ -110,7 +111,50 @@ function contrast(fg, bg) {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
+test('CN69-71-HARMONYOS host: condition editor preserves false, unset and mixed-case multi-selection', () => {
+  const options = new NodeOptions();
+  const codes = ['hk', 'TW', 'sg', 'Jp', 'US', 'KR', 'GB', 'DE', 'CA', 'FR', 'AU', 'CN'];
+  for (const op of ['keep', 'remove', 'set']) options.addStep(op);
+  const [keep, remove, set] = options.steps;
+  keep.regions = codes.join('， ');
+  remove.endpointValid = 2;
+  Object.assign(set, { regions: 'hk, JP', endpointValid: 1, setUdp: 2 });
+  for (const label of ['地区旗帜', '按配置去重']) options.addStep(RECIPE_OPS[RECIPE_LABELS.indexOf(label)]);
+  options.steps[3].remove = true;
+  options.steps[4].keepLast = false;
+  assert.equal(options.recipeIssue(), '');
+  const saved = options.recipeDocument();
+  assert.deepEqual(JSON.parse(saved).steps, [
+    { op: 'keep', when: { regions: codes } }, { op: 'remove', when: { endpoint_valid: false } },
+    { op: 'set', when: { regions: ['hk', 'JP'], endpoint_valid: true }, udp: false },
+    { op: 'flag', remove: true }, { op: 'deduplicate', keep_last: false }
+  ]);
+  const replay = new NodeOptions();
+  assert.equal(replay.loadRecipe(saved), '');
+  assert.deepEqual(replay.steps.slice(0, 3).map(step => step.endpointValid), [0, 2, 1]);
+  assert.equal(replay.steps[0].regions, codes.join(', '));
+  for (const malformed of [saved.replace('"regions":', '"future":true,"regions":'),
+    saved.replace('"endpoint_valid":false', '"endpoint_valid":"false"'), saved.replace('"hk"', '"ZZ"'),
+    saved.replace('"remove":true', '"remove":true,"remove":false'), saved.replace('"keep_last":false', '"keep_last":0'),
+    saved.replace('"keep_last":false', '"keep_last":false,"by":"server"')]) {
+    assert.ok(replay.loadRecipe(malformed));
+    assert.ok(replay.useRecipe && replay.recipeDocument() === saved);
+  }
+  for (const invalid of ['HK,', 'HK,,JP', 'HK，  ，jp', 'USA', 'UK', 'ſG', Array(33).fill('CN').join(',')]) {
+    keep.regions = invalid;
+    assert.match(options.recipeIssue(), /第 1 步.*地区代码/);
+  }
+});
+
 for (const theme of ['base', 'dark']) {
+  test(`CN69-71-HARMONYOS host: ${theme} contrast for node menus, selections and condition hints`, () => {
+    const url = new URL(`../entry/src/main/resources/${theme}/element/color.json`, import.meta.url);
+    const colors = Object.fromEntries(JSON.parse(readFileSync(url, 'utf8')).color.map(c => [c.name, c.value]));
+    for (const surface of [colors.tint, colors.surface]) assert.ok(contrast(colors.ink, surface) >= 4.5);
+    assert.ok(contrast(colors.command, colors.accent) >= 7);
+    for (const surface of [colors.surface, colors.launch_bg]) assert.ok(contrast(colors.secondary, surface) >= 4.5);
+  });
+
   test(`${theme}: an empty terminal has distinct, readable shortcuts and keeps focus legible`, () => {
     const url = new URL(`../entry/src/main/resources/${theme}/element/color.json`, import.meta.url);
     const colors = Object.fromEntries(JSON.parse(readFileSync(url, 'utf8')).color.map(c => [c.name, c.value]));

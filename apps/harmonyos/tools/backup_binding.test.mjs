@@ -20,7 +20,7 @@ import { ProbeConsent, probeState, START_PROBES, STOP_PROBES } from '../entry/sr
 import { DnsLab } from '../entry/src/main/ets/DnsLab.ts';
 import { headerFile, TunCapture, verifyCaptureLease } from '../entry/src/main/ets/TunCapture.ts';
 import { ProfileSession } from '../entry/src/main/ets/SourceEdit.ts';
-import { NodeLists, NodeOptions, recipeFilename } from '../entry/src/main/ets/NodeLists.ts';
+import { NODE_SOURCES, NODE_TARGETS, NodeLists, NodeOptions, recipeFilename } from '../entry/src/main/ets/NodeLists.ts';
 import { documentReply, documentRequest, ReviewedDocuments } from '../entry/src/main/ets/ReviewedDocuments.ts';
 
 // Node supplies the host N-API environment only. The registration table, C
@@ -270,6 +270,123 @@ test('CN37-C Harmony N-API: redacted merge, exact review, sorted sing-box export
 });
 
 // All file data, wire text, paths and revisions stay out of assertion diffs.
+test('CN69-71-HARMONYOS N-API: manual dialects, strict parsing, mixed auto and all output choices', async () => {
+  const qx = 'http=q.test:8080,tag=HK-One';
+  const loon = 'JP-Two=shadowsocks,l.test,443,aes-128-gcm,"local-only"';
+  const inputs = new Map([
+    ['Quantumult X', qx], ['Loon', loon], ['URI 列表（含 Base64）', 'http://u.test:8080#Uri'],
+    ['Clash', 'proxies: [{name: ClashNode, type: http, server: c.test, port: 8080}]'],
+    ['Surge 节点列表', 'SurgeNode=http,s.test,8080'],
+    ['sing-box', '{"outbounds":[{"type":"http","tag":"SingNode","server":"b.test","server_port":8080}]}']
+  ]);
+  const source = label => NODE_SOURCES.find(entry => entry.value === label).code;
+  assert.deepEqual([source('Quantumult X'), source('Loon'), source('逐文件自动识别')], ['qx', 'loon', 'auto']);
+  for (const [label, input] of inputs) {
+    const lists = new NodeLists();
+    lists.add(nodeInput(input));
+    const options = Object.assign(new NodeOptions(), { from: source(label) });
+    assert.ok(!await lists.preview(options, nodeCall) && lists.summary().includes('来源 1 / 节点 1 /'));
+    if (label === 'Quantumult X' || label === 'Loon') {
+      lists.add(nodeInput('\n' + (input === qx ? loon : qx)));
+      const issue = await lists.preview(options, nodeCall);
+      assert.ok(issue.includes('列表 2 / 第 2 行') && !/\.test|local-only/.test(issue) && !lists.summary());
+    }
+  }
+  const mixed = new NodeLists();
+  for (const input of inputs.values()) mixed.add(nodeInput(input));
+  const options = Object.assign(new NodeOptions(), { from: source('逐文件自动识别') });
+  assert.ok(!await mixed.preview(options, nodeCall) && mixed.summary().includes('来源 6 / 节点 6 /'));
+  const list = new NodeLists();
+  list.add(nodeInput(qx));
+  options.from = source('Quantumult X');
+  assert.deepEqual(new Set(NODE_TARGETS.map(item => item.code)), new Set(['clash', 'singbox', 'uri-list', 'surge-list',
+    'surge-mac', 'loon', 'qx', 'surfboard', 'egern', 'shadowrocket', 'stash', 'mihomo', 'json', 'v2ray']));
+  for (const target of NODE_TARGETS) {
+    options.to = target.code;
+    assert.ok(!await list.preview(options, nodeCall) && list.summary().includes('节点 1 /'), target.code);
+  }
+});
+
+test('CN69-71-HARMONYOS N-API: private replay, distinct aliases, credentials, flags and separate receipts', async t => {
+  const { dir, fd } = nodeFolder(t);
+  const first = new NodeOptions();
+  for (const op of ['remove', 'keep', 'deduplicate', 'flag', 'flag']) first.addStep(op);
+  first.steps[0].endpointValid = 2;
+  first.steps[1].regions = 'hk， JP';
+  first.steps[1].endpointValid = 1;
+  first.steps[2].keepLast = true;
+  assert.ok(!first.recipeIssue());
+  const name = recipeFilename('Regions');
+  const saved = first.recipeDocument();
+  core.publishNodes(fd, name, bytes(saved));
+  const options = Object.assign(new NodeOptions(), { from: 'qx', to: 'singbox' });
+  assert.ok(!options.loadRecipe(readFileSync(join(dir, name), 'utf8')) && options.useRecipe);
+  const lists = new NodeLists();
+  const row = (tag, pass) => `http=edge.test:8080,username=reader,password=${pass},tag=${tag}`;
+  lists.add(nodeInput([row('HK-First', 'private-a'), row('HK-Last', 'private-a'), row('HK-Other', 'private-b'),
+    'http=jp.test:8080,tag=JP-Edge', 'http=bad_host.test:8080,tag=JP-Invalid',
+    'http=ambiguous.test:8080,tag=HK-JP', 'http=else.test:8080,tag=SG-East'].join('\n')));
+  const call = async (raw, revision) => {
+    const report = await nodeCall(raw, revision);
+    assert.ok(JSON.stringify(JSON.parse(raw).recipe) === saved);
+    if (!revision) assert.ok(!/document|\.test|private-|reader|HK-|JP-/.test(JSON.stringify(report)));
+    return report;
+  };
+  assert.ok(!await lists.preview(options, call));
+  assert.ok(lists.summary().includes('来源 1 / 节点 3 / 已过滤 3 / 已去重 1 /'));
+  assert.deepEqual(lists.stepSummary(), [
+    '1 / 移除匹配　7 → 6　增 0 / 删 1 / 改 0', '2 / 保留匹配　6 → 4　增 0 / 删 2 / 改 0',
+    '3 / 按配置去重　4 → 3　增 0 / 删 1 / 改 0', '4 / 地区旗帜　3 → 3　增 0 / 删 0 / 改 3',
+    '5 / 地区旗帜　3 → 3　增 0 / 删 0 / 改 0'
+  ]);
+  const write = async (_, filename, text) => core.publishNodes(fd, filename, bytes(text));
+  assert.ok((await lists.confirm(options, async () => dir, call, write)).includes('已导出'));
+  const output = () => JSON.parse(readFileSync(join(dir, options.name + options.suffix()), 'utf8')).outbounds;
+  const tagged = output();
+  const hk = String.fromCodePoint(0x1f1ed, 0x1f1f0);
+  const jp = String.fromCodePoint(0x1f1ef, 0x1f1f5);
+  assert.ok(tagged.map(n => n.tag).join('|') === `${hk} HK-Last|${hk} HK-Other|${jp} JP-Edge`);
+  assert.ok(tagged[0].password === 'private-a' && tagged[1].password === 'private-b');
+  options.steps[2].keepLast = false;
+  options.steps[4].remove = true;
+  options.name = 'original';
+  assert.ok(!await lists.preview(options, nodeCall));
+  assert.ok(lists.stepSummary()[4].includes('改 3'));
+  assert.ok((await lists.confirm(options, async () => dir, nodeCall, write)).includes('已导出'));
+  assert.ok(output().map(n => n.tag).join('|') === 'HK-First|HK-Other|JP-Edge');
+});
+
+test('CN69-71-HARMONYOS N-API: receipt misclassification and edits revoke approval even with identical output', async () => {
+  const lists = new NodeLists();
+  lists.add(nodeInput('http=a.test:8080,tag=HK-A\nhttp=a.test:8080,tag=HK-B'));
+  const options = Object.assign(new NodeOptions(), { from: 'qx' });
+  for (const op of ['keep', 'flag', 'deduplicate']) options.addStep(op);
+  const [keep, flag, dedup] = options.steps;
+  Object.assign(keep, { regions: 'hk', endpointValid: 1 });
+  const issue = await lists.preview(options, async (raw, revision) => {
+    const reply = await nodeCall(raw, revision);
+    return { ...reply, filtered: reply.duplicates, duplicates: 0 };
+  });
+  assert.ok(issue.includes('重新预览') && !lists.summary());
+  let picks = 0, writes = 0;
+  const pick = async () => { picks++; return 'chosen'; };
+  const write = async () => { writes++; };
+  for (const edit of [() => { keep.regions = 'HK'; }, () => { keep.endpointValid = 0; }, () => { flag.remove = true; },
+    () => { dedup.keepLast = true; }, () => { options.from = 'auto'; }]) {
+    assert.ok(!await lists.preview(options, nodeCall));
+    edit();
+    assert.ok((await lists.confirm(options, pick, nodeCall, write)).includes('失效'));
+    assert.ok(!lists.summary() && !lists.stepSummary().length);
+  }
+  assert.equal(picks, 0);
+  assert.ok(!await lists.preview(options, nodeCall));
+  const stale = await lists.confirm(options, pick, async (raw, revision) => {
+    const result = await nodeCall(raw, revision);
+    keep.regions = 'hk';
+    return result;
+  }, write);
+  assert.ok(stale.includes('失效') && picks === 1 && writes === 0);
+});
 test('Harmony N-API: private recipe replay, ordered receipts and exclusive creation', async t => {
   const { dir, fd } = nodeFolder(t);
   const options = new NodeOptions();
