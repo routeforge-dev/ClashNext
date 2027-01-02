@@ -90,6 +90,12 @@ For files, `cn sub convert --preview` returns counts and a private `revision`. R
 
 Preview without a revision returns `status: preview`, `revision`, `sources`, `nodes`, `filtered`, `duplicates` and `bytes`. Keep the exact request in memory only. After explicit review pass its 64-byte ASCII revision (`--expect-revision` on CLI) with the identical bytes to receive `status: rendered` and private `document` text. Reject `conflict` or `invalid` and check `reason` and optional one-based `input`, `line` or `node`. Do not log request, response or revision. Only publish to a new user-selected file. Discard approval on edits, cancellation or leaving the screen. This is not a runtime profile or a grant to connect.
 
+### Offline node processing recipes
+
+Pass a local file with `cn sub convert --recipe FILE --preview`, or include a `recipe` object in the private node-list request. A recipe is a versioned JSON document, for example `{"version":1,"steps":[{"op":"keep","when":{"protocols":["SS","SOCKS5"],"min_port":1}},{"op":"prefix","text":"Work / "},{"op":"sort","by":"name"}]}`. Save the document outside subscription content. Reorder its steps to change the processing order. Repeat the same file with `--expect-revision REV --output NEW_FILE`; even edits with identical output invalidate approval.
+
+After ordinary merge and filtering, one to 32 ordered steps can `keep`, `remove`, `set` UDP or TFO, `rename` with a regex and literal replacement, add `prefix`/`suffix` text, sort by `name`, `port`, `source` or `protocol`, or use `priority` with ordered regex `patterns`. `when` combines name regex, protocol badges, inclusive `min_port`/`max_port`, 1-based `source`, `tls`, `udp` and IPv6 literal `ipv6` conditions. `--sort` cannot override the recipe order. Renames update dialer references. Conflicting names, dangling dependencies and unsupported operations stop export. Counts describe each step without sharing its values. No script, URL, DNS lookup or file operation is executable from a recipe.
+
 ### Local CA authorization and revocation
 
 `cn mitm revoke --state-dir DIR --expect-fingerprint SHA256` now requires the

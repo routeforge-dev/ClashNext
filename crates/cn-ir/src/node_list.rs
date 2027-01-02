@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 pub enum Target { Clash, SingBox, UriList, SurgeList }
 
 mod surge;
+pub mod recipe;
 
 // Detection belongs to offline conversion, never to persisted provider formats.
 #[derive(Clone, Copy, Deserialize)]
@@ -51,6 +52,8 @@ impl Source {
 // Diagnostics must not carry node names, URLs, raw parser errors or credentials.
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("invalid or conflicting node-list recipe at step {0}")]
+    Recipe(usize),
     #[error("invalid node name filter")]
     Filter,
     #[error("combined node lists exceed 8 MiB")]
@@ -102,6 +105,7 @@ pub struct Conversion {
     filtered: usize,
     duplicates: usize,
     names: HashMap<String, usize>,
+    steps: Vec<recipe::Counts>,
 }
 
 pub struct Converted {
@@ -109,6 +113,7 @@ pub struct Converted {
     pub filtered: usize,
     pub duplicates: usize,
     pub document: Zeroizing<String>,
+    pub steps: Vec<recipe::Counts>,
 }
 
 impl Conversion {
@@ -117,7 +122,7 @@ impl Conversion {
         Ok(Self {
             include: compile(include)?, exclude: compile(exclude)?, deduplicate,
             remaining: LIMIT, sources: 0, nodes: Vec::new(), filtered: 0, duplicates: 0,
-            names: HashMap::new(),
+            names: HashMap::new(), steps: Vec::new(),
         })
     }
 
@@ -165,6 +170,16 @@ impl Conversion {
         Ok(self)
     }
 
+    /// Explicit recipes run after the merge. Refuse an implicit final sort
+    /// that could override the reviewed priority order.
+    pub fn render(mut self, target: Target, sort: bool, recipe: Option<&recipe::Recipe>) -> Result<Converted, Error> {
+        if let Some(chain) = recipe {
+            if sort { return Err(Error::Recipe(0)); }
+            chain.apply(&mut self)?;
+        }
+        self.finish(target, sort)
+    }
+
     pub fn finish(mut self, target: Target, sort: bool) -> Result<Converted, Error> {
         if self.nodes.is_empty() { return Err(Error::Empty); }
         drop(self.names);
@@ -208,6 +223,6 @@ impl Conversion {
         for (observed, entry) in readback.iter().zip(&self.nodes) {
             if observed != &entry.node { return Err(entry.unsupported()); }
         }
-        Ok(Converted { nodes: self.nodes.len(), filtered: self.filtered, duplicates: self.duplicates, document })
+        Ok(Converted { nodes: self.nodes.len(), filtered: self.filtered, duplicates: self.duplicates, document, steps: self.steps })
     }
 }

@@ -76,6 +76,9 @@ pub(crate) struct ListJob {
     /// Remove identical nodes across sources. Conflicting names always fail.
     #[arg(long)]
     pub deduplicate: bool,
+    /// Replay a local version 1 JSON recipe after merging. No scripts or network access.
+    #[arg(long, value_name = "FILE", conflicts_with = "sort")]
+    pub recipe: Option<PathBuf>,
     /// Sort retained nodes by name instead of source order.
     #[arg(long)]
     pub sort: bool,
@@ -126,7 +129,15 @@ impl ListJob {
             if let Some(ctx) = review.as_deref_mut() { field(ctx, &bytes); }
             conversion = conversion.add(from.resolve(text), text).map_err(|e| e.to_string())?;
         }
-        let result = conversion.finish(target, self.sort).map_err(|e| e.to_string())?;
+        let recipe = if let Some(path) = &self.recipe {
+            let bytes = crate::sync_cli::read_document(path, 65536)?;
+            if let Some(ctx) = review.as_deref_mut() {
+                field(ctx, b"cn-recipe-v1");
+                field(ctx, &bytes);
+            }
+            Some(cn_ir::node_list::recipe::Recipe::parse(&bytes).map_err(|e| e.to_string())?)
+        } else { None };
+        let result = conversion.render(target, self.sort, recipe.as_ref()).map_err(|e| e.to_string())?;
         if let Some(ctx) = review { field(ctx, result.document.as_bytes()); }
         Ok(result)
     }
@@ -211,6 +222,7 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
             let mut report = json!({"status":if preview {"preview"} else {"saved"},
                 "sources":list.input.len(), "nodes":result.nodes, "filtered":result.filtered,
                 "duplicates":result.duplicates, "bytes":result.document.len()});
+            if !result.steps.is_empty() { report["steps"] = json!(result.steps); }
             if preview { report["revision"] = json!(revision); }
             Ok(report)
         }
