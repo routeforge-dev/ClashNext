@@ -60,6 +60,26 @@ final class MacMenuTests: XCTestCase {
     }
 
     @MainActor
+    func testIsolatedDNSModesConsentAndClearWithoutProfile() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-client.takeover", "localPort", "--temporary-subscriptions-test"]
+        app.launch()
+        defer { app.terminate() }
+        let rail = app.scrollViews["主导航"].firstMatch
+        let dns = rail.buttons["DNS"].firstMatch
+        XCTAssertTrue(dns.waitForExistence(timeout: 10))
+        XCTAssertTrue(dns.isEnabled && dns.isHittable)
+        dns.click()
+        try exerciseDNSLab(in: app) { name in
+            let control = name == "groups" ? "dns-open-lab" : "dns-lab-close"
+            let window = app.windows.containing(.button, identifier: control).firstMatch
+            capture(window.screenshot(), "DNS-lab-" + name)
+        }
+        print("CN_MAC_DNS_LAB_OFFLINE_GROUPS_REDIR_FAKE_CAPTURE_CLEAR_OK")
+    }
+
+    @MainActor
     func testEmptyNodeConversionReturnsToSubscriptions() {
         continueAfterFailure = false
         let app = XCUIApplication()

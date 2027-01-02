@@ -102,8 +102,7 @@ struct PortablePolicies: View {
             else { InstrumentEmpty(message: "配置生效并启动代理后，这里会显示节点延迟、连接计数和观测出口。") }
         case .rules: PortableRules(store: store, requests: requests).id(store.sessionRevision)
         case .dns:
-            DNSMatrix(store: store)
-            DNSDiagnosticsPlane(store: store)
+            DNSPage(store: store)
         }
         PortableSectionTitle(en: "ROUTING MODE", title: "路由模式", section: .policies)
         PortableMode(store: store)

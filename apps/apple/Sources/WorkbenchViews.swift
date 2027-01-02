@@ -2247,6 +2247,8 @@ private struct RuntimeOverrideEditor: View {
 @MainActor
 struct RuntimePreferencesPlane: View {
     let store: ClashNextStore
+    enum Scope { case all, routing, dns }
+    var scope: Scope = .all
     @Environment(\.scenePhase) private var phase
 
     private func choices<Value: Equatable>(_ title: String, key: WritableKeyPath<RuntimeSettings, Value?>,
@@ -2262,16 +2264,53 @@ struct RuntimePreferencesPlane: View {
                     }
                     .buttonStyle(InstrumentButtonStyle(selected: selected))
                     .accessibilityLabel("\(title)，\(label)")
+                    .accessibilityIdentifier("\(title)，\(label)")
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
         }
     }
 
+    private let switches: [(String, Bool?)] = [("跟随订阅", nil), ("开启", true), ("关闭", false)]
+
+    @ViewBuilder private var routing: some View {
+        Text("路由模式 / 运行中：\(store.activeMode?.title ?? "—")")
+        InstrumentActionRow {
+            Button("跟随订阅") { Task { await store.saveRoutingMode(nil) } }
+                .buttonStyle(InstrumentButtonStyle(selected: store.runtimeSettings.routingMode == nil))
+                .accessibilityAddTraits(store.runtimeSettings.routingMode == nil ? .isSelected : [])
+            ForEach(RoutingModeOption.allCases) { option in
+                let selected = store.runtimeSettings.routingMode == option.slug
+                Button(option.title) { Task { await store.saveRoutingMode(option) } }
+                    .buttonStyle(InstrumentButtonStyle(selected: selected))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("settings-route-\(option.slug)")
+            }
+        }
+        choices("网络 · IPv6", key: \.networkIPv6, options: switches)
+    }
+
+    @ViewBuilder private var dns: some View {
+        Text("Fake-IP 返回映射地址；Redir-Host 返回解析地址。切换解析模式不会开启系统 VPN。")
+            .font(InstrumentType.text(.subheadline)).foregroundStyle(InstrumentSecondaryInk())
+        LabeledContent("运行中的 DNS", value: store.snapshot.map { $0.takeover.dns_enabled ? "开启" : "关闭" } ?? "未观测")
+            .accessibilityIdentifier("dns-live-state")
+        choices("DNS · IPv6", key: \.ipv6, options: switches)
+        choices("DNS 开关", key: \.enabled, options: switches)
+        if store.runtimeSettings.enabled == false { Text("系统 VPN 需要开启 DNS。").font(InstrumentType.text(.caption)) }
+        choices("DNS 解析模式", key: \.mode, options: [("跟随订阅", nil), ("Fake-IP", "fake-ip"), ("Redir-Host", "redir-host")])
+        choices("Fake-IP 排除单标签主机名", key: \.excludeSimpleHostnames, options: switches)
+        ForEach(DNSField.allCases, id: \.self) { field in
+            InstrumentRule()
+            DNSSettingRow(store: store, field: field)
+        }
+    }
+
     var body: some View {
-        let switches: [(String, Bool?)] = [("跟随订阅", nil), ("开启", true), ("关闭", false)]
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "LOCAL SETTINGS", section: .settings, title: "本机运行设置")
+            if scope == .all {
+                InstrumentHeading(eyebrow: "ROUTING", section: .settings, title: "普通功能 / 路由与网络")
+            }
             if !store.settingsFeedback.isEmpty { Text(store.settingsFeedback) }
             switch store.settingsAdoption {
             case .offline: EmptyView()
@@ -2280,32 +2319,13 @@ struct RuntimePreferencesPlane: View {
             case .blocked(let failure): Text(failure.message).font(InstrumentType.text(.caption))
             case .applied: Text("当前连接已加载已保存的配置。").font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
             }
-            Text("路由模式 / 运行中：\(store.activeMode?.title ?? "—")")
-            InstrumentActionRow {
-                Button("跟随订阅") { Task { await store.saveRoutingMode(nil) } }
-                    .buttonStyle(InstrumentButtonStyle(selected: store.runtimeSettings.routingMode == nil))
-                ForEach(RoutingModeOption.allCases) { option in
-                    let selected = store.runtimeSettings.routingMode == option.slug
-                    Button(option.title) { Task { await store.saveRoutingMode(option) } }
-                        .buttonStyle(InstrumentButtonStyle(selected: selected))
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                }
-            }
+            if scope != .dns { routing }
             Text("网络与 DNS 设置在下次连接时生效。").font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
-            choices("网络 · IPv6", key: \.networkIPv6, options: switches)
-            InstrumentRule()
-            InstrumentHeading(eyebrow: "ADVANCED DNS", section: .dns, title: "高级 DNS")
-            LabeledContent("运行中的 DNS", value: store.snapshot.map { $0.takeover.dns_enabled ? "开启" : "关闭" } ?? "未观测")
-                .accessibilityIdentifier("dns-live-state")
-            choices("DNS · IPv6", key: \.ipv6, options: switches)
-            choices("DNS 开关", key: \.enabled, options: switches)
-            if store.runtimeSettings.enabled == false { Text("系统 VPN 需要开启 DNS。").font(InstrumentType.text(.caption)) }
-            choices("DNS 解析模式", key: \.mode, options: [("跟随订阅", nil), ("Fake-IP", "fake-ip"), ("Redir-Host", "redir-host")])
-            choices("Fake-IP 排除单标签主机名", key: \.excludeSimpleHostnames, options: switches)
-            ForEach(DNSField.allCases, id: \.self) { field in
+            if scope == .all {
                 InstrumentRule()
-                DNSSettingRow(store: store, field: field)
+                InstrumentHeading(eyebrow: "ENHANCED DNS", section: .dns, title: "增强功能 / DNS")
             }
+            if scope != .routing { dns }
         }
         .disabled(!store.canEditMode)
         // Another process may have replaced the file while this window was away.

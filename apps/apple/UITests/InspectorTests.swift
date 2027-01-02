@@ -116,6 +116,25 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testIsolatedDNSModesConsentAndClearWithoutProfile() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-client.takeover", "localPort", "--temporary-subscriptions-test"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["home-import-profile"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["toggle-local-runtime"].firstMatch.isEnabled)
+        try selectTab("策略", in: app)
+        try tapEnabled("policy-DNS", in: app)
+        try exerciseDNSLab(in: app) { name in capture("DNS-lab-" + name, app: app) }
+        try selectTab("首页", in: app)
+        XCTAssertTrue(app.buttons["home-import-profile"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["toggle-local-runtime"].firstMatch.isEnabled)
+        print("CN_IOS_DNS_LAB_OFFLINE_GROUPS_REDIR_FAKE_CAPTURE_CLEAR_OK")
+    }
+
+    @MainActor
     func testRequestCaptureRequiresExplicitConfirmationAndClearsFilters() throws {
         let initialOrientation = XCUIDevice.shared.orientation
         XCUIDevice.shared.orientation = .portrait

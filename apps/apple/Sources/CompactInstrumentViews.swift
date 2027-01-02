@@ -175,10 +175,7 @@ struct CompactPhoneInstrumentView: View {
                             label: { $0 == .advanced ? "追踪" : $0.rawValue },
                             id: { "phone-tool-" + $0.rawValue }) { store.selectedSection = $0 }
         }
-        if section == .dns {
-            DNSMatrix(store: store)
-            DNSDiagnosticsPlane(store: store)
-        }
+        if section == .dns { DNSPage(store: store) }
         if section == .speed { DesktopSpeed(store: store) }
         if section == .diagnostics { DoctorDiagnosticsPlaneView(store: store, onExportDiagnostics: onExportDiagnostics) }
         RouteTracePlaneView(store: store)
