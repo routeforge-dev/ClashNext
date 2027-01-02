@@ -55,6 +55,68 @@ fn preview_and_export_are_private_ordered_and_create_only() {
 }
 
 #[test]
+fn reviewed_export_binds_inputs_even_when_the_output_would_be_identical() {
+    use std::path::Path;
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("first");
+    let b = dir.path().join("second");
+    let dest = dir.path().join("reviewed.yaml");
+    let first = "http://test:original-secret@first.example:80#Alpha";
+    let second = "http://second.example:80#Bravo\nhttp://test:excluded-secret@third.example:80#Skip";
+    fs::write(&a, first).unwrap();
+    fs::write(&b, second).unwrap();
+    let run = |paths: [&Path; 2], from: &str, to: &str, options: &[&str], revision: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cn"));
+        cmd.args(["sub", "convert", "--from", from, "--to", to]);
+        for path in paths { cmd.arg("--input").arg(path); }
+        cmd.args(options);
+        if let Some(rev) = revision {
+            cmd.args(["--expect-revision", rev, "--output"]).arg(&dest);
+        } else {
+            cmd.arg("--preview");
+        }
+        let result = cmd.output().unwrap();
+        for bytes in [&result.stderr, &result.stdout] {
+            let text = String::from_utf8_lossy(bytes);
+            for private in ["-secret", ".example", "Alpha", "Bravo", "Skip"] { assert!(!text.contains(private)); }
+            if let Some(rev) = revision { assert!(!text.contains(rev)); }
+        }
+        result
+    };
+    let args = ["--sort", "--exclude", "^Skip$"];
+    let preview = run([&a, &b], "auto", "clash", &args, None);
+    assert!(preview.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    let rev = report["revision"].as_str().unwrap();
+    assert_eq!(rev.len(), 64);
+    assert!(!dest.exists());
+    let reject = |result: std::process::Output| {
+        assert!(!result.status.success() && result.stdout.is_empty() && !dest.exists());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("preview again"));
+    };
+    reject(run([&b, &a], "auto", "clash", &args, Some(rev)));
+    reject(run([&a, &b], "uri-list", "clash", &args, Some(rev)));
+    reject(run([&a, &b], "auto", "singbox", &args, Some(rev)));
+    for changed in [&["--exclude", "^Skip$"][..], &["--sort", "--filter", "^(Alpha|Bravo)$"],
+                    &["--sort", "--exclude", "Skip"], &["--sort", "--exclude", "^Skip$", "--deduplicate"]] {
+        reject(run([&a, &b], "auto", "clash", changed, Some(rev)));
+    }
+    fs::write(&b, second.replace("excluded-secret", "new-secret")).unwrap();
+    reject(run([&a, &b], "auto", "clash", &args, Some(rev)));
+    fs::write(&b, second).unwrap();
+    fs::write(&a, first.replace("original-secret", "new-secret")).unwrap();
+    reject(run([&a, &b], "auto", "clash", &args, Some(rev)));
+    fs::write(&a, first).unwrap();
+    let saved = run([&a, &b], "auto", "clash", &args, Some(rev));
+    assert!(saved.status.success());
+    let text = fs::read_to_string(&dest).unwrap();
+    assert!(text.contains("original-secret") && !text.contains("excluded-secret"));
+    fs::write(&dest, "existing").unwrap();
+    assert!(!run([&a, &b], "auto", "clash", &args, Some(rev)).status.success());
+    assert_eq!(fs::read_to_string(dest).unwrap(), "existing");
+}
+
+#[test]
 fn mixed_files_keep_order_and_reject_the_entire_batch_on_loss() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out.json");
