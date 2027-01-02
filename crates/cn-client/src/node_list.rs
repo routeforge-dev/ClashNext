@@ -1,6 +1,6 @@
 //! Local, path-free node conversion shared by native hosts. Only a second,
 //! byte-identical request may return private document text.
-use cn_ir::{model::ProxyProviderFormat, node_list::{Conversion, Error, Source, Target}};
+use cn_ir::node_list::{Conversion, Error, Source, Target};
 use ring::digest::{digest, SHA256};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -11,7 +11,7 @@ pub const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
 #[serde(deny_unknown_fields)]
 struct Request {
     from: Source,
-    to: ProxyProviderFormat,
+    to: Target,
     inputs: Vec<String>,
     recipe: Option<cn_ir::node_list::recipe::Recipe>,
     filter: Option<String>,
@@ -47,12 +47,7 @@ pub fn request(raw: &[u8], expected: Option<&str>) -> Value {
     let revision = hex::encode(digest(&SHA256, raw));
     if expected.is_some_and(|value| value != revision) { return json!({"status":"conflict"}); }
     let Ok(req) = serde_json::from_slice::<Request>(raw) else { return invalid(); };
-    let target = match req.to {
-        ProxyProviderFormat::Clash => Target::Clash,
-        ProxyProviderFormat::SingBox => Target::SingBox,
-        ProxyProviderFormat::UriList => Target::UriList,
-        ProxyProviderFormat::SurgeList => Target::SurgeList,
-    };
+    let target = req.to;
     let render = || {
         let mut list = Conversion::new(req.filter.as_deref(), req.exclude.as_deref(), req.deduplicate)?;
         for input in &req.inputs { list = list.add(req.from.resolve(input), input)?; }

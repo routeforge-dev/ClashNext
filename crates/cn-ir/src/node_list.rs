@@ -11,8 +11,17 @@ use std::collections::HashMap;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-#[derive(Clone, Copy)]
-pub enum Target { Clash, SingBox, UriList, SurgeList }
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Target {
+    Clash,
+    #[serde(alias = "singbox")]
+    SingBox,
+    UriList, SurgeList, SurgeMac, Loon, Qx, Surfboard, Egern, Shadowrocket,
+    Stash, Mihomo, Json, V2ray,
+}
+
+mod dialects;
 
 mod surge;
 pub mod recipe;
@@ -191,25 +200,37 @@ impl Conversion {
         #[derive(Serialize)]
         struct SingBox { outbounds: Vec<serde_json::Value> }
         let (format, rendered) = match target {
-            Target::UriList | Target::SurgeList => {
+            Target::UriList | Target::V2ray | Target::SurgeList | Target::SurgeMac |
+            Target::Loon | Target::Surfboard | Target::Qx => {
                 let mut links = Zeroizing::new(String::new());
-                let uri = matches!(target, Target::UriList);
+                let uri = matches!(target, Target::UriList | Target::V2ray);
                 let format = if uri { ProxyProviderFormat::UriList } else { ProxyProviderFormat::SurgeList };
                 for entry in &self.nodes {
                     let start = links.len();
-                    if uri { crate::subscription::share::write_link(&entry.node, &mut links) }
-                    else { surge::write_node(&entry.node, &mut links) }.ok_or_else(|| entry.unsupported())?;
+                    match target {
+                        Target::UriList | Target::V2ray => crate::subscription::share::write_link(&entry.node, &mut links),
+                        Target::SurgeList | Target::SurgeMac => surge::write_node(&entry.node, &mut links),
+                        _ => dialects::line(target, &entry.node, &mut links),
+                    }.ok_or_else(|| entry.unsupported())?;
                     if uri && links.len() - start > 16384 { return Err(entry.unsupported()); }
                     links.push('\n');
                     if links.len() > LIMIT || (uri && links.len() > LIMIT / 2) { return Err(Error::Size); }
                 }
-                (format, std::mem::take(&mut *links))
+                if matches!(target, Target::V2ray) {
+                    use base64::Engine;
+                    links.pop();
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(links.as_bytes());
+                    if encoded.len() > LIMIT / 2 { return Err(Error::Size); }
+                    (format, encoded)
+                } else { (format, std::mem::take(&mut *links)) }
             }
-            Target::Clash => {
-                let proxies = self.nodes.iter().enumerate().map(|(i, n)| {
-                    export_clash_node(&n.node, i).map_err(|_| n.unsupported())
-                }).collect::<Result<_, _>>()?;
-                (ProxyProviderFormat::Clash, serde_yaml::to_string(&Clash { proxies }).map_err(|_| Error::Lossy)?)
+            Target::Clash | Target::Mihomo | Target::Stash | Target::Shadowrocket | Target::Json | Target::Egern => {
+                let proxies = self.nodes.iter().enumerate().map(|(i, n)| dialects::object(n, i, target))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let body = if matches!(target, Target::Json) {
+                    serde_json::to_string_pretty(&proxies).map_err(|_| Error::Lossy)?
+                } else { serde_yaml::to_string(&Clash { proxies }).map_err(|_| Error::Lossy)? };
+                (ProxyProviderFormat::Clash, body)
             }
             Target::SingBox => {
                 let outbounds = self.nodes.iter().enumerate().map(|(i, n)| {
@@ -220,7 +241,7 @@ impl Conversion {
         };
         let document = Zeroizing::new(rendered);
         if document.len() > LIMIT { return Err(Error::Size); }
-        let readback = parse_nodes(format, &document, true).map_err(|_| Error::Lossy)?;
+        let readback = dialects::readback(target, format, &document)?;
         if readback.len() != self.nodes.len() { return Err(Error::Lossy); }
         for (observed, entry) in readback.iter().zip(&self.nodes) {
             if observed != &entry.node { return Err(entry.unsupported()); }

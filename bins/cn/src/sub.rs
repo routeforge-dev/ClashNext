@@ -56,7 +56,10 @@ pub(crate) enum Action {
 pub(crate) enum ListSource { UriList, Clash, SurgeList, Singbox, Auto }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
-pub(crate) enum ListTarget { Clash, Singbox, UriList, SurgeList }
+pub(crate) enum ListTarget {
+    Clash, Singbox, UriList, SurgeList, SurgeMac, Loon, Qx, Surfboard, Egern,
+    Shadowrocket, Stash, Mihomo, Json, V2ray,
+}
 
 #[derive(clap::Args)]
 pub(crate) struct ListJob {
@@ -120,6 +123,16 @@ impl ListJob {
             ListTarget::Singbox => Target::SingBox,
             ListTarget::UriList => Target::UriList,
             ListTarget::SurgeList => Target::SurgeList,
+            ListTarget::SurgeMac => Target::SurgeMac,
+            ListTarget::Loon => Target::Loon,
+            ListTarget::Qx => Target::Qx,
+            ListTarget::Surfboard => Target::Surfboard,
+            ListTarget::Egern => Target::Egern,
+            ListTarget::Shadowrocket => Target::Shadowrocket,
+            ListTarget::Stash => Target::Stash,
+            ListTarget::Mihomo => Target::Mihomo,
+            ListTarget::Json => Target::Json,
+            ListTarget::V2ray => Target::V2ray,
         };
         let mut conversion = Conversion::new(self.filter.as_deref(), self.exclude.as_deref(), self.deduplicate)
             .map_err(|e| e.to_string())?;
