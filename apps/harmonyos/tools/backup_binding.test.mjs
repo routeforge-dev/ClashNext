@@ -533,7 +533,7 @@ test('CN59-60-HARMONYOS host N-API: consent expiry, cancel closes in-flight SOCK
   t.after(() => { listener.close(); for (const peer of peers) peer.destroy(); });
   const nodes = Array.from({ length: 9 }, (_, i) =>
     `  - {name: leaf${i}, type: socks5, server: 127.0.0.1, port: ${listener.address().port}}`);
-  const source = bytes(`proxies:\n${nodes.join('\n')}\ndns: {enable: true, nameserver: ['127.0.0.1:5353']}\nrules: ['MATCH,REJECT']\n`);
+  const source = bytes(`mode: global\nproxies:\n${nodes.join('\n')}\ndns: {enable: true, nameserver: ['127.0.0.1:5353']}\nrules: ['MATCH,REJECT']\n`);
   const { id, dir, command } = await packetChannel(t, source);
   const channel = async (session, text) => core.tunMeasurements(dir, session, bytes(text));
   await assert.rejects(channel(randomUUID(), JSON.stringify(status)), /No current TUN channel/);
