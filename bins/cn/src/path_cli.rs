@@ -26,6 +26,9 @@ pub(crate) struct PathArgs {
     /// Print the `PathSummary` JSON instead of the table.
     #[arg(long)]
     pub json: bool,
+    /// Share numeric hop outcomes without node, address, ASN, label or free-form text.
+    #[arg(long, conflicts_with = "json")]
+    pub redacted: bool,
 }
 
 #[derive(clap::Subcommand)]
@@ -52,6 +55,25 @@ pub(crate) fn run_asn(action: AsnAction) -> Result<Option<Value>, String> {
 }
 
 pub(crate) fn run_path(args: PathArgs) -> Result<Option<Value>, String> {
+    if args.redacted {
+        let summary = measure(&args).map_err(|_| "path unavailable; no redacted report produced")?;
+        let hops: Vec<_> = summary.details.iter().map(|hop| json!({
+            "ttl":hop.ttl, "responded":hop.addr.is_some(), "rtt_ms":hop.rtt_ms,
+        })).collect();
+        let verdict = match summary.observed_verdict {
+            LineVerdict::Optimized(_) => "optimized", LineVerdict::Ordinary(_) => "ordinary",
+            LineVerdict::Unknown | LineVerdict::Subscription(_) => "unknown",
+        };
+        return Ok(Some(json!({"schema_version":1,"kind":"entrance_path","hops":hops,
+            "silent_hops":summary.silent_hops,"observed_verdict":verdict})));
+    }
+    let summary = measure(&args)?;
+    if args.json { return Ok(Some(json!(summary))); }
+    crate::live_cli::write_stdout(&render(&summary))?;
+    Ok(None)
+}
+
+fn measure(args: &PathArgs) -> Result<PathSummary, String> {
     let summary: PathSummary = if let Some(addr) = args.control {
         if !addr.ip().is_loopback() || addr.port() == 0 {
             return Err("control socket requires a loopback address and non-zero port".into());
@@ -82,11 +104,7 @@ pub(crate) fn run_path(args: PathArgs) -> Result<Option<Value>, String> {
         }
         block_on_cli(runtime.probe_node_path(&args.node))?.map_err(|e| e.to_string())?
     };
-    if args.json {
-        return Ok(Some(json!(summary)));
-    }
-    crate::live_cli::write_stdout(&render(&summary))?;
-    Ok(None)
+    Ok(summary)
 }
 
 fn verdict(v: &LineVerdict) -> String {

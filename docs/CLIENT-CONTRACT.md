@@ -64,6 +64,8 @@ A locally trusted host calls `cn_runtime_measurements_json`, `cn_tun_measurement
 
 Never share the private `results` payload. The v1 `latency` report contains only phase, counts, exit-requested flag and anonymous samples with index, outcome, handshake and end-to-end milliseconds, and whether an exit was observed. No names, URLs, IPs, session IDs, or error strings. An unfinished row is not an unsuccessful measurement. Revalidate the report against its current owner before saving or copying it.
 
+For a shareable route decision, `cn test trace TARGET --profile FILE --redacted` reports only a rule index and kind, mode, action, and group and outbound counts. `offline_profile` and `runtime_policy` are predictions; only a live `--id` yields `connection`. `cn test path NODE --profile FILE --redacted` reports numeric TTL, response and timing data and an observed verdict category for the entrance path, never exit data or provider labels. Both modes omit private input and suppress raw error details; `--json` is the separate private diagnostic mode.
+
 ### Session-scoped TUN header capture
 
 A host must explicitly enable `--allow-tun-capture` on its authenticated loopback HTTP controller. A profile secret or request observation setting alone never grants capture. A Mixed listener without an attached userspace TUN reports unavailable. No command opens an interface, installs routes or starts a VPN. Use only with traffic you control and are authorized to record.

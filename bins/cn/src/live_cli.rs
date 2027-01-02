@@ -82,6 +82,9 @@ pub(crate) struct TraceArgs {
     /// Emit structured Contract v3 JSON instead of human-readable instrument output.
     #[arg(long)]
     pub json: bool,
+    /// Return only a shareable rule outcome, without the target, names, addresses, or connection ID.
+    #[arg(long, conflicts_with = "json")]
+    pub redacted: bool,
 }
 
 #[derive(clap::Args)]
@@ -1383,6 +1386,19 @@ pub(crate) fn write_stdout(text: &str) -> Result<(), String> {
 }
 
 pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
+    if args.redacted {
+        // Errors may contain user-supplied paths or controller messages. Keep
+        // those private too, not just the successful report.
+        let live = args.profile.is_none();
+        let observed = args.id.is_some();
+        let result = trace_inner(TraceArgs { json: true, ..args }).ok().flatten()
+            .and_then(|doc| cn_client::redacted_route(&doc, live, observed));
+        return result.map(Some).ok_or_else(|| "unable to verify the redacted route report".into());
+    }
+    trace_inner(args)
+}
+
+fn trace_inner(args: TraceArgs) -> Result<Option<Value>, String> {
     let has_live = args.controller.control.is_some() || args.controller.http_controller.is_some();
     if !has_live && args.profile.is_none() {
         return Err(
