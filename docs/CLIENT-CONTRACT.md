@@ -46,6 +46,12 @@ whitespace, at most 8192 UTF-8 bytes. The library rejects file-backed maps
 and more than 256 enabled rewrite rules. Neither action changes the library,
 starts a request, enables interception or grants access to files.
 
+### Isolated DNS test and packet capture
+
+`cn_dns_lab_json(mode, capture)` is a blocking worker call. Mode `0` tests Redir-Host, `1` tests Fake-IP; capture is `0` or `1`, never inherited. Free non-null results with `cn_json_free`. Reject other values. The test reads no profile and uses no live session. Its two IPv4 UDP packets are the actual test engine's input and output, not an HTTP summary or system interface trace.
+
+Success returns `status: ok`, `mode`, `address`, `elapsed_us`, `packets`. With explicit capture, `packets` is 2 and private `pcap_hex` encodes PCAP 2.4, little endian, microseconds, LINKTYPE_RAW (101). Otherwise the count is zero and the field is absent. On failure never offer an export. Do not log packet bytes, include them in telemetry or silently overwrite a file. `cn dns test` prints metadata only; `--capture NEW_FILE` opts in once. The WinUI child protocol may request bytes via a redirected pipe only.
+
 ### Offline node lists
 
 For files, `cn sub convert --preview` returns counts and a private `revision`. Repeat the same conversion with `--expect-revision REV --output NEW_FILE` to confirm. The CLI checks the ordered file contents (including filtered entries), input and output formats, both patterns, sort and deduplication settings, and the rendered document. A mismatch writes nothing. File names are not identities. Direct `--output` without a revision still accepts the current inputs. Do not interchange this revision with a private `cn sub render` request revision.

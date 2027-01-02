@@ -1,5 +1,7 @@
 #[cfg(not(target_os = "ios"))]
 mod conversion_ui;
+#[cfg(not(target_os = "ios"))]
+mod dns_lab_ui;
 mod cui;
 mod doctor;
 mod live_cli;
@@ -60,7 +62,7 @@ use tokio::{
     version,
     about = "Inspect and exercise ClashNext routing policies",
     before_help = "// CLASHNEXT   /   ROUTING CONSOLE",
-    after_help = "// LIVE   cn tui   |   cn cui\n// CHECK  cn doctor --help   |   cn rules explain --help"
+    after_help = "// BASIC     cn profile inspect   |   cn groups   |   cn nodes   |   cn traffic\n// ADVANCED  cn dns cache   |   cn dns query   |   cn trace\n// TEST      cn dns test --help   |   cn doctor --help   |   cn rules explain --help\n// LIVE      cn tui   |   cn cui"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -133,16 +135,16 @@ enum Command {
     /// Interactive fuzzy group & outbound selector (`Enter` switches and confirms, `Esc` cancels).
     #[command(
         before_help = "// CLASHNEXT   /   NODES",
-        after_help = "// PICK   Tab: groups/nodes   /: filter   Ctrl+U: clear   t: probe   F2: rules   F9: convert nodes\n// APPLY  Enter: switch   Esc: cancel   F6: temporary mode   F7/F8: review mode/selection before saving"
+        after_help = "// PICK   Tab: groups/nodes   /: filter   Ctrl+U: clear   t: probe   F2: rules   F9: convert nodes\n// APPLY  Enter: switch   Esc: cancel   F6: temporary mode   F7/F8: review mode/selection before saving\n// TOOLS  F10: DNS cache   F11: isolated DNS test and capture   F12: node filter"
     )]
     Cui(cui::CuiArgs),
     /// Full-screen real-time signal console (`ratatui` + `crossterm`).
     #[command(
         before_help = "// CLASHNEXT   /   LIVE",
-        after_help = "// MOVE   1-6 or Tab/Shift+Tab: pages   h/l: focus   j/k: move   F9: convert nodes   q: quit\n// ROUTE  /: filter   s: sort   t: trace or probe   F6: temporary mode   F7/F8: review mode/selection before saving"
+        after_help = "// MOVE   1-6 or Tab/Shift+Tab: pages   h/l: focus   j/k: move   F9: convert nodes   q: quit\n// ROUTE  /: filter   s: sort   t: trace or probe   F6: temporary mode   F7/F8: review mode/selection before saving\n// TOOLS  F10: DNS cache   F11: isolated DNS test and capture   F12: node filter"
     )]
     Tui(tui::TuiArgs),
-    /// Serve profile DNS or query a resolver.
+    /// Serve profile DNS, query a resolver or test DNS with an isolated packet capture.
     #[command(subcommand)]
     Dns(DnsAction),
     /// Run a local routing proxy.
@@ -278,6 +280,18 @@ enum ProfileAction {
 
 #[derive(Subcommand)]
 enum DnsAction {
+    /// Test DNS in a private, disposable engine. Does not connect or change system settings.
+    Test {
+        /// Test mode, independent of the active profile and system takeover.
+        #[arg(long, value_parser = ["fake-ip", "redir-host"])]
+        mode: String,
+        /// Record only this test's IP query and reply. Must be a new private PCAP file.
+        #[arg(long, value_name = "NEW_FILE")]
+        capture: Option<PathBuf>,
+        /// Private WinUI child protocol. Never print packet bytes on an interactive terminal.
+        #[arg(long, hide = true, conflicts_with = "capture")]
+        capture_hex: bool,
+    },
     /// Inspect Fake-IP usage; optionally retire bootstrap answers and pooled upstream sessions.
     Cache {
         #[arg(long)]
@@ -1245,6 +1259,27 @@ fn run() -> Result<Option<Value>, String> {
         Command::Traffic(args) => live_cli::run_traffic(args),
         Command::Cui(args) => cui::run(args),
         Command::Tui(args) => tui::run(args),
+        Command::Dns(DnsAction::Test { mode, capture, capture_hex }) => {
+            use std::io::IsTerminal;
+            if capture_hex && io::stdout().is_terminal() {
+                return Err("packet output requires a private pipe".into());
+            }
+            let target = capture.as_deref().map(|path| {
+                parent_id(path).map(|id| (path, id)).map_err(|_| "cannot identify capture directory")
+            }).transpose()?;
+            let mut result = cn_dataplane::dns_lab::run(mode == "fake-ip", target.is_some() || capture_hex);
+            if result["status"] != "ok" {
+                return Err("isolated DNS test failed; no capture saved".into());
+            }
+            if let Some((path, directory)) = target {
+                let data = result["pcap_hex"].take();
+                let raw = hex::decode(data.as_str().ok_or("test capture missing")?)
+                    .map_err(|_| "invalid test capture")?;
+                result.as_object_mut().unwrap().remove("pcap_hex");
+                sync_cli::publish_document(path, &raw, directory)?;
+            }
+            Ok(Some(result))
+        }
         Command::Dns(DnsAction::Cache { http_controller, secret, clear_upstreams }) => {
             let controller = live_cli::ControllerArgs {
                 control: None, http_controller: Some(http_controller), secret: Some(secret),

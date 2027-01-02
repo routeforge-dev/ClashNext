@@ -58,6 +58,14 @@ In **今日**, a dashed outline indicates an hour with no measurement, a thin li
 
 **Design references.** The v4/v5 application layouts and final color overrides take precedence over examples. The [Chinese](https://endfield.hypergryph.com/) and [English](https://endfield.gryphline.com/en-us) sites informed bilingual hierarchy; [Warfarin](https://warfarin.wiki/cn/facilities) and [Playcraft](https://playcraft.space/gallery/arknights-endfield/) illustrate dense records and navigation. No game assets are included. For accessibility see [Apple](https://developer.apple.com/design/human-interface-guidelines/accessibility), [Android](https://developer.android.com/guide/topics/ui/accessibility/apps), [Windows contrast themes](https://learn.microsoft.com/en-us/windows/apps/design/accessibility/high-contrast-themes) and WCAG guidance on [contrast](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html), [non-color cues](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html), [reflow](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html) and [visible focus](https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html).
 
+## Ordinary, enhanced and test actions
+
+Group ordinary connection, subscription, policy and traffic actions separately from enhanced DNS, sniffing and system takeover. Keep the existing route, DNS and takeover settings independent. Testing either DNS mode never writes a preference or starts the system VPN.
+
+**测试与抓包** is available disconnected. The isolated test runs an A query for `dns-lab.test` in a disposable userspace TUN. Redir-Host checks a local Hosts answer (`203.0.113.7`); Fake-IP allocates and reverse-checks a fresh mapping (`198.18.0.1`). Show the measured local round trip, not network latency. Never label either value a test of the configured resolver, subscription or actual exit.
+
+`cn dns test --mode redir-host` returns a report without capture. `cn dns test --mode fake-ip --capture test.pcap` explicitly saves that single exchange in a new file. In `cn cui --dns-test` or `cn tui --dns-test` (F11 while connected), Enter runs without recording; `c` asks to capture once, `s` reviews a new destination and `x` clears. Keep export separate from enabling capture. Exiting or dismissing during a test must not publish a late reply.
+
 ## Desktop: industrial console
 
 | Group | Page | Data source | Main actions | Terminal | Capability |
