@@ -2,6 +2,50 @@ use cn_ir::{model::ProxyProviderFormat as Source, node_list::{Conversion, Error,
 use std::{fs, process::Command};
 
 #[test]
+fn surge_export_round_trips_quoted_secrets_transport_and_dependencies() {
+    let original = "Edge = https, host.test, 443, username=reader, password=\"fixture,a=b\", sni=web.test\n\
+        Hop = socks5, hop.test, 1080, underlying-proxy=Edge, udp-relay=true\n\
+        Gate = trojan, gate.test, 443, password=fixture, ws=true, ws-path=/unit, ws-headers=Host:edge.test\n\
+        Plain = ss, ss.test, 8388, encrypt-method=aes-128-gcm, password=fixture\n";
+    let output = Conversion::new(None, None, false).unwrap().add(Source::SurgeList, original).unwrap()
+        .finish(Target::SurgeList, false).unwrap();
+    assert_eq!(output.nodes, 4);
+    assert!(output.document.contains("password=\"fixture,a=b\"") && output.document.contains("underlying-proxy=\"Edge\""));
+    assert!(!output.document.contains("[Rule]") && !output.document.contains("[Proxy]"));
+    let unsafe_tls = "A = https, host.test, 443, skip-cert-verify=true";
+    assert!(matches!(Conversion::new(None, None, false).unwrap().add(Source::SurgeList, unsafe_tls).unwrap()
+        .finish(Target::SurgeList, false), Err(Error::Unsupported { input: 1, node: 1, .. })));
+}
+
+#[test]
+fn share_link_export_is_reviewed_private_and_never_drops_a_dialer() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("nodes.yaml");
+    let output = dir.path().join("out.txt");
+    let text = "proxies:\n  - {name: private-name, type: socks5, server: node.test, port: 1080, username: reader, password: 'test@pass#1'}\n";
+    fs::write(&input, text).unwrap();
+    let run = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_cn")).args(["sub", "convert", "--from", "clash", "--to", "uri-list", "--input"])
+            .arg(&input).args(args).output().unwrap();
+        for bytes in [&result.stdout, &result.stderr] {
+            let out = String::from_utf8_lossy(bytes);
+            for omitted in ["reader", "node.test", "private-name", "pass#1", "pass%231"] { assert!(!out.contains(omitted)); }
+        }
+        result
+    };
+    let preview = run(&["--preview"]);
+    assert!(preview.status.success() && !output.exists());
+    let review: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    let args = ["--expect-revision", review["revision"].as_str().unwrap(), "--output", output.to_str().unwrap()];
+    assert!(run(&args).status.success());
+    let rendered = fs::read_to_string(&output).unwrap();
+    assert!(rendered == "socks5://reader:test%40pass%231@node.test:1080#private-name\n");
+    assert!(!run(&args).status.success());
+    fs::write(&input, format!("{text}  - {{name: chained, type: http, server: x.test, port: 8080, dialer-proxy: private-name}}\n")).unwrap();
+    assert!(!run(&["--preview"]).status.success());
+}
+
+#[test]
 fn preview_and_export_are_private_ordered_and_create_only() {
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("one.txt");

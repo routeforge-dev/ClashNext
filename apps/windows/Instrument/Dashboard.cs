@@ -4,7 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Text.Json.Nodes;
-using System.Threading.Tasks;
 using ClashNext.Windows;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -121,6 +120,8 @@ public sealed partial class MainWindow
             Grid.SetRow(right, fullPage ? 0 : wide ? row : row + 1);
         }
         Pair(BasicFeatures, EnhancedFeatures, 0, false);
+        Pair(NetworkAccess, NetworkBlock, 0, false);
+        Pair(NetworkDns, NetworkSniff, 2, false);
         Pair(ProfilePanel, SubscriptionPanel, 0, currentPage != "profiles");
         Pair(TracePanel, DnsPanel, 0, currentPage != "advanced");
         Pair(DoctorPanel, RulePanel, splitContent ? 1 : 2, currentPage != "advanced");
@@ -295,7 +296,7 @@ public sealed partial class MainWindow
         PaintHub();
         PaintGroupRows();
         var takeover = SampleTakeover; var pool = takeover?["fake_ip_pool"];
-        string dnsState = runtime.DnsListener?.ToString() ?? ((bool?)takeover?["dns_enabled"] switch
+        string dnsState = runtime.DnsListener?.ToString() ?? (Runtime.NetworkFlag(takeover, "dns_enabled") switch
             { true => "已启用", false => "已关闭", _ => "—" });
         PoolUsage.Text = pool == null ? Unsampled : $"IPv4　{Number(pool["ipv4_used"])} / {Number(pool["ipv4_capacity"])}\nIPv6　{Number(pool["ipv6_used"])} / {Number(pool["ipv6_capacity"])}";
         Diagnostics.Text = $"DNS 监听 │ {dnsState}\nFake-IP 池 │ {PoolUsage.Text}";
@@ -314,17 +315,12 @@ public sealed partial class MainWindow
     {
         Style = (Style)Application.Current.Resources["Record"], Child = content
     };
-    private async void ProbeNodes(object sender, RoutedEventArgs e) => await Action(async () =>
+    private void ProbeNodes(object sender, RoutedEventArgs e)
     {
-        var nodes = currentPage == "nodes" ? AllNodeKeys().ToArray() : GroupNodes();
-        int failed = 0;
-        await Parallel.ForEachAsync(nodes, new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (key, _) =>
-        {
-            try { await runtime.Probe(key); }
-            catch { System.Threading.Interlocked.Increment(ref failed); }
-        });
-        await Refresh(); Notice.Text = $"已测试 {nodes.Length} 个节点，失败 {failed} 个。";
-    });
+        string? target = currentPage != "policies" ? null :
+            Members.SelectedItem is Choice selected && sample?["nodes"]?[selected.Key] != null ? selected.Key : GroupNodes().FirstOrDefault();
+        OpenMeasurements(target);
+    }
 
     // The Policies combo is an editor, not evidence of which selector is live.
     private static IEnumerable<string> SummaryGroups(JsonObject? snapshot)

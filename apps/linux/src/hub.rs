@@ -59,6 +59,7 @@ impl Page {
             Self::Capture => ("抓包", "CAPTURE"),
             Self::Diagnostics => ("诊断", "DIAGNOSTICS"),
             Self::Settings => ("设置", "SETTINGS"),
+            Self::Network => ("网络增强", "NETWORK"),
         }
     }
 }
@@ -70,7 +71,10 @@ pub(super) fn tray_routes() -> impl Iterator<Item = (usize, Page, &'static str, 
             let (label, key) = page.label();
             (section, page, label, key)
         })
-    })
+    }).chain(std::iter::once({
+        let (label, key) = Page::Network.label();
+        (NAV.len() - 1, Page::Network, label, key)
+    }))
 }
 
 pub(super) fn top() -> Task<Message> {
@@ -508,12 +512,15 @@ impl Dashboard {
             Page::Connections => self.connections(),
             Page::Profile | Page::Subscriptions => self.profile(),
             Page::Settings => self.service(),
+            Page::Network => self.network_panel(),
             Page::Advanced => self.advanced().push(self.exit_board()),
             Page::Traffic => self.traffic(),
             Page::Rules => self.rule_book(),
             Page::Dns => self.dns_dashboard(),
+            Page::Tests if self.manual.is_some() => self.manual_panel(),
             Page::Tests | Page::Capture => match &self.dns_lab {
-                Some(form) => form.view(self.takeover_scope(), self.page == Page::Capture),
+                Some(form) if self.page == Page::Tests => form.view(self.takeover_scope(), false).push(self.health_panel()),
+                Some(form) => form.view(self.takeover_scope(), true),
                 None => self.capture_panel(),
             },
             Page::Nodes => self.inventory(),

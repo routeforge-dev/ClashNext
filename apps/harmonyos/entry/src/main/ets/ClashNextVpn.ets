@@ -15,7 +15,6 @@ import util from '@ohos.util';
 import { COMMAND, Command, LIVE, Snapshot, TUN_V4, TUN_V6, describeRoute, project } from './Live';
 import { fresh, releasePhase, VpnPublication } from './ConnectionState';
 import { READ_CAPTURE, REQUEST_REPLY, requestReply, START_CAPTURE, STOP_CAPTURE } from './RequestCapture';
-import { START_PROBES, STOP_PROBES } from './HealthProbes';
 
 @Concurrent
 function historyWorker(filesDir: string): boolean {
@@ -35,6 +34,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
   private closing: boolean = false;
   private timer: number = -1;
   private prepared: boolean = false;
+  private controlsAvailable: boolean = false;
   private historyBound: boolean = false;
   private expectedRouting: string = '';
   private selectionScope: string = '';
@@ -128,8 +128,8 @@ export default class ClashNextVpn extends VpnExtensionAbility {
         return; // onDestroy waits for create before releasing the connection.
       }
       core.start(fd);
-      // Unsupported private IPC disables just this tool, never VPN forwarding.
-      core.bindTunCapture(this.context.cacheDir, this.session);
+      // Capture and session controls share a same-UID socket, never the command mailbox.
+      this.controlsAvailable = core.bindTunCapture(this.context.cacheDir, this.session);
       this.startedAt = Date.now();
       this.sample();
       this.timer = setInterval(() => {
@@ -194,8 +194,6 @@ export default class ClashNextVpn extends VpnExtensionAbility {
       if (cmd.op === START_CAPTURE || cmd.op === STOP_CAPTURE) {
         this.clearRequestReply();
         reply = core.setRequestCapture(cmd.op === START_CAPTURE) ? '' : '请求观测切换被拒绝。';
-      } else if (cmd.op === START_PROBES || cmd.op === STOP_PROBES) {
-        reply = core.setHealthProbes(cmd.op === START_PROBES) ? '' : '定期测速切换被拒绝。';
       } else if (cmd.op === 'select') {
         if (core.selectGroup(cmd.group, cmd.member)) {
           checkedSelection(this.checkedSnapshot().groups[cmd.group], cmd.group, cmd.member);
@@ -242,6 +240,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     view.runtimeRevision = this.runtimeRevision;
     view.mtu = this.mtu;
     view.startedAt = this.startedAt;
+    view.controlsAvailable = this.controlsAvailable;
     view.historyNote = historyNotice(this.historyBound, view.daily);
     replaceFile(this.context.cacheDir + LIVE, JSON.stringify(view));
     if (this.requestRead) {

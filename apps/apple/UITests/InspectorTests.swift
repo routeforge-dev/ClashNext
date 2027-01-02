@@ -116,6 +116,12 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testNetworkEnhancementReadsAndControlsTheCurrentConnection() {
+        XCUIDevice.shared.orientation = .portrait
+        exerciseNetworkEnhancement()
+    }
+
+    @MainActor
     func testIsolatedDNSModesConsentAndClearWithoutProfile() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -1044,6 +1050,10 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(readyForTouch(addList, in: app))
         XCTAssertTrue(app.buttons["来源格式，URI / Base64"].firstMatch.isSelected)
         XCTAssertTrue(app.buttons["目标格式，Clash YAML"].firstMatch.isSelected)
+        let links = app.buttons["目标格式，URI 列表"].firstMatch
+        XCTAssertTrue(readyForTouch(links, in: app))
+        links.tap()
+        XCTAssertTrue(links.isSelected)
         capture("Node-conversion-empty", app: app)
         let preview = app.buttons["node-conversion-preview"].firstMatch
         let options = app.scrollViews.containing(.button, identifier: "node-conversion-add").firstMatch

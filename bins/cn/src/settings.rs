@@ -7,6 +7,67 @@ use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}};
 
 pub(crate) mod preferences;
 
+pub(crate) const NETWORK_KEYS: [&str; 3] = ["dns.enable", "dns.enhanced-mode", "sniffer.enable"];
+
+// The controller never supplies a file path. Only the terminal's explicit
+// local inputs may be used, and their revision must match the host's review.
+#[cfg(not(target_os = "ios"))]
+#[derive(clap::Args, Clone, Debug)]
+pub(crate) struct NetworkFiles {
+    /// Local profile matching the authenticated host, for Ctrl+E overrides.
+    #[arg(long, requires_all = ["settings_file", "http_controller", "secret"])]
+    profile: Option<PathBuf>,
+    /// Local preferences file used by this host with --persist-mode.
+    #[arg(long, requires = "profile")]
+    settings_file: Option<PathBuf>,
+    #[arg(long, requires = "profile")]
+    global_settings_file: Option<PathBuf>,
+    #[arg(long, requires = "profile")]
+    state_dir: Option<PathBuf>,
+    #[arg(long, requires = "profile", value_parser = ["clash", "surge", "singbox"])]
+    format: Option<String>,
+}
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) struct NetworkEdit {
+    args: SetArgs,
+    pub(crate) next: Value,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl NetworkFiles {
+    pub(crate) fn supplied(&self) -> bool { self.profile.is_some() && self.settings_file.is_some() }
+
+    pub(crate) fn preview(&self, revision: &str, key: &str, value: Option<Value>) -> Result<NetworkEdit, &'static str> {
+        if !NETWORK_KEYS.contains(&key) { return Err("不支持此设置"); }
+        let input = Input {
+            profile: self.profile.clone().ok_or("请指定 --profile")?,
+            settings_file: self.settings_file.clone().ok_or("请指定 --settings-file")?,
+            state_dir: self.state_dir.clone(), global_settings_file: self.global_settings_file.clone(),
+            format: match self.format.as_deref() {
+                Some("singbox") => Format::Singbox,
+                Some("surge") => Format::Surge,
+                _ => Format::Clash,
+            },
+        };
+        let mut args = SetArgs { input, preview: true, expect_revision: Some(revision.into()), key: key.into(),
+            inherit: value.is_none(), value: value.map(|v| v.to_string()) };
+        let mut result = save(&args, None).map_err(|_| "无法预览，请核对本机文件与配置")?;
+        if result["changed"] != true { return Err("设置未变化"); }
+        args.preview = false;
+        Ok(NetworkEdit { args, next: result["effective"][key].take() })
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl NetworkEdit {
+    pub(crate) fn save(self) -> Result<String, &'static str> {
+        let mut result = save(&self.args, None).map_err(|_| "未确认保存，请刷新并核对本机文件")?;
+        let Value::String(revision) = result["revision"].take() else { return Err("保存未确认") };
+        Ok(revision)
+    }
+}
+
 impl Format {
     pub(crate) fn config_name(self) -> &'static str {
         match self { Self::Clash => "clash", Self::Surge => "surge", Self::Singbox => "singbox" }
@@ -150,7 +211,7 @@ pub(crate) fn get(args: GetArgs) -> Result<Value, String> {
 }
 
 pub(crate) fn set(args: SetArgs) -> Result<Value, String> {
-    save(args, None)
+    save(&args, None)
 }
 
 use cn_dataplane::{controller::{ModeStore, ModeStoreError}, runtime::ProxyRuntime};
@@ -176,8 +237,13 @@ impl ModeStore for Input {
     fn query(&self) -> Result<Value, ModeStoreError> {
         let bytes = profile_bytes(&self.profile).map_err(|_| ModeStoreError::Unavailable)?;
         let local = read_settings(&self.settings_file).map_err(|_| ModeStoreError::Unavailable)?;
-        self.report(&bytes, &local, Some("mode"))
-            .map_err(|_| ModeStoreError::Unavailable)
+        let mut report = self.report(&bytes, &local, None).map_err(|_| ModeStoreError::Unavailable)?;
+        let mut entries = report["settings"].take();
+        report["settings"] = json!({"mode":entries["mode"].take()});
+        let mut network = json!({});
+        for key in NETWORK_KEYS { network[key] = entries[key].take(); }
+        report["network_settings"] = network;
+        Ok(report)
     }
 
     fn commit(&self, runtime: &ProxyRuntime, mode: RoutingMode, revision: String)
@@ -189,7 +255,7 @@ impl ModeStore for Input {
             preview: false, expect_revision: Some(revision), key: "mode".into(),
             value: Some(json!(mode).to_string()), inherit: false,
         };
-        save(args, Some((runtime, mode))).map_err(|error| match error.as_str() {
+        save(&args, Some((runtime, mode))).map_err(|error| match error.as_str() {
             "settings conflict: not saved" | "settings busy" => ModeStoreError::Conflict,
             _ => ModeStoreError::Unavailable,
         })
@@ -327,7 +393,7 @@ impl<'a> Edit<'a> {
     }
 }
 
-fn save(args: SetArgs, apply: Option<(&ProxyRuntime, RoutingMode)>) -> Result<Value, String> {
+fn save(args: &SetArgs, apply: Option<(&ProxyRuntime, RoutingMode)>) -> Result<Value, String> {
     let edit = Edit::open(&args.input)?;
     if apply.is_some() && !edit.existing { return Err(CONFLICT.into()); }
     let revision = edit.revision(&edit.original);

@@ -303,6 +303,34 @@ pub extern "C" fn cn_tun_set_request_capture(handle: CNTunHandle, enabled: u32) 
     })).unwrap_or(FAILED)
 }
 
+/// # Safety
+/// Keep the request bytes readable. Only a trusted local host may confirm an action.
+#[no_mangle]
+pub unsafe extern "C" fn cn_tun_network_json(handle: CNTunHandle, request: *const u8, len: usize) -> *mut c_char {
+    if request.is_null() || !(1..=512).contains(&len) { return ptr::null_mut(); }
+    json_result(AssertUnwindSafe(|| {
+        // Serialize the short decision with cn_tun_close; a late request must
+        // not start a dial after the handle's socket protection has expired.
+        let entries = sessions().lock().ok()?;
+        let session = entries.by_handle.get(&handle)?;
+        let bytes = unsafe { slice::from_raw_parts(request, len) };
+        Some(session.runtime.network_controls(bytes, session.executor.as_ref()?.handle()))
+    }))
+}
+
+/// # Safety
+/// Request bytes must remain readable. Start only after explicit local confirmation.
+#[no_mangle]
+pub unsafe extern "C" fn cn_tun_measurements_json(handle: CNTunHandle, request: *const u8, len: usize) -> *mut c_char {
+    if request.is_null() || !(1..=4096).contains(&len) { return ptr::null_mut(); }
+    json_result(AssertUnwindSafe(|| {
+        let entries = sessions().lock().ok()?;
+        let session = entries.by_handle.get(&handle)?;
+        let bytes = unsafe { slice::from_raw_parts(request, len) };
+        Some(session.runtime.measurements(bytes, session.executor.as_ref()?.handle()))
+    }))
+}
+
 #[no_mangle]
 pub extern "C" fn cn_tun_set_health_probes(handle: CNTunHandle, enabled: u32) -> i32 {
     if enabled > 1 { return INVALID; }
@@ -486,6 +514,7 @@ pub unsafe extern "C" fn cn_tun_close(handle: *mut u64) -> i32 {
         unsafe { handle.write(0) };
         if let Some(session) = entry {
             session.runtime.revoke_tun_capture();
+            session.runtime.revoke_measurements();
             if let Some(executor) = &session.executor {
                 session.runtime.set_session_health_probes(false, executor.handle());
             }
@@ -531,8 +560,16 @@ mod tests {
             let status: serde_json::Value = serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()).unwrap();
             crate::cn_json_free(raw);
             assert_eq!(status["status"], "idle");
+            let raw = cn_tun_network_json(handle, query.as_ptr(), query.len());
+            assert!(!raw.is_null());
+            let live: serde_json::Value = serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()).unwrap();
+            crate::cn_json_free(raw);
+            assert_eq!(live["kill_switch"], false);
+            assert_eq!(live["dns_enabled"], true);
+            assert!(matches!(live["dns_mode"].as_str(), Some("fake-ip" | "redir-host")));
             assert_eq!(cn_tun_close(&mut handle), OK);
             assert!(cn_tun_capture_json(old, query.as_ptr(), query.len()).is_null());
+            assert!(cn_tun_network_json(old, query.as_ptr(), query.len()).is_null());
         }
     }
 

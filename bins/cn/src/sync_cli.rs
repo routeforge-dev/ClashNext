@@ -65,11 +65,49 @@ pub(crate) fn read_document(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>
     Ok(input)
 }
 
+// tempfile uses mode 0600 on Unix. On Windows, explicitly protect the new
+// document from permissive directory inheritance before the first byte is written.
+#[cfg(windows)]
+fn private_document(path: &Path) -> std::io::Result<File> {
+    use std::{io, mem::size_of, os::windows::{ffi::OsStrExt, io::FromRawHandle}, ptr::null_mut};
+    use windows_sys::Win32::{
+        Foundation::{LocalFree, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
+        Security::{Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES},
+        Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE},
+    };
+    let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    if name[..name.len() - 1].contains(&0) { return Err(io::ErrorKind::InvalidInput.into()); }
+    // Protected DACL, full access only for OWNER RIGHTS. Sharing deletion lets
+    // persist_noclobber rename the still-open file without replacing another one.
+    let acl: Vec<_> = "D:P(A;;FA;;;OW)\0".encode_utf16().collect();
+    let mut sd = null_mut();
+    // SAFETY: both inputs are NUL terminated, and CreateFileW consumes the
+    // descriptor synchronously. Only a valid handle is transferred to File.
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(acl.as_ptr(), 1, &mut sd, null_mut()) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let attrs = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd, bInheritHandle: 0 };
+        let handle = CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_DELETE,
+            &attrs, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, null_mut());
+        let result = if handle == INVALID_HANDLE_VALUE { Err(io::Error::last_os_error()) }
+            else { Ok(File::from_raw_handle(handle)) };
+        LocalFree(sd);
+        result
+    }
+}
+
 pub(crate) fn publish_document(path: &Path, data: &[u8], directory: [u64; 2]) -> Result<(), String> {
     let check = || crate::parent_id(path).ok() == Some(directory);
     if !check() { return Err("output directory changed; select it again".into()); }
-    let mut pending = tempfile::Builder::new().prefix(".cn-document-")
-        .tempfile_in(super::profile_dir(path)).map_err(|_| "cannot stage document output")?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".cn-document-");
+    #[cfg(windows)]
+    let pending = builder.make_in(super::profile_dir(path), private_document);
+    #[cfg(not(windows))]
+    let pending = builder.tempfile_in(super::profile_dir(path));
+    let mut pending = pending.map_err(|_| "cannot stage document output")?;
     pending.write_all(data).and_then(|_| pending.as_file().sync_all())
         .map_err(|_| "cannot write document output")?;
     if !check() { return Err("output directory changed; select it again".into()); }

@@ -1,12 +1,14 @@
 //! dNodes: the same snapshot drives the list, the compact grid and the exit map.
 use super::*;
 use iced::widget::column;
-use super::super::input;
+use super::super::{input, measurements::Event as Measure};
 use cn_rules::asn::{LineClass, LineVerdict};
 
 pub(super) fn path_summary(node: &RuntimeNodeSnapshotV2) -> Column<'_, Message> {
     let mut view = column![Page::Advanced.tint(title("网络路径", 15))].spacing(6);
-    let Some(path) = &node.path else { return view.push(caption("未探测")); };
+    let Some(path) = &node.path else {
+        return view.push(caption("未探测。此窗口不申请逐跳探测权限；可做主动测试，或查看真实连接的路由。"));
+    };
     let line = match &path.verdict {
         LineVerdict::Optimized(label) => format!("优化线路 {label}"),
         LineVerdict::Ordinary(label) => format!("普通线路 {label}"),
@@ -147,7 +149,7 @@ impl Dashboard {
             filters = filters.push(ui::press(title(reading, 13), Tone::Range(self.node_filter == mode),
                 Some(Message::NodeFilter(mode)), Length::Shrink, 36));
         }
-        let test = if self.can_probe_node() && !self.sample.nodes.is_empty() { Some(Message::Probe(None)) } else { None };
+        let test = (!self.sample.nodes.is_empty()).then_some(Message::Measure(Measure::All));
         filters = filters.push(action("测试全部", Tone::Panel, test));
         let map = self.node_view == NodeView::Map;
         let mut matches = self.sample.nodes.values().filter(|node| visible(node));
@@ -166,7 +168,6 @@ impl Dashboard {
         };
         let mut page = column![controls, filters, caption(counts.label()),
             caption(format!("{legend}橙色标记表示出口不符，— 表示无法比较。"))].spacing(12);
-        if !self.routing_note.is_empty() { page = page.push(caption(&self.routing_note)); }
         let Some(&first) = nodes.peek() else { return page.push(empty(if self.sample.nodes.is_empty() {
             "导入配置或订阅后，所有节点会列在这里。"
         } else if self.node_filter == NodeFilter::Mismatch && counts.mismatches.is_none() {
@@ -217,9 +218,7 @@ impl Dashboard {
             caption(format!("所在策略组 │ {}", if groups.is_empty() { "没有".into() } else { groups.join(" / ") })),
             path_summary(selected)];
         if let Some(error) = &selected.last_error { readout = readout.push(caption(format!("最近错误 │ {error}"))); }
-        readout = readout.push(action("测试", Tone::Panel, if self.can_probe_node() {
-            Some(Message::Probe(Some(selected.name.clone())))
-        } else { jump(Page::Speed) }));
+        readout = readout.push(action("测试", Tone::Panel, Some(Message::Measure(Measure::Node(selected.name.clone())))));
         if self.wide() {
             let height = (self.viewport.height - 350.0).max(200.0);
             page = page.push(row![scrollable(grid).width(Length::Fill).height(height).id(scrollable::Id::new("inventory")),
