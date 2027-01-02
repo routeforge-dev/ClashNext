@@ -45,7 +45,12 @@ fn public(ip: IpAddr) -> bool {
     }
 }
 
-pub(crate) async fn download(url: &Url, subscription: bool) -> Result<String, Error> {
+pub(crate) struct Download {
+    pub text: String,
+    pub usage: String,
+}
+
+pub(crate) async fn download(url: &Url, subscription: bool) -> Result<Download, Error> {
     let host = url.domain().ok_or(Error::Invalid)?;
     let addresses: Vec<_> = tokio::net::lookup_host((host, 443)).await.map_err(|_| Error::Io)?.collect();
     if addresses.is_empty() || !addresses.iter().all(|a| public(a.ip())) { return Err(Error::Invalid); }
@@ -53,7 +58,7 @@ pub(crate) async fn download(url: &Url, subscription: bool) -> Result<String, Er
     get(Client::builder(), url, &addresses, subscription).await
 }
 
-async fn get(builder: ClientBuilder, url: &Url, addresses: &[SocketAddr], subscription: bool) -> Result<String, Error> {
+async fn get(builder: ClientBuilder, url: &Url, addresses: &[SocketAddr], subscription: bool) -> Result<Download, Error> {
     let limit = if subscription { MAX_PROFILE_BYTES } else { MAX_BYTES };
     let client = builder.https_only(true).no_proxy().redirect(redirect::Policy::none()).referer(false)
         .resolve_to_addrs(url.domain().ok_or(Error::Invalid)?, addresses)
@@ -65,10 +70,15 @@ async fn get(builder: ClientBuilder, url: &Url, addresses: &[SocketAddr], subscr
         || response.content_length().is_some_and(|len| len > limit as u64) {
         return Err(Error::Invalid);
     }
+    let mut usage = String::new();
     if subscription {
         let mut expiry = None;
         for header in response.headers().get_all("subscription-userinfo") {
-            for field in header.to_str().map_err(|_| Error::Invalid)?.split(';') {
+            let text = header.to_str().map_err(|_| Error::Invalid)?;
+            if usage.len() + text.len() > 8192 { return Err(Error::Invalid); }
+            if !usage.is_empty() { usage.push(';'); }
+            usage.push_str(text);
+            for field in text.split(';') {
                 let Some((key, value)) = field.split_once('=') else { continue; };
                 if !key.trim().eq_ignore_ascii_case("expire") { continue; }
                 let value = value.trim().parse::<u64>().map_err(|_| Error::Invalid)?;
@@ -83,7 +93,7 @@ async fn get(builder: ClientBuilder, url: &Url, addresses: &[SocketAddr], subscr
         if chunk.len() > limit - bytes.len() { return Err(Error::Invalid); }
         bytes.extend_from_slice(&chunk);
     }
-    String::from_utf8(bytes).map_err(|_| Error::Invalid)
+    Ok(Download { text:String::from_utf8(bytes).map_err(|_| Error::Invalid)?, usage })
 }
 
 /// Authorize one fetch on a blocking host worker. Never called by the offline JSON parser.
@@ -94,7 +104,7 @@ pub fn remote_request(dir: &Path, profile: &[u8], raw: &[u8], expected: Option<&
         let result = rt.block_on(async { tokio::time::timeout(TIMEOUT, download(url, false)).await });
         // A timed-out system resolver may still be completing its blocking lookup.
         rt.shutdown_background();
-        result.map_err(|_| Error::Io)?
+        Ok(result.map_err(|_| Error::Io)??.text)
     })
 }
 
@@ -171,7 +181,7 @@ mod tests {
             let builder = Client::builder().add_root_certificate(reqwest::Certificate::from_der(&chain.ca_der).unwrap());
             let addresses = [addr];
             let (_, result) = tokio::join!(server, get(builder, &url, &addresses, false));
-            if valid { assert_eq!(result.unwrap(), "[Rule]"); } else { assert!(matches!(result, Err(Error::Invalid))); }
+            if valid { assert_eq!(result.unwrap().text, "[Rule]"); } else { assert!(matches!(result, Err(Error::Invalid))); }
         }
     }
 
@@ -198,7 +208,10 @@ mod tests {
             let builder = Client::builder().add_root_certificate(reqwest::Certificate::from_der(&chain.ca_der).unwrap());
             let (_, result) = tokio::join!(server, get(builder, &url, &addresses, true));
             assert_eq!(result.is_ok(), allowed);
-            if let Ok(raw) = result { assert_eq!(cn_ir::subscription::import_subscription(&raw).unwrap().len(), 1); }
+            if let Ok(raw) = result {
+                assert_eq!(raw.usage, "expire=0");
+                assert_eq!(cn_ir::subscription::import_subscription(&raw.text).unwrap().len(), 1);
+            }
         }
     }
 

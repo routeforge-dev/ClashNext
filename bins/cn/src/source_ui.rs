@@ -6,6 +6,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::{path::Path, time::{Duration, Instant}};
 
 mod edit;
+mod providers;
 
 fn lines(review: &SourceReview) -> Vec<String> {
     let mut rows = vec![
@@ -52,7 +53,7 @@ pub(crate) fn run(path: &Path, mut draw: impl FnMut(&[(Ink, String)], usize) -> 
             Err(_) => emit(Ink::Detail, "无法校验两个版本，未执行撤销"),
         }
         emit(Ink::Detail, "仅处理本机文件，不显示凭据，不切换当前会话");
-        if !confirming { emit(Ink::Help, "i 导入本地配置 / e 编辑托管副本"); }
+        if !confirming { emit(Ink::Help, "i 导入配置 / e 编辑副本 / s 订阅与刷新"); }
         if !message.is_empty() { emit(Ink::Detail, message); }
         if stale { emit(Ink::Detail, "对照已过期，请重新读取"); }
         if confirming {
@@ -75,6 +76,7 @@ pub(crate) fn run(path: &Path, mut draw: impl FnMut(&[(Ink, String)], usize) -> 
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') { return Ok(()); }
         if !fits || key.modifiers != KeyModifiers::NONE { continue; }
         match key.code {
+            KeyCode::Char('s') if !confirming => message = providers::run(path, &store, &mut draw)?,
             KeyCode::Char(c @ ('i' | 'e')) if !confirming => {
                 message = edit::run(path, &store, c == 'i', &mut draw)?;
             }

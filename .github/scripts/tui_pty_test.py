@@ -917,6 +917,31 @@ def check_source_review(cn, root, subcmd):
         assert saved.read_bytes() == checkpoint.read_bytes() == original and incoming.read_bytes() == changed
         assert not any(v in panel.output_text() for v in ['local-marker', 'private-value', str(state), 'incoming.yaml'])
         print(f'SOURCE_EDIT {subcmd}: masked input, validation, cancel, changed origin, save and undo passed', flush=True)
+        feed = state / 'feed.txt'
+        feed.write_bytes(b'http://reader:fixture@nodes.test#Local\n')
+        config = (b'proxy-providers:\n  hidden: {type: file, path: feed.txt, format: uri-list, interval: 120}\n'
+                  b'proxy-groups: [{name: g, type: select, use: [hidden]}]\nrules: ["MATCH,g"]\n')
+        saved.write_bytes(config)
+        press(b's', '当前来源尚未刷新')
+        press(b'u', 'y 确认刷新')
+        press(b'\x1b', '已取消刷新')
+        cache = state / 'providers' / 'hidden.yaml'
+        assert not cache.exists()
+        press(b'u', 'y 确认刷新')
+        saved.write_bytes(b'# revised\n' + config)
+        press(b'y', '订阅授权失效')
+        assert not cache.exists()
+        press(b'su', 'y 确认刷新')
+        press(b'y', '已刷新并回读')
+        previous = cache.read_bytes()
+        assert b'nodes.test' in previous
+        feed.write_bytes(b'invalid')
+        press(b'u', 'y 确认刷新')
+        press(b'y', '刷新失败，保留上次副本')
+        assert cache.read_bytes() == previous and checkpoint.read_bytes() == original
+        assert not any(v in panel.output_text() for v in ('hidden', 'nodes.test', 'fixture', 'reader', 'feed.txt'))
+        press(b'\x1b', '已返回配置')
+        print(f'PROVIDER_REVIEW {subcmd}: cancel, stale, refresh, no disclosure and last good preserved', flush=True)
         panel.send(b'\x1b')
         assert panel.wait_exit() == 0
     finally:
