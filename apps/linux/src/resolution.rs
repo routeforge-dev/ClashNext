@@ -92,19 +92,11 @@ impl Dashboard {
     }
 
     pub(super) fn dns_dashboard(&self) -> Column<'_, Message> {
-        if let Some(form) = &self.dns_lab { return form.view(self.takeover_scope()); }
-        let shortcuts = panel(column![
-            row![column![title("普通功能", 16), caption("规则、全局或直连决定流量走哪条路。")]
+        let settings = panel(column![row![
+            column![title("DNS 配置", 16), caption("查看上游与缓存。修改 Fake-IP、Redir-Host 或分域策略请打开 DNS 覆写。")]
                 .spacing(4).width(Length::Fill),
-                action("路由策略", Tone::Panel, jump(Page::Routing)),
-                action("规则列表", Tone::Panel, jump(Page::Rules))].spacing(8).align_y(Center),
-            ui::rule(),
-            row![column![title("增强功能", 16), caption("TUN 决定接管范围，Fake-IP 与 Redir-Host 决定 DNS 如何返回地址。")]
-                .spacing(4).width(Length::Fill),
-                action("接管与覆写", Tone::Panel, jump(Page::Settings)),
-                action("测试与抓包", Tone::Panel, Some(Message::DnsLab(crate::dashboard::dns_lab::Event::Open)))]
-                .spacing(8).align_y(Center),
-        ]);
+            action("打开覆写", Tone::Panel, jump(Page::Settings)),
+        ].spacing(8).align_y(Center)]);
         let matrix = self.sample.dns_today.as_ref().map(Matrix::new);
         let (table, mut results, rate) = if let Some(m) = matrix {
             (m.table(), m.legend(true), m.hit_rate())
@@ -116,7 +108,7 @@ impl Dashboard {
             .push(record(caption(format!("缓存条目 {entries} │ 命中率 {rate}（命中 ÷ 全部查询）"))))
             .push(caption("清空上游缓存不会清除 Fake-IP 映射。池用量与命中率分别统计。"))
             .push(action("清空缓存", Tone::Panel, self.can_clear_cache().then_some(Message::ClearCache)));
-        column![shortcuts, table, self.pair("lookup", self.query_panel(), "dns-results", panel(results), 424.0)].spacing(16)
+        column![settings, table, self.pair("lookup", self.query_panel(), "dns-results", panel(results), 424.0)].spacing(16)
     }
 }
 

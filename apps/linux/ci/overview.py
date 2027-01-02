@@ -14,16 +14,16 @@ import time
 # (route, rail centre, light ink, dark ink) in west then east reading order.
 BANKS = [
     ('policies', 229, '2256ae', '90b5ff'), ('requests', 140, '006c71', '56d5d8'),
-    ('rules', 269, '954409', 'ffaa65'), ('dns', 309, '9e2058', 'ff85b7'),
-    ('nodes', 438, '176843', '78dead'), ('subscriptions', 398, '633da9', 'bea3ff'),
-    ('trace', 487, '795818', 'e0be82'), ('diagnostics', 567, '445668', 'b0c0d0'),
+    ('rules', 269, '954409', 'ffaa65'), ('dns', 447, '9e2058', 'ff85b7'),
+    ('nodes', 398, '176843', '78dead'), ('subscriptions', 358, '633da9', 'bea3ff'),
+    ('trace', 616, '795818', 'e0be82'), ('diagnostics', 576, '445668', 'b0c0d0'),
 ]
 
 
 # Page, name, selected rail centre, light and dark heading ink.
 TOOLS = [
-    ('trace', '追踪', 487, '795818', 'e0be82'), ('speed', '测速', 527, '176843', '78dead'),
-    ('diagnostics', '诊断', 567, '445668', 'b0c0d0'), ('dns', 'DNS', 309, '9e2058', 'ff85b7'),
+    ('trace', '追踪', 616, '795818', 'e0be82'), ('speed', '测速', 656, '176843', '78dead'),
+    ('diagnostics', '诊断', 576, '445668', 'b0c0d0'), ('dns', 'DNS', 447, '9e2058', 'ff85b7'),
 ]
 RATES = ('ffaa65', '56d5d8')
 
@@ -316,12 +316,14 @@ def exercise(window, directory, theme, state):
             normalized = ink.point(lambda p: p * 153 / peak).convert('RGB')
             verify_caption(normalized, '000000', label, size)
 
-        def button(frame, x, label, *, required=False, disabled=False, primary=False):
+        def button(frame, x, label, *, required=False, disabled=False, primary=False, below=0, above=None):
             # Sample inside the rounded end, then match the actual glyphs.
             candidates = []
             end = x + 14*len(label) + 46
             fill = signal if primary else chip
             for y in bands(frame, x+9, fill):
+                if y <= below or (above is not None and y >= above):
+                    continue
                 # A short label can match the first two glyphs of a format or
                 # sort plate. Require the trailing dot and gap of the full button.
                 if pixels(frame, (end+1, y-3, end+5, y+3), panel, 3) != 24:
@@ -396,7 +398,7 @@ def exercise(window, directory, theme, state):
         caption(cancelled.crop((left-2, top+54, left+105, top+54+shift)), panel, '已取消，未导出', 15)
         assert button(cancelled, back, '返回订阅') == top, 'missing return after cancellation'
         mouse(back+44, top)
-        capture('node-conversion-return', lambda im: selected(im, 398) and button(im, entry, '节点转换') == entry_y
+        capture('node-conversion-return', lambda im: selected(im, 358) and button(im, entry, '节点转换') == entry_y
                 and button(im, left, '返回本地配置') == entry_y)
         print(f'{theme}: X11 node conversion {form.size}, empty list, add/preview disabled, no export, Escape and return to subscriptions')
 
@@ -405,17 +407,10 @@ def exercise(window, directory, theme, state):
         # Keep paths and PCAP in the private tempdir, never in uploaded frames.
         left, right = 116 + 24 + 16, page.width - 24 - 16
         bands, caption, button, _, panel, _ = tool_controls(page)
-        entry = right - (5*14 + 46)
-        entry_y = button(page, entry, '测试与抓包', required=True)
-        policy_y = button(page, right - (4*14 + 46), '规则列表', required=True)
-        assert button(page, entry-116-8, '接管与覆写', required=True) == entry_y
-        assert button(page, right-102-8-102, '路由策略', required=True) == policy_y
-        for y, label in [(policy_y, '普通功能'), (entry_y, '增强功能')]:
-            caption(page.crop((left-1, y-22, left+65, y)), panel, label, 16)
-        mouse(entry+50, entry_y)
         back = right - 102
-        grab = left + 102 + 8
-        clear = grab + 116 + 8
+        clear = left + 102 + 8
+        assert button(page, back, '打开覆写', required=True)
+        mouse(55, 496)
 
         def matches(im, x, y, label, size):
             try:
@@ -425,14 +420,22 @@ def exercise(window, directory, theme, state):
                 return False
 
         def ready(im):
-            top = button(im, back, '返回统计')
-            return (top and matches(im, left, top+42, '未接管', 15)
-                    and button(im, left, '开始测试', primary=True))
+            top = button(im, back, '路由模拟')
+            return (selected(im, 496) and top and button(im, back-110, '节点测速') == top
+                    and matches(im, left, top+42, '未接管', 15) and button(im, left, '开始测试', primary=True))
 
         idle = capture('dns-lab-offline', ready)
         y = button(idle, left, '开始测试', primary=True, required=True)
-        assert button(idle, grab, '测试并抓包', required=True) == button(idle, clear, '清除', required=True) == y
-        assert not button(idle, back, '确认导出', disabled=True)
+        verify_caption(idle.crop((138, 23, 216, 70)), paper, '测试', 34)
+        assert button(idle, clear, '清除', required=True) == y
+        assert not button(idle, left, '抓取样例', primary=True)
+        policy_y = button(idle, back, '规则列表', required=True, below=y)
+        enhanced_y = button(idle, back, '解析统计', required=True, below=policy_y)
+        assert button(idle, back-110, '路由策略', required=True, below=y) == policy_y
+        assert button(idle, back-124, '接管与覆写', required=True, below=policy_y) == enhanced_y
+        for cy, label in [(policy_y, '普通功能'), (enhanced_y, '增强功能')]:
+            caption(idle.crop((left-1, cy-22, left+65, cy)), panel, label, 16)
+        assert not button(idle, back, '确认导出', disabled=True, below=y, above=policy_y)
         # Locate the selected mode plate. Its inner border excludes the two
         # short edge strips; the first plate is Fake-IP, the second Redir-Host.
         def mode_selected(im, fake):
@@ -450,25 +453,47 @@ def exercise(window, directory, theme, state):
                     and matches(im, left+76, y+51, '已抓包' if captured else '未抓包', 16))
 
         plain = capture('dns-lab-redir-host', lambda im: passed(im, False))
-        assert not button(plain, back, '确认导出', disabled=True) and not button(plain, back, '确认导出')
+        policy_y = button(plain, back, '规则列表', required=True, below=y)
+        assert not button(plain, back, '确认导出', disabled=True, below=y, above=policy_y)
+        assert not button(plain, back, '确认导出', below=y, above=policy_y)
         mouse(left+56, mode_y)
         capture(scratch / 'mode', lambda im: mode_selected(im, True) and not passed(im, False))
-        mouse(grab+52, y)
-        recorded = capture('dns-lab-fake-ip', lambda im: passed(im, True) and button(im, back, '确认导出', disabled=True))
+        mouse(back-60, button(plain, back-110, '节点测速', required=True))
+        capture(scratch / 'speed', lambda im: selected(im, 656))
+        mouse(55, 496)
+        test = capture(scratch / 'return-test', ready)
+        mouse(back+42, button(test, back, '路由模拟', required=True))
+        capture(scratch / 'simulation', lambda im: selected(im, 616))
+        mouse(55, 536)
+        offline = capture('tun-capture-offline', lambda im: selected(im, 536) and button(im, left, '打开隔离样例'))
+        verify_caption(offline.crop((138, 23, 216, 70)), paper, '抓包', 34)
+        assert not button(offline, left, '审阅抓包范围', primary=True)
+        assert not button(offline, left, '开始测试', primary=True)
+        mouse(left+40, button(offline, left, '打开隔离样例', required=True))
+        sample = capture(scratch / 'sample', lambda im: button(im, back, '返回抓包') and button(im, left, '抓取样例', primary=True))
+        assert not button(sample, left, '开始测试', primary=True)
+        y = button(sample, left, '抓取样例', primary=True, required=True)
+        assert button(sample, clear, '清除', required=True) == y
+        mode_y = mode_selected(sample, False)
+        assert mode_y and not mode_selected(sample, True)
+        mouse(left+56, mode_y)
+        capture(scratch / 'sample-mode', lambda im: mode_selected(im, True) and not passed(im, False))
+        mouse(left+46, y)
+        recorded = capture('dns-lab-fake-ip', lambda im: passed(im, True) and button(im, back, '确认导出', disabled=True, below=y))
         assert mode_selected(recorded, True)
-        save_y = button(recorded, back, '确认导出', required=True, disabled=True)
+        save_y = button(recorded, back, '确认导出', required=True, disabled=True, below=y)
         target = scratch / 'dns.pcap'
         assert not target.exists()
 
         def save():
             mouse(left+50, save_y)
             subprocess.run(['xdotool', 'type', '--delay', '25', str(target)], check=True, timeout=4)
-            capture(scratch / 'destination', lambda im: button(im, back, '确认导出') == save_y, private=True)
+            capture(scratch / 'destination', lambda im: button(im, back, '确认导出', below=y) == save_y, private=True)
             mouse(back+42, save_y)
 
         save()
         saved = capture(scratch / 'published', lambda im: target.exists() and matches(im, left, save_y+42, '已新建抓包文件', 15)
-                        and button(im, back, '确认导出', disabled=True), private=True)
+                        and button(im, back, '确认导出', disabled=True, below=y), private=True)
         assert passed(saved, True)
         verify_dns_capture(target)
         original = target.stat()
@@ -477,12 +502,13 @@ def exercise(window, directory, theme, state):
         assert target.stat().st_ino == original.st_ino and target.stat().st_mtime_ns == original.st_mtime_ns
         mouse(clear+30, y)
         cleared = capture(scratch / 'cleared', lambda im: matches(im, left, y+42, '已清除本次自测', 15), private=True)
-        assert not passed(cleared, True) and not button(cleared, back, '确认导出')
-        assert not button(cleared, back, '确认导出', disabled=True)
+        assert not passed(cleared, True) and not button(cleared, back, '确认导出', below=y)
+        assert not button(cleared, back, '确认导出', disabled=True, below=y)
         cleared.save(directory / f'dns-lab-cleared-{theme}.png')
         verify_dns_capture(target)
-        mouse(back+45, button(cleared, back, '返回统计', required=True))
-        capture(scratch / 'back', lambda im: button(im, entry, '测试与抓包') == entry_y)
+        mouse(back+45, button(cleared, back, '返回抓包', required=True))
+        capture(scratch / 'back', lambda im: selected(im, 536) and button(im, left, '打开隔离样例'))
+        print(f'TUN_HEADERS_LINUX_X11 theme={theme} independent_pages=passed takeover=off live=disabled sample=explicit')
         print(f'DNS_LAB_LINUX_X11 theme={theme} takeover=off redir-host=0 fake-ip=2 raw=101 '
               'dns_pair=verified private_export=0600 overwrite=refused clear=passed')
 
@@ -513,8 +539,8 @@ def exercise(window, directory, theme, state):
         capture('no-profile', lambda im: selected(im, 100) and
                 pixels(im, (138, 66, 153, 111), body, 50) > 25)
 
-    # Tab through the 13 built-in destinations to focus (not hover) Policies.
-    subprocess.run(['xdotool', 'key', '--delay', '60', *(['Tab'] * 14)], check=True, timeout=5)
+    # Tab through the 15 built-in destinations to focus (not hover) Policies.
+    subprocess.run(['xdotool', 'key', '--delay', '60', *(['Tab'] * 16)], check=True, timeout=5)
     focus = capture('no-profile-focus', lambda im: pixels(im, (175, 130, 430, 177), signal, 4) > 5000)
     assert pixels(focus, (178, 143, 204, 167), '161616', 35) > 10, 'focused bank icon must turn ink'
     assert pixels(focus, (210, 134, 305, 175), '161616', 35) > 25, 'focused labels must turn ink'
@@ -621,7 +647,7 @@ def exercise(window, directory, theme, state):
         assert not authority.exists()
         subprocess.run(['xdotool', 'windowsize', '--sync', window, '1160', '980',
                         'key', 'alt+6'], check=True, timeout=5)
-        capture(Path(scratch) / 'settings', lambda im: im.size == (1160, 980) and selected(im, 616))
+        capture(Path(scratch) / 'settings', lambda im: im.size == (1160, 980) and selected(im, 705))
         chip = 'eceae2' if light else '262935'
         refresh = '刷新证书状态'
         left = 116 + 24 + 16  # rail, wide page, panel
@@ -706,8 +732,8 @@ def exercise(window, directory, theme, state):
                 and pixels(im, (590, 515, 650, 540), signal, 4) > 850)
         mouse(620, 527)
         capture(Path(scratch) / 'after-stop', lambda im: selected(im, 100))
-        mouse(55, 309)
-        page = capture('dns-features', lambda im: selected(im, 309) and
+        mouse(55, 447)
+        page = capture('dns-features', lambda im: selected(im, 447) and
                        pixels(im, (135, 20, 370, 70), BANKS[3][2 if light else 3], 25) > 60)
         exercise_dns_lab(page, Path(scratch))
 

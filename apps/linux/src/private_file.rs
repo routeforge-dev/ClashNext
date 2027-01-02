@@ -4,7 +4,7 @@ use std::{
     ffi::CString,
     fs::{File, OpenOptions},
     io::{self, Write},
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    os::{fd::AsRawFd, unix::fs::{MetadataExt, OpenOptionsExt}},
     path::{Path, PathBuf},
 };
 
@@ -23,6 +23,20 @@ pub(super) fn check_path(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+// Shared PCAP envelope. Each caller validates its own record count, link
+// headers and wire lengths before any bytes are staged.
+pub(super) fn decode_pcap(hex: &str, limit: usize) -> Option<Vec<u8>> {
+    if hex.len() % 2 != 0 || hex.len() / 2 > limit || !hex.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let bytes = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i+2], 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    if !bytes.starts_with(&[0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0]) || bytes.get(20..24)? != 101u32.to_le_bytes() {
+        return None;
+    }
+    Some(bytes)
+}
+
 pub(super) fn descriptor(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
@@ -31,14 +45,32 @@ pub(super) struct Export {
     staged: File,
     directory: File,
     target: PathBuf,
+    private_directory: bool,
+}
+
+fn check_directory(directory: &File) -> Result<(), &'static str> {
+    let metadata = directory.metadata().map_err(|_| PATH)?;
+    if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
+        return Err("请选择仅当前用户可访问的私有目录。");
+    }
+    Ok(())
 }
 
 impl Export {
     pub(super) fn stage(target: PathBuf, data: &[u8]) -> Result<Self, &'static str> {
+        Self::stage_in_directory(target, data, false)
+    }
+
+    pub(super) fn stage_headers(target: PathBuf, data: &[u8]) -> Result<Self, &'static str> {
+        Self::stage_in_directory(target, data, true)
+    }
+
+    fn stage_in_directory(target: PathBuf, data: &[u8], private_directory: bool) -> Result<Self, &'static str> {
         check_path(&target)?;
         let parent = target.parent().ok_or(PATH)?;
         let directory = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(parent).map_err(|_| PATH)?;
+        if private_directory { check_directory(&directory)?; }
         let base = descriptor(&directory);
         if base.read_link().map_err(|_| PATH)? != parent { return Err(PATH); }
         let mut staged = OpenOptions::new().write(true).mode(0o600).custom_flags(libc::O_TMPFILE)
@@ -47,10 +79,11 @@ impl Export {
                 _ => WRITE,
             })?;
         staged.write_all(data).and_then(|_| staged.sync_all()).map_err(|_| WRITE)?;
-        Ok(Self { staged, directory, target })
+        Ok(Self { staged, directory, target, private_directory })
     }
 
     pub(super) fn publish(&self) -> Result<(), &'static str> {
+        if self.private_directory { check_directory(&self.directory)?; }
         let base = descriptor(&self.directory);
         if base.read_link().map_err(|_| PATH)? != self.target.parent().ok_or(PATH)? { return Err(PATH); }
         let source = CString::new(descriptor(&self.staged).as_os_str().as_encoded_bytes()).map_err(|_| WRITE)?;

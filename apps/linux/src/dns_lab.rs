@@ -15,13 +15,7 @@ fn mode(fake_ip: bool) -> &'static str {
 // The contract is little-endian PCAP with two complete raw IPv4 packets.
 // Reject truncated or extra records instead of offering a broken file.
 fn decode_capture(hex: &str) -> Option<Vec<u8>> {
-    if hex.len() % 2 != 0 || hex.len() > 2 * (24 + 2 * (16 + 65535))
-        || !hex.as_bytes().iter().all(u8::is_ascii_hexdigit) { return None; }
-    let bytes = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i+2], 16).ok())
-        .collect::<Option<Vec<_>>>()?;
-    if !bytes.starts_with(&[0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0]) || bytes.get(20..24)? != 101u32.to_le_bytes() {
-        return None;
-    }
+    let bytes = super::private_file::decode_pcap(hex, 24 + 2 * (16 + 65535))?;
     let mut tail = &bytes[24..];
     for _ in 0..2 {
         let length = u32::from_le_bytes(tail.get(8..12)?.try_into().ok()?) as usize;
@@ -65,14 +59,15 @@ pub(super) struct Form {
     generation: Arc<()>,
     busy: bool,
     sample: Option<Arc<Sample>>,
+    show_address: bool,
     destination: String,
     note: &'static str,
 }
 
 #[derive(Clone)]
 pub(super) enum Event {
-    Open,
     Mode(bool),
+    ToggleAddress,
     Run { capture: bool },
     Tested(Weak<()>, Option<Arc<Sample>>),
     Destination(String),
@@ -113,6 +108,7 @@ impl Form {
                 };
             }
             _ if self.busy => (),
+            Event::ToggleAddress if self.sample.is_some() => self.show_address = !self.show_address,
             Event::Mode(fake_ip) if self.fake_ip != fake_ip => {
                 *self = Self { fake_ip, ..Self::default() };
             }
@@ -160,14 +156,21 @@ impl Form {
         Task::none()
     }
 
-    pub(super) fn view(&self, scope: &'static str) -> Column<'_, Message> {
+    pub(super) fn view(&self, scope: &'static str, capture: bool) -> Column<'_, Message> {
         let send = |event| Some(Message::DnsLab(event));
+        let header = if capture {
+            row![Page::Capture.heading("ISOLATED SAMPLE", "隔离样例抓包", 20).width(Length::Fill),
+                action("返回抓包", Tone::Panel, Some(Message::Page(Page::Capture)))]
+        } else {
+            row![Page::Tests.heading("DNS TEST", "隔离 DNS 自测", 20).width(Length::Fill),
+                action("节点测速", Tone::Panel, Some(Message::Page(Page::Speed))),
+                action("路由模拟", Tone::Panel, Some(Message::Page(Page::Advanced)))]
+        };
         let mut body = column![
-            row![Page::Dns.heading("TEST AND CAPTURE", "测试与抓包", 20).width(Length::Fill),
-                action("返回统计", Tone::Panel, Some(Message::Page(Page::Dns)))].align_y(Alignment::Center),
+            header.align_y(Alignment::Center).spacing(8),
             row![title(scope, 15), caption("本地隔离自测使用独立的 TUN 引擎，不改配置或接管方式。")]
                 .spacing(12).align_y(Alignment::Center),
-            caption("不访问网络、系统 DNS 或当前配置，不测试实际出口。抓包仅含本次自测的 DNS 请求与响应。"),
+            caption("不访问网络、系统 DNS 或当前配置，不测试实际出口。"),
         ];
         if self.busy {
             return column![panel(body.push(title(self.note, 16)).push(action("取消", Tone::Panel, send(Event::Clear))))];
@@ -177,17 +180,17 @@ impl Form {
         body = body.push(row![choice(true), choice(false), caption(if self.fake_ip {
             "Fake-IP 返回映射地址。"
         } else { "Redir-Host 返回预设的测试地址。" })].spacing(8).align_y(Alignment::Center))
-            .push(caption("开始测试默认不抓包。选择「测试并抓包」即同意仅抓取这次自测。"))
+            .push(caption(if capture { "选择抓取样例即同意仅记录这次自测的 DNS 请求与响应。" }
+                else { "自测不抓包。测试当前策略或出口，请选择路由模拟或节点测速。" }))
             .push(row![
-                action("开始测试", Tone::Primary, send(Event::Run { capture: false })),
-                action("测试并抓包", Tone::Panel, send(Event::Run { capture: true })),
+                action(if capture { "抓取样例" } else { "开始测试" }, Tone::Primary, send(Event::Run { capture })),
                 action("清除", Tone::Panel, send(Event::Clear)),
             ].spacing(8));
         if let Some(sample) = &self.sample {
             let captured = sample.pcap.is_some();
             body = body.push(record(column![
                 row![title("自测通过", 16), title(if captured { "已抓包" } else { "未抓包" }, 16),
-                    title(mode(self.fake_ip), 16), title(sample.address.to_string(), 16)].spacing(12),
+                    title(mode(self.fake_ip), 16)].spacing(12),
                 caption(format!("耗时 {} 微秒 │ 抓包 {} 个", sample.elapsed_us, sample.packets)),
             ].spacing(6)));
             if captured {
@@ -198,7 +201,27 @@ impl Form {
             }
         }
         if !self.note.is_empty() { body = body.push(title(self.note, 15)); }
-        column![panel(body)]
+        if let Some(sample) = &self.sample {
+            let mut line = row![action(if self.show_address { "隐藏样例地址" } else { "显示样例地址" },
+                Tone::Panel, send(Event::ToggleAddress))].align_y(Alignment::Center).spacing(12);
+            if self.show_address { line = line.push(title(sample.address.to_string(), 15)); }
+            body = body.push(line);
+        }
+        let mut page = column![panel(body)].spacing(16);
+        if !capture {
+            page = page.push(panel(column![
+                row![column![title("普通功能", 16), caption("测试前可核对当前策略和匹配规则。")]
+                    .spacing(4).width(Length::Fill),
+                    action("路由策略", Tone::Panel, Some(Message::Page(Page::Routing))),
+                    action("规则列表", Tone::Panel, Some(Message::Page(Page::Rules)))].spacing(8).align_y(Alignment::Center),
+                ui::rule(),
+                row![column![title("增强功能", 16), caption("检查接管范围和 DNS 返回方式，不会自动启用。")]
+                    .spacing(4).width(Length::Fill),
+                    action("接管与覆写", Tone::Panel, Some(Message::Page(Page::Settings))),
+                    action("解析统计", Tone::Panel, Some(Message::Page(Page::Dns)))].spacing(8).align_y(Alignment::Center),
+            ]));
+        }
+        page
     }
 }
 

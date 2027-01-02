@@ -20,6 +20,8 @@ mod feeds;
 mod private_file;
 #[path = "dns_lab.rs"]
 mod dns_lab;
+#[path = "tun_capture.rs"]
+mod tun_capture;
 #[path = "node_conversion.rs"]
 mod conversion;
 pub(crate) use conversion::convert_nodes;
@@ -57,6 +59,8 @@ enum Page {
     Subscriptions,
     Nodes,
     Speed,
+    Tests,
+    Capture,
     Diagnostics,
 }
 
@@ -577,6 +581,7 @@ enum Message {
     Feeds(feeds::Event),
     Convert(conversion::Event),
     DnsLab(dns_lab::Event),
+    TunCapture(tun_capture::Event),
     Health(health::Event),
     SwitchOverrides,
     PreviewOverride,
@@ -927,6 +932,7 @@ struct Dashboard {
     dns_note: &'static str,
     query: DnsQuery,
     dns_lab: Option<dns_lab::Form>,
+    tun_capture: tun_capture::Form,
     pins: Pins,
     pin_confirm: Option<PinEdit>,
     pin_note: &'static str,
@@ -1038,6 +1044,7 @@ pub fn run(
                 dns_note: "",
                 query: DnsQuery::default(),
                 dns_lab: None,
+                tun_capture: tun_capture::Form::default(),
                 pin_note: if pins.blocked() { pins::INVALID } else { "" },
                 pins,
                 pin_confirm: None,
@@ -1256,6 +1263,7 @@ impl Dashboard {
     }
 
     fn stop_tun(&mut self, target: AfterTun) {
+        self.tun_capture = tun_capture::Form::default();
         self.expire_requests();
         self.tun_confirm = false;
         if let Some(pending) = self.pending_mode.take() { self.mode_note = pending.failed(); }
@@ -1438,6 +1446,9 @@ impl Dashboard {
         self.publish_tray();
         if !self.available(self.page) { jobs.push(self.update(Message::Page(self.page))); }
         if let Some(task) = self.refresh_due_feed() { jobs.push(task); }
+        if self.page == Page::Capture && self.dns_lab.is_none() {
+            jobs.push(self.capture_event(tun_capture::Event::Poll));
+        }
         Task::batch(jobs)
     }
     fn publish_tray(&self) {
@@ -1832,6 +1843,7 @@ impl Dashboard {
                 self.disconnect_confirm = false;
                 self.conversion = None;
                 self.dns_lab = None;
+                self.tun_capture = tun_capture::Form::default();
                 self.fallback = !self.available(destination) || (destination == Page::Subscriptions
                     && !self.feeds.open && !self.can_choose_file());
                 let destination = if self.fallback { Page::Status } else { destination };
@@ -1862,6 +1874,8 @@ impl Dashboard {
                 }
                 self.page = page;
                 let work = match destination {
+                    Page::Tests => { self.dns_lab = Some(dns_lab::Form::default()); Task::none() }
+                    Page::Capture => self.capture_event(tun_capture::Event::Read),
                     Page::Settings if !self.service_busy => self.update(Message::Service(service::Action::Status)),
                     Page::Subscriptions if !self.feeds.open => self.feed_event(feeds::Event::Open),
                     Page::Profile if self.feeds.open => self.feed_event(feeds::Event::Close),
@@ -1872,11 +1886,11 @@ impl Dashboard {
             Message::Certificate(event) => return self.certificate.update(event, matches!(self.page, Page::Settings | Page::Mitm)),
             Message::Requests(event) if self.page == Page::Connections => self.request_event(event),
             Message::Convert(event) if self.page == Page::Profile => return self.conversion_event(event),
-            Message::DnsLab(dns_lab::Event::Open) if self.page == Page::Dns && self.dns_lab.is_none() => {
-                self.dns_lab = Some(dns_lab::Form::default());
-                return hub::top();
-            }
-            Message::DnsLab(event) if self.page == Page::Dns => {
+            Message::TunCapture(event) => return self.capture_event(event),
+            Message::DnsLab(event) if matches!(self.page, Page::Tests | Page::Capture) => {
+                if matches!(&event, dns_lab::Event::Run { capture } if *capture != (self.page == Page::Capture)) {
+                    return Task::none();
+                }
                 if let Some(form) = &mut self.dns_lab { return form.update(event); }
             }
             Message::Feeds(event) => {
@@ -2082,6 +2096,7 @@ impl Dashboard {
                     Ok(session) => {
                         self.query.invalidate();
                         self.expire_requests();
+                        self.tun_capture = tun_capture::Form::default();
                         self.tun = Some(session);
                         self.reservation = Some(owner);
                         self.trace.clear();
@@ -2953,6 +2968,7 @@ impl Dashboard {
             }
             Message::CancelTakeover if self.disconnect_confirm => self.disconnect_confirm = false,
             Message::CancelTakeover if self.dns_lab.is_some() => return self.update(Message::DnsLab(dns_lab::Event::Clear)),
+            Message::CancelTakeover if self.page == Page::Capture => return self.capture_event(tun_capture::Event::Cancel),
             Message::CancelTakeover if self.proxy_confirm || self.tun_confirm => self.cancel_takeover(),
             Message::CancelTakeover if self.conversion.is_some() => return self.conversion_event(conversion::Event::Cancel),
             Message::ProxyReadback(check, matches) if self.proxy_check.as_ref().is_some_and(|pending| Arc::ptr_eq(pending, &check)) => {
@@ -2967,6 +2983,7 @@ impl Dashboard {
             Message::Quit => {
                 self.conversion = None;
                 self.dns_lab = None;
+                self.tun_capture = tun_capture::Form::default();
                 self.proxy_confirm = false;
                 self.tun_confirm = false;
                 self.drop_system_proxy(false);

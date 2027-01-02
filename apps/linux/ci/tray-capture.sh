@@ -96,11 +96,11 @@ find_tray() {
 }
 find_tray
 # Click the desktop Settings rail entry and verify its distinctive content in pixels.
-# Default profile: 13 destinations, no active rewrite or MITM session.
-# Brand (75), four groups (129 each), separator (5) and half of Settings (20).
-rail=13
+# Default profile: 15 destinations, no active rewrite or MITM session.
+# Brand, 14 preceding entries in five sections, then the Settings centre.
+rail=15
 height=$(xdotool getwindowgeometry --shell "$window" | sed -n 's/^HEIGHT=//p')
-y=$((75 + 4*129 + 5 + 20))
+y=$((75 + (rail-1)*40 + 5*9 + 5 + 20))
 text=''
 for attempt in {1..12}; do
   xdotool mousemove --window "$window" 58 "$y" click 1
