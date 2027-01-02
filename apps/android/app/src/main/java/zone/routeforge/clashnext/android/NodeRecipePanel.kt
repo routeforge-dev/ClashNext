@@ -62,8 +62,9 @@ internal sealed class RecipePage(val title: String) {
             Action("返回节点转换", Modifier.fillMaxWidth()) { navigate(null) }
         }
         RecipePage.Choose -> {
-            for (op in NodeOperation.entries) {
-                Action(op.title, Modifier.fillMaxWidth()) { navigate(RecipePage.Edit(lists.steps.size, NodeStep(op))) }
+            NodeChoices(NodeOperation.entries.size) { index, modifier ->
+                val op = NodeOperation.entries[index]
+                Action(op.title, modifier) { navigate(RecipePage.Edit(lists.steps.size, NodeStep(op))) }
             }
             Action("取消添加", Modifier.fillMaxWidth()) { navigate(RecipePage.Steps) }
         }
@@ -120,8 +121,12 @@ internal sealed class RecipePage(val title: String) {
 
 @Composable private fun StepFields(step: NodeStep, change: (NodeStep) -> Unit) {
     if (step.op.conditional) {
-        Reading("至少设置一个条件。节点须满足所有已填条件，协议匹配任一标记即可。预览时校验正则。")
+        Reading("至少设置一个条件。节点须满足所有已填条件，协议和地区各匹配所选一项即可。预览时校验正则。")
         RecipeField("名称正则表达式", step.pattern) { change(step.copy(pattern = it)) }
+        RecipeField("地区代码（逗号分隔）", step.regions) { change(step.copy(regions = it)) }
+        Reading("只匹配名称中唯一的地区提示，不代表实测出口。可选代码不区分大小写：${nodeRegions.joinToString()}。")
+        BooleanChoice("端点格式有效", step.endpointValid) { change(step.copy(endpointValid = it)) }
+        Reading("只检查地址和端口的格式，不联网测试能否连接。")
         RecipeField("协议标记，如 SS, SOCKS5", step.protocols) { change(step.copy(protocols = it)) }
         RecipeField("最小端口（含）", step.minPort, numeric = true) { change(step.copy(minPort = it)) }
         RecipeField("最大端口（含）", step.maxPort, numeric = true) { change(step.copy(maxPort = it)) }
@@ -137,6 +142,14 @@ internal sealed class RecipePage(val title: String) {
             Reading("对匹配节点至少修改一项。")
             BooleanChoice("设置 UDP", step.setUdp, setting = true) { change(step.copy(setUdp = it)) }
             BooleanChoice("设置 TFO", step.setTfo, setting = true) { change(step.copy(setTfo = it)) }
+        }
+        NodeOperation.Flag -> {
+            Reading("仅当名称指向一个地区时处理。添加时不重复，移除时只去掉开头的旗帜。地区不代表实测出口。")
+            Segments(listOf("添加旗帜", "移除旗帜"), if (step.remove) 1 else 0) { change(step.copy(remove = it == 1)) }
+        }
+        NodeOperation.Deduplicate -> {
+            Reading("只合并名称不同、其余配置完全相同的节点。凭据、TLS 或依赖不同的节点都会保留。")
+            Segments(listOf("保留首个", "保留末个"), if (step.keepLast) 1 else 0) { change(step.copy(keepLast = it == 1)) }
         }
         NodeOperation.Sort -> {
             Text("排序字段", fontWeight = FontWeight.Bold)

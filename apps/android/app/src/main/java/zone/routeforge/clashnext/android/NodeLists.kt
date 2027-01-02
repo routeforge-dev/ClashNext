@@ -27,9 +27,9 @@ internal enum class NodeFormat(val wire: String, val label: String) {
     Mihomo("mihomo", "Clash.Meta / Mihomo"), Json("json", "JSON"), V2ray("v2ray", "V2Ray / Base64");
 
     companion object {
-        val sources = listOf(Links, Clash, Surge, SingBox, Auto)
+        val sources = listOf(Links, Clash, Surge, SingBox, Auto, Qx, Loon)
         val primary = listOf(Clash, SingBox, Links, Surge)
-        val additional = entries.filterNot { it in sources }
+        val additional = entries.filterNot { it == Auto || it in primary }
     }
 }
 

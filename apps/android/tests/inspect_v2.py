@@ -1030,7 +1030,22 @@ def conversion_button(node, label, enabled=True):
     return min(right - left, bottom - top) >= 48 * 2.25
 
 
-def exercise_node_conversion():
+def conversion_selected(label):
+    # Selected Compose radios may omit their click action. Check the full-size,
+    # enabled selection itself rather than tapping the selected item again.
+    def matches(n):
+        if n.get('package') != fixture.PACKAGE or n.get('enabled') != 'true':
+            return False
+        if n.get('checked') != 'true' and n.get('selected') != 'true':
+            return False
+        if not any(fixture.label(child) == label for child in n.iter('node')):
+            return False
+        left, top, right, bottom = map(int, re.findall(r'\d+', n.get('bounds')))
+        return min(right - left, bottom - top) >= 48 * 2.25
+    fixture.wait(matches, 'reviewed document selection: ' + label, scroll=True)
+
+
+def exercise_node_conversion(dark=False):
     button = conversion_button
 
     def empty_form():
@@ -1042,19 +1057,25 @@ def exercise_node_conversion():
     # Capture the entry before any address is entered. The dialog itself is
     # FLAG_SECURE: inspect its controls without saving the window or its tree.
     entry = fixture.wait(lambda n: button(n, '节点转换'), 'node conversion entry', scroll=True)
-    (SYSTEM_CONTROLS / 'node-conversion-entry.png').write_bytes(
+    shot = 'node-conversion-entry-dark.png' if dark else 'node-conversion-entry.png'
+    (SYSTEM_CONTROLS / shot).write_bytes(
         subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
     fixture.tap(entry)
     fixture.app('来源格式')
     form = empty_form()
-    if not {'URI 列表（含 Base64）', 'Clash', 'Surge 列表', 'sing-box', '逐文件自动识别'} <= {fixture.label(n) for n in form}:
+    sources = {'URI 列表（含 Base64）', 'Clash', 'Surge 列表', 'sing-box', '逐文件自动识别', 'Quantumult X', 'Loon'}
+    if not sources <= {fixture.label(n) for n in form}:
         raise RuntimeError('Missing node conversion source formats')
-    fixture.click('逐文件自动识别')
+    conversion_selected('URI 列表（含 Base64）')
+    for source in ('Quantumult X', 'Loon', '逐文件自动识别'):
+        fixture.tap(fixture.wait(lambda n: button(n, source), 'node source: ' + source))
+        conversion_selected(source)
     fixture.app('添加列表文件', scroll=True)
     if not any(button(n, '添加列表文件') for n in empty_form()):
         raise RuntimeError('Missing enabled node list picker')
     fixture.app('目标格式', scroll=True)
-    fixture.click('URI 列表', scroll=True)
+    fixture.tap(fixture.wait(lambda n: button(n, 'URI 列表'), 'URI target', scroll=True))
+    conversion_selected('URI 列表')
 
     def recipe_action(label):
         # Only tap a full-size visible action in the current secure page, never stale coordinates.
@@ -1065,6 +1086,12 @@ def exercise_node_conversion():
     recipe_action('本机保存与载入')
     recipe_action('返回处理链')
     recipe_action('添加步骤')
+    fixture.app('选择操作')
+    menu = fixture.tree()
+    for label in ('保留匹配节点', '移除匹配节点', '添加前缀', '添加后缀', '替换名称', '优先排列', '排序',
+                  '设置 UDP / TFO', '地区旗帜', '按配置去重', '取消添加'):
+        if not any(button(n, label) for n in menu):
+            raise RuntimeError('Missing or clipped node recipe operation: ' + label)
     recipe_action('排序')
     fixture.click('降序')
     recipe_action('完成步骤')
@@ -1072,6 +1099,41 @@ def exercise_node_conversion():
     recipe_action('停用处理链')
     recipe_action('启用处理链')
     recipe_action('第 1 步 / 排序 / 编辑')
+    conversion_selected('降序')
+    recipe_action('放弃修改')
+    for number, operation, initial, alternate in ((2, '地区旗帜', '添加旗帜', '移除旗帜'),
+                                                (3, '按配置去重', '保留首个', '保留末个')):
+        recipe_action('添加步骤')
+        recipe_action(operation)
+        conversion_selected(initial)
+        recipe_action(alternate)
+        conversion_selected(alternate)
+        recipe_action('完成步骤')
+        fixture.app(f'步骤 {number} / 32')
+        recipe_action(f'第 {number} 步 / {operation} / 编辑')
+        conversion_selected(alternate)
+        recipe_action('放弃修改')
+    recipe_action('添加步骤')
+    recipe_action('保留匹配节点')
+    fixture.app('不代表实测出口')
+    conversion_selected('端点格式有效 / 不限')
+    recipe_action('端点格式有效 / 否')
+    conversion_selected('端点格式有效 / 否')
+    fields = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE and
+              n.get('class') == 'android.widget.EditText']
+    if len(fields) < 2:
+        raise RuntimeError('Region condition input missing')
+    fixture.tap(fields[1])
+    fixture.wait(lambda n: n.get('class') == 'android.widget.EditText' and n.get('package') == fixture.PACKAGE
+                 and n.get('focused') == 'true', 'region input focus')
+    fixture.adb('shell', 'input', 'text', 'hk,JP')
+    fixture.app('hk,JP')
+    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
+    recipe_action('完成步骤')
+    fixture.app('步骤 4 / 32')
+    recipe_action('第 4 步 / 保留匹配节点 / 编辑')
+    fixture.app('hk,JP')
+    conversion_selected('端点格式有效 / 否')
     recipe_action('放弃修改')
     recipe_action('清空处理链')
     fixture.app('步骤 0 / 32')
@@ -1082,6 +1144,8 @@ def exercise_node_conversion():
         raise RuntimeError('Empty node conversion must show a disabled preview button')
     fixture.tap(close)
     fixture.app('管理订阅')
+    theme = 'dark 360dp' if dark else 'light'
+    print(f'Node filters UI / {theme}: manual sources, automatic detection, ten actions and retained choices verified', flush=True)
     print('Node recipe UI: secure editor, library, step controls, disable, edit, clear and return verified', flush=True)
     print('Node conversion UI: source formats, enabled picker, target format, disabled empty preview, no export and close verified', flush=True)
 
@@ -1091,19 +1155,7 @@ def exercise_reviewed_documents():
     def action(label):
         return fixture.wait(lambda n: conversion_button(n, label), 'reviewed document action: ' + label, scroll=True)
 
-    # A selected Compose RadioButton has no click action. Check the active
-    # choice as a full-size, enabled radio, and tap only the alternate choice.
-    def selected(label):
-        def matches(n):
-            if n.get('package') != fixture.PACKAGE or n.get('enabled') != 'true':
-                return False
-            if n.get('checked') != 'true' and n.get('selected') != 'true':
-                return False
-            if not any(fixture.label(child) == label for child in n.iter('node')):
-                return False
-            left, top, right, bottom = map(int, re.findall(r'\d+', n.get('bounds')))
-            return min(right - left, bottom - top) >= 48 * 2.25
-        fixture.wait(matches, 'reviewed document selection: ' + label, scroll=True)
+    selected = conversion_selected
 
     def choose(label, sample):
         action(label)
@@ -2012,6 +2064,16 @@ def exercise_empty_home():
             raise RuntimeError('An empty profile must not enable the connection action')
         capture('home-empty-' + theme, dark, output=SYSTEM_CONTROLS)
         exercise_feature_groups(theme, dark)
+        if dark:
+            # Keep the 360 dpi touch-size checks and use a 360 dp wide viewport.
+            try:
+                adb('shell', 'wm', 'size', '810x2160')
+                fixture.click('配置')
+                exercise_node_conversion(dark=True)
+                fixture.click('首页')
+                fixture.app('便携终端')
+            finally:
+                adb('shell', 'wm', 'size', '1080x2400')
     exercise_dns_lab()
     try:
         adb('shell', 'wm', 'density', '320')
@@ -2060,7 +2122,8 @@ def main():
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     from android_preference_return import receive
     receive(notes, fixture.PACKAGE)
-    for marker in ('node search:', 'node lists:', 'DNS lab JNI:', 'private requests:', 'request reasons:', 'subscription recovery:',
+    for marker in ('node search:', 'node lists:', 'node recipes:', 'node filters JNI:', 'DNS lab JNI:',
+                   'private requests:', 'request reasons:', 'subscription recovery:',
                    'profile sync review:', 'profile documents:', 'reviewed documents:', 'session probes:',
                    'network controls JNI:', 'automatic groups UI:',
                    'profile export:', 'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
