@@ -22,9 +22,11 @@ LOOPBACK = "127.0.0.1"
 TIMEOUT = 15.0
 F1 = b"\x1bOP"  # SS3, supported by xterm and ConPTY
 F11 = b"\x1b[23~"
+NETWORK = b"\x05"  # Ctrl+E
 
 
-def serve_tagged_socks5(listener: socket.socket, tag: bytes, stop_event: threading.Event) -> None:
+def serve_tagged_socks5(listener: socket.socket, tag: bytes, stop_event: threading.Event,
+                        session_probe: threading.Event) -> None:
     listener.settimeout(0.2)
     while not stop_event.is_set():
         try:
@@ -67,6 +69,10 @@ def serve_tagged_socks5(listener: socket.socket, tag: bytes, stop_event: threadi
                                 line = b + request.readline(512)
                                 while request.readline(512) not in (b'', b'\r\n'):
                                     pass
+                                if line.startswith(b'GET /session-private '):
+                                    session_probe.set()
+                                    sock.sendall(b'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n')
+                                    return
                                 if line.startswith(b'GET /ok '):
                                     sock.sendall(b'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n')
                                 elif line.startswith(b'GET /wait '):
@@ -504,6 +510,141 @@ def check_ink(screen, expected, labels, *, graphite=False):
         assert len(set(seen.values())) > 1, seen
 
 
+def check_network(cn, subcmd, endpoint, secret, source, settings, session_probe):
+    """Real session, real loopback HTTP and SOCKS. Never log the transcript or response."""
+    def request(body, *, fault=False, reload=False):
+        conn = http.client.HTTPConnection(LOOPBACK, int(endpoint.rsplit(":", 1)[1]), timeout=TIMEOUT)
+        try:
+            path = "/configs" if reload else "/v2/kill-switch" if fault else "/v2/network-controls"
+            conn.request("PUT" if fault or reload else "POST", path, json.dumps(body),
+                         {"Authorization": "Bearer " + secret, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            if reload:
+                assert response.status == 204, "loopback profile reload failed"
+                return
+            assert response.status == 200, "network control unavailable"
+            return json.load(response)
+        finally:
+            conn.close()
+
+    def status():
+        return request({"op": "status"})
+
+    args = ["--http-controller", endpoint, "--secret", secret]
+    initial = status()
+    assert initial["dns_enabled"] and initial["dns_mode"] == "fake-ip" and initial["sniff_enabled"]
+    assert not initial["kill_switch"] and not initial["health_probes"]
+    session_probe.clear()
+    original = source.read_bytes()
+    panel = spawn_pty([cn, subcmd, *args, "--profile", str(source), "--settings-file", str(settings)], cols=80, rows=24)
+
+    def see(label):
+        return wait_screen(panel, label, 80, 24, private=True)
+
+    def press(key, label):
+        panel.send(key)
+        return see(label)
+
+    try:
+        see("Ctrl+E 网络增强")
+        press(NETWORK, "当前 DNS │ Fake-IP")
+        see("嗅探 │ 已启用")
+        see("继承配置 Fake-IP")
+        see("继承配置 未启用 │ 待重启")
+        see("非系统防火墙")
+        press(b"k", "确认启用故障阻断")
+        press(b"\x1b", "已取消操作")
+        assert status()["revision"] == initial["revision"] and not session_probe.is_set()
+        # Change the grant while the real UI is showing the old review.
+        press(b"k", "确认启用故障阻断")
+        external = request({"op": "arm", "revision": initial["revision"]})
+        press(b"y", "连接或状态已变化")
+        assert status()["revision"] == external["revision"]
+        see("故障阻断待命")
+        request({"action": "trip"}, fault=True)
+        press(b"r", "内核已阻断")
+        press(b"k", "确认解除阻断并保留待命")
+        press(b"y", "故障阻断待命")
+        reset = status()
+        assert reset["kill_switch"] and not reset["kill_switch_tripped"]
+        press(b"k", "确认关闭故障阻断")
+        press(b"y", "故障阻断关闭")
+        assert not status()["kill_switch"]
+        press(b"k", "确认启用故障阻断")
+        press(b"y", "故障阻断待命")
+        assert status()["kill_switch"]
+        press(b"k", "确认关闭故障阻断")
+        press(b"y", "故障阻断关闭")
+
+        for number, choice, setting, value, label in [
+            (b"1", b"d", "dns.enable", False, "已保存 未启用 │ 待重启"),
+            (b"2", b"r", "dns.enhanced-mode", "redir-host", "已保存 Redir-Host │ 待重启"),
+            (b"3", b"e", "sniffer.enable", True, "已保存 已启用"),
+        ]:
+            press(number, "恢复继承")
+            press(choice, "保存覆写")
+            press(b"\x1b", "已取消操作")
+            assert json.loads(settings.read_text(encoding="utf-8")) == {}
+            press(number, "恢复继承")
+            press(choice, "保存覆写")
+            press(b"y", "已保存，当前连接未更改")
+            see(label)
+            assert json.loads(settings.read_text(encoding="utf-8")) == {setting: value}
+            assert status()["dns_mode"] == "fake-ip" and source.read_bytes() == original
+            press(number, "恢复继承")
+            press(b"i", "恢复继承 │")
+            press(b"y", "已保存，当前连接未更改")
+            assert json.loads(settings.read_text(encoding="utf-8")) == {}
+
+        press(b"a", "确认授权启动自动组测速")
+        see("访问配置地址，每轮结束后等待 300 秒")
+        see("断开后授权失效")
+        press(b"\x1b", "已取消操作")
+        assert not session_probe.is_set() and not status()["health_probes"]
+        press(b"a", "确认授权启动自动组测速")
+        press(b"y", "自动组测速 │ 已启用")
+        assert session_probe.wait(TIMEOUT) and status()["health_probes"]
+        press(b"\x1b[21~", "DNS CACHE")
+        press(b"\x1b", "已取消清空 DNS 缓存")
+        press(F11, "a 自动组测速")
+        press(b"a", "自动组测速 │ 已启用")
+        press(b"a", "确认停止自动组测速")
+        press(b"y", "自动组测速 │ 未启用")
+        assert not status()["health_probes"]
+        session_probe.clear()
+        press(b"a", "确认授权启动自动组测速")
+        press(b"y", "自动组测速 │ 已启用")
+        assert session_probe.wait(TIMEOUT)
+        press(b"\x1b", "a 自动组测速")
+        press(b"\x1b", "Ctrl+E 网络增强")
+        press(NETWORK, "自动组测速 │ 已启用")
+        press(b"a", "确认停止自动组测速")
+        press(b"y", "自动组测速 │ 未启用")
+        final = status()
+        assert not final["health_probes"] and not final["kill_switch"]
+        # Swapping the actual active policy must revoke approval. A subsequent
+        # profile without automatic groups must not report successful startup.
+        press(b"a", "确认授权启动自动组测速")
+        press(b"y", "自动组测速 │ 已启用")
+        before = status()
+        manual = "\n".join(line for line in original.decode().splitlines() if "session-private" not in line)
+        request({"payload": manual}, reload=True)
+        revoked = status()
+        assert not revoked["health_probes"] and revoked["revision"] != before["revision"]
+        see("自动组测速 │ 未启用")
+        press(b"a", "确认授权启动自动组测速")
+        press(b"y", "请检查自动组")
+        assert not status()["health_probes"]
+        request({}, reload=True)
+        assert not status()["health_probes"]
+        transcript = panel.output_text()
+        assert secret not in transcript and "session-private" not in transcript
+        assert not re.search(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}|[0-9a-f]{64}", transcript, re.I)
+    finally:
+        panel.close()
+    print(f"{subcmd} Ctrl+E: live DNS, sniff overrides, stale review, guard reset, F10 and F11 session start/stop, reload revocation and ineligible group verified", flush=True)
+
+
 def main() -> None:
     cn = os.environ["CLASHNEXT_TEST_CN"]
     stop_event = threading.Event()
@@ -518,8 +659,9 @@ def main() -> None:
             s.listen(8)
         s1_port = s1_sock.getsockname()[1]
         s2_port = s2_sock.getsockname()[1]
-        threading.Thread(target=serve_tagged_socks5, args=(s1_sock, b"S1:", stop_event), daemon=True).start()
-        threading.Thread(target=serve_tagged_socks5, args=(s2_sock, b"S2:", stop_event), daemon=True).start()
+        session_probe = threading.Event()
+        threading.Thread(target=serve_tagged_socks5, args=(s1_sock, b"S1:", stop_event, session_probe), daemon=True).start()
+        threading.Thread(target=serve_tagged_socks5, args=(s2_sock, b"S2:", stop_event, session_probe), daemon=True).start()
 
         # Exercise a mixed-width name on the same live proxy used for the switch.
         first_name = "s1-alpha-" + "节点" * 5
@@ -789,6 +931,15 @@ rules:
                 print(f"{subcmd} F11 tests: path, rules, offline Redir-Host and Fake-IP without capture; "
                       "F1 capture: control denied, sample consent, cancel, no-clobber, RAW 101 readback, clear and privacy passed", flush=True)
 
+            # Mode persistence alone must not disclose network preferences.
+            conn = http.client.HTTPConnection(LOOPBACK, int(ready["http_controller"].rsplit(":", 1)[1]), timeout=TIMEOUT)
+            try:
+                conn.request("GET", "/v2/settings", headers={"Authorization": "Bearer " + secret})
+                response = conn.getresponse()
+                assert response.status == 200 and "network_settings" not in json.load(response)
+            finally:
+                conn.close()
+
             # The ordinary fixture has no DNS policy. Neither the control socket
             # nor an authenticated but inactive resolver may open a clear review.
             for subcmd in ("cui", "tui"):
@@ -802,6 +953,13 @@ rules:
                         panel.send(b"\x1b[21~")
                         wait_screen(panel, message)
                         assert "DNS CACHE" not in panel.output_text() and secret not in panel.output_text()
+                        panel.send(NETWORK)
+                        wait_screen(panel, "需认证 HTTP 连接及 --allow-network-control", private=True)
+                        wait_screen(panel, "当前 DNS │ 未启用", private=True)
+                        panel.send(b"kyay")
+                        panel.send(b"\x1b")
+                        wait_screen(panel, "Ctrl+E 网络增强", private=True)
+                        assert "[y] 确认" not in panel.output_text() and secret not in panel.output_text()
                     finally:
                         panel.close()
 
@@ -811,8 +969,13 @@ rules:
             dns_file.write_text(
                 "dns: {enable: true, listen: '127.0.0.1:0', enhanced-mode: fake-ip, "
                 "fake-ip-range: 198.18.9.0/24, nameserver: ['127.0.0.1'], direct-nameserver: ['127.0.0.1']}\n"
-                + profile.read_text(encoding="utf-8"), encoding="utf-8")
+                + profile.read_text(encoding="utf-8").replace("\nrules:",
+                    "\n  - {name: Session, type: url-test, proxies: [s2-bravo], url: 'http://127.0.0.1/session-private', interval: 60}\nrules:"),
+                encoding="utf-8")
+            network_settings = Path(tmp) / "network.json"
+            network_settings.write_text("{}", encoding="utf-8")
             dns_daemon = subprocess.Popen([cn, "proxy", "serve", "--sandbox-loopback", "--enable-dns", "--allow-tun-capture",
+                "--allow-network-control", "--sniff", "--persist-mode", "--settings-file", str(network_settings),
                 "--http-controller", f"{LOOPBACK}:0", "--controller-secret", secret, "--profile", str(dns_file)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=flags)
             try:
@@ -820,6 +983,8 @@ rules:
                 threading.Thread(target=lambda: dns_q.put(dns_daemon.stdout.readline()), daemon=True).start()
                 dns_ready = json.loads(dns_q.get(timeout=TIMEOUT))
                 endpoint_args = ["--http-controller", dns_ready["http_controller"], "--secret", secret]
+                for subcmd in ("cui", "tui"):
+                    check_network(cn, subcmd, dns_ready["http_controller"], secret, dns_file, network_settings, session_probe)
                 # No controller grant vs. explicit grant on a Mixed-only host. Never
                 # record the authenticated session or include its transcript on failure.
                 for subcmd in ("cui", "tui"):
@@ -1437,6 +1602,7 @@ rules:
                 assert raw["proxy_listening"] and raw["kill_switch"] is enabled and raw["kill_switch_tripped"] is tripped
                 plain = subprocess.check_output(status, timeout=TIMEOUT).decode()
                 assert label in plain and "仅此内核" in plain and "\x1b" not in plain
+                assert "当前 DNS │ 未启用" in plain and "自动组测速 │ 未启用" in plain
                 if tripped:
                     assert "含直连" in plain and "通过控制器重置" in plain
 

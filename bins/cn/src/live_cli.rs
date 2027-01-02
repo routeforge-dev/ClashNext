@@ -1606,6 +1606,42 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
     Ok(None)
 }
 
+pub(crate) fn dns_mode_label(enabled: Option<bool>, mode: Option<&str>) -> &'static str {
+    match (enabled, mode) {
+        (Some(false), _) => "未启用",
+        (Some(true), Some("fake-ip")) => "Fake-IP",
+        (Some(true), Some("redir-host")) => "Redir-Host",
+        _ => "未确认",
+    }
+}
+
+pub(crate) fn enabled_label(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => "已启用",
+        Some(false) => "未启用",
+        None => "未确认",
+    }
+}
+
+pub(crate) fn setting_label(key: &str, value: &Value) -> &'static str {
+    if key == "dns.enhanced-mode" { dns_mode_label(Some(true), value.as_str()) }
+    else { enabled_label(value.as_bool()) }
+}
+
+pub(crate) fn saved_network_label(settings: &Value, key: &str, current: &str) -> String {
+    let setting = &settings[key];
+    let source = match setting["source"].as_str() {
+        Some("local") => "已保存",
+        Some("global") => "继承全局",
+        Some("inherited") => "继承配置",
+        _ => return "未确认".into(),
+    };
+    let label = setting_label(key, &setting["value"]);
+    let pending = current != "未确认" && label != current &&
+        !(key == "dns.enhanced-mode" && current == "未启用");
+    format!("{source} {label}{}", if pending { " │ 待重启" } else { "" })
+}
+
 fn runtime_guard(snapshot: &Value) -> RuntimeGuard {
     let takeover = &snapshot["takeover"];
     RuntimeGuard::from_flags(takeover["kill_switch"].as_bool(), takeover["kill_switch_tripped"].as_bool())
@@ -1645,11 +1681,14 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
     } else {
         "off"
     };
-    let dns_desc = if takeover["dns_enabled"] == true {
-        "enabled"
-    } else {
-        "off"
+    let dns_desc = match takeover["dns_enabled"].as_bool() {
+        Some(true) => "enabled",
+        Some(false) => "off",
+        None => "unknown",
     };
+    let dns = dns_mode_label(takeover["dns_enabled"].as_bool(), takeover["dns_mode"].as_str());
+    let sniff = enabled_label(takeover["sniff_enabled"].as_bool());
+    let probes = enabled_label(snap["capabilities"]["health_probes"].as_bool());
     let fake_desc = if let Some(pool) = takeover["fake_ip_pool"].as_object() {
         format!(
             "v4 {}/{} | v6 {}/{}",
@@ -1705,6 +1744,13 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
         theme.label(TitleInk::Dns, "Fake-IP Pool:"),
         metric(&fake_desc)
     ));
+    buf.push_str(&format!("  当前 DNS │ {dns}   嗅探 │ {sniff}   自动组测速 │ {probes}\n"));
+    if let Some(settings) = client.network_settings() {
+        buf.push_str(&format!("  下次启动 │ DNS {}   模式 {}   嗅探 {}\n",
+            saved_network_label(&settings, "dns.enable", enabled_label(takeover["dns_enabled"].as_bool())),
+            saved_network_label(&settings, "dns.enhanced-mode", dns),
+            saved_network_label(&settings, "sniffer.enable", sniff)));
+    }
     let guard = runtime_guard(&snap);
     let scope = if guard == RuntimeGuard::Blocked {
         "仅此内核，含直连；核对故障后通过控制器重置"
@@ -1883,11 +1929,108 @@ pub(crate) fn authenticated_http_request(
 fn settings_controller(client: &LiveClient) -> Result<(SocketAddr, &str), String> {
     match client {
         LiveClient::HttpController { addr, secret: Some(secret) }
-            if valid_controller_secret(secret) =>
+            if addr.ip().is_loopback() && addr.port() != 0 && valid_controller_secret(secret) =>
         {
             Ok((*addr, secret))
         }
         _ => Err("mode settings require --http-controller and a non-empty --secret".into()),
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct NetworkState {
+    pub(crate) revision: String,
+    pub(crate) guard: RuntimeGuard,
+    pub(crate) health_probes: bool,
+    pub(crate) dns_enabled: bool,
+    pub(crate) dns_mode: Option<&'static str>,
+    pub(crate) sniff_enabled: bool,
+}
+
+const INVALID_NETWORK: &str = "网络状态未确认，请刷新";
+const DENIED_NETWORK: &str = "需认证 HTTP 连接及 --allow-network-control";
+const STALE_NETWORK: &str = "连接或状态已变化，请重新确认";
+
+fn network_revision(token: &str) -> bool {
+    token.len() == 36 && token.bytes().enumerate().all(|(i, b)| {
+        if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() }
+    }) && token.bytes().any(|b| b != b'-' && b != b'0')
+}
+
+fn network_reply(code: u16, mut body: Value) -> Result<NetworkState, &'static str> {
+    match (code, body["status"].as_str()) {
+        (200, Some("ok")) => (),
+        (401 | 403, _) => return Err(DENIED_NETWORK),
+        (_, Some("conflict")) => return Err(STALE_NETWORK),
+        (_, Some("ineligible")) => return Err("请检查自动组、测速地址和阻断状态"),
+        (_, Some("unavailable")) => return Err("当前连接不可用，请刷新"),
+        _ => return Err(INVALID_NETWORK),
+    }
+    let Some(Value::String(revision)) = body.get_mut("revision").map(Value::take) else { return Err(INVALID_NETWORK) };
+    let guard = RuntimeGuard::from_flags(body["kill_switch"].as_bool(), body["kill_switch_tripped"].as_bool());
+    let health_probes = body["health_probes"].as_bool().ok_or(INVALID_NETWORK)?;
+    let dns_enabled = body["dns_enabled"].as_bool().ok_or(INVALID_NETWORK)?;
+    let sniff_enabled = body["sniff_enabled"].as_bool().ok_or(INVALID_NETWORK)?;
+    let dns_mode = match body.get("dns_mode") {
+        Some(Value::Null) => None,
+        Some(Value::String(mode)) if mode == "fake-ip" => Some("fake-ip"),
+        Some(Value::String(mode)) if mode == "redir-host" => Some("redir-host"),
+        _ => return Err(INVALID_NETWORK),
+    };
+    if !network_revision(&revision) || guard == RuntimeGuard::Unknown || (guard == RuntimeGuard::Blocked && health_probes) {
+        return Err(INVALID_NETWORK);
+    }
+    Ok(NetworkState { revision, guard, health_probes, dns_enabled, dns_mode, sniff_enabled })
+}
+
+async fn network_request(addr: SocketAddr, secret: &str, body: &Value) -> Result<NetworkState, &'static str> {
+    let (code, reply) = LiveClient::http_call(addr, Some(secret), "POST", "/v2/network-controls", Some(body), DEFAULT_CTRL_TIMEOUT)
+        .await.map_err(|_| INVALID_NETWORK)?;
+    network_reply(code, reply)
+}
+
+impl LiveClient {
+    pub(crate) fn network_controls(&self, op: &str, revision: Option<&str>) -> Result<NetworkState, &'static str> {
+        let (addr, secret) = settings_controller(self).map_err(|_| DENIED_NETWORK)?;
+        let body = match (op, revision) {
+            ("status", None) => json!({"op":"status"}),
+            ("arm" | "disarm" | "reset" | "start" | "stop", Some(token)) if network_revision(token) =>
+                json!({"op":op,"revision":token}),
+            _ => return Err(INVALID_NETWORK),
+        };
+        block_on_cli(async {
+            let state = network_request(addr, secret, &body).await?;
+            let Some(old) = revision else { return Ok(state) };
+            let confirmed = match op {
+                "arm" | "reset" => state.guard == RuntimeGuard::Armed,
+                "disarm" => state.guard == RuntimeGuard::Off,
+                "start" => state.health_probes,
+                "stop" => !state.health_probes,
+                _ => false,
+            };
+            if !confirmed || state.revision.eq_ignore_ascii_case(old) { return Err(INVALID_NETWORK); }
+            if network_request(addr, secret, &json!({"op":"status"})).await? != state { return Err(STALE_NETWORK); }
+            Ok(state)
+        }).map_err(|_| INVALID_NETWORK)?
+    }
+
+    pub(crate) fn network_settings(&self) -> Option<Value> {
+        self.network_settings_review().map(|(_, settings)| settings)
+    }
+
+    pub(crate) fn network_settings_review(&self) -> Option<(String, Value)> {
+        settings_controller(self).ok()?;
+        let mut body = block_on_cli(read_mode_settings(self)).ok()?.ok()?;
+        checked_mode_settings(200, &body).ok()?;
+        let mut settings = json!({});
+        for key in crate::settings::NETWORK_KEYS {
+            let entry = &body["network_settings"][key];
+            let source = entry["source"].as_str().filter(|s| matches!(*s, "local" | "global" | "inherited"))?;
+            if setting_label(key, &entry["value"]) == "未确认" { return None; }
+            settings[key] = json!({"source":source,"value":entry["value"]});
+        }
+        let Value::String(revision) = body["revision"].take() else { return None };
+        Some((revision, settings))
     }
 }
 

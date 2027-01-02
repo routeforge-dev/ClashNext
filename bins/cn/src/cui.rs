@@ -18,6 +18,9 @@ pub(crate) struct CuiArgs {
     pub capture: bool,
     #[command(flatten)]
     pub controller: ControllerArgs,
+    #[cfg(not(target_os = "ios"))]
+    #[command(flatten)]
+    pub network_files: crate::settings::NetworkFiles,
     /// Optional policy group name to pre-focus.
     #[arg(long)]
     pub group: Option<String>,
@@ -1096,7 +1099,8 @@ mod imp {
             if h >= 2 {
                 let action = if self.focus == CuiFocus::Groups { "Enter 展开" } else { "Enter 切换" };
                 let help = match w {
-                    47.. if !features => "F11 测试 │ F1 抓包  Enter Esc Tab F2 F6-10 F12".to_owned(),
+                    64.. if !features => "Ctrl+E 网络增强 │ F11 测试 │ F1 抓包  Enter Esc Tab F2 F6-10 F12".to_owned(),
+                    47.. if !features => "Ctrl+E 增强 F11 测试 F1 抓包 Enter Esc Tab".to_owned(),
                     78.. if cfg!(target_os = "linux") => format!("{action} Esc Tab F12筛 F2规则 F9转换 F10缓存 {} F6切 F7存 F8组", takeover_keys(w)),
                     80.. => format!("{action} Esc取消 Tab换栏 /筛 t测 F12状态 F2规则 F6切 F7存 F8组 F9转换 F10缓存"),
                     47.. => "Enter Esc Tab F12筛 F2规则 F6-8 F9转换 F10缓存".to_owned(),
@@ -1304,9 +1308,23 @@ mod imp {
             }
 
             if !reviewing && key.kind == KeyEventKind::Press && (model.rule_page.is_none() || key.code != KeyCode::F(9)) {
-                if let Some(panel) = Tool::shortcut(key, Some(&client), &model.snapshot) {
+                if let Some(panel) = Tool::shortcut(key, Some(&client), &model.snapshot, &args.network_files) {
                     match guard.tool(panel)? {
                         Link::Back => continue,
+                        link @ (Link::Refresh | Link::DnsCache) => {
+                            match block_on_cli(client.snapshot())?.and_then(decode) {
+                                Ok(sample) => model.update_snapshot(sample, None),
+                                Err(_) => {
+                                    model.status_note = "快照未刷新，请检查连接".into();
+                                    continue;
+                                }
+                            }
+                            if matches!(link, Link::DnsCache) {
+                                model.rule_page = None;
+                                review = ControllerPreview::dns(&client, &mut model.status_note);
+                            }
+                            continue;
+                        }
                         Link::Rules => {
                             model.rule_page = Some(RulePage::from_json(&model.raw));
                             continue;
