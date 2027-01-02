@@ -35,6 +35,15 @@ fn recipe_updates_chained_references_keeps_source_ordinals_and_never_exposes_nam
 }
 
 #[test]
+fn empty_recipe_result_identifies_the_exact_filter_and_discloses_no_values() {
+    let raw = serde_json::to_vec(&request(json!([
+        {"op":"prefix","text":"private-"},
+        {"op":"remove","when":{"name":"^private-"}}
+    ]))).unwrap();
+    assert_eq!(cn_client::node_list::request(&raw, None), json!({"status":"invalid","reason":"empty","step":2}));
+}
+
+#[test]
 fn recipe_rejects_implicit_code_collisions_and_dangling_dependencies() {
     for step in [json!({"op":"script","body":"not executable"}),
                  json!({"op":"remove","when":{"name":"^base$"}}),

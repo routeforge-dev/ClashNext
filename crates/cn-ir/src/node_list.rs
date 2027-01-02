@@ -66,6 +66,8 @@ pub enum Error {
     Duplicate { input: usize, node: usize },
     #[error("no nodes selected")]
     Empty,
+    #[error("no nodes selected after recipe step {0}")]
+    EmptyStep(usize),
     #[error("target cannot represent input {input}, node {node}{location}")]
     Unsupported { input: usize, node: usize, location: SourceLine },
     #[error("the exported list cannot be read back without changing nodes or their dependencies")]

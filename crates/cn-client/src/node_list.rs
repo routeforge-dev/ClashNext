@@ -31,6 +31,7 @@ fn rejected(error: Error) -> Value {
         Error::Invalid(input) => json!({"status":"invalid", "reason":"input", "input":input}),
         Error::Duplicate { input, node } => json!({"status":"invalid", "reason":"duplicate", "input":input, "node":node}),
         Error::Empty => json!({"status":"invalid", "reason":"empty"}),
+        Error::EmptyStep(step) => json!({"status":"invalid", "reason":"empty", "step":step}),
         Error::Unsupported { input, node, location } => {
             let mut report = json!({"status":"invalid", "reason":"unsupported", "input":input, "node":node});
             if let Some(line) = location.0 { report["line"] = json!(line); }

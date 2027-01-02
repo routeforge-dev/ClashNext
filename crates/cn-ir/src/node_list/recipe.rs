@@ -95,7 +95,7 @@ impl Recipe {
             let before = list.nodes.len();
             let changed = op.apply(&mut list.nodes).ok_or(Error::Recipe(step))?;
             let after = list.nodes.len();
-            if after == 0 { return Err(Error::Empty); }
+            if after == 0 { return Err(Error::EmptyStep(step)); }
             let removed = before - after;
             list.filtered += removed;
             list.steps.push(Counts { step, before, removed, changed, after });
