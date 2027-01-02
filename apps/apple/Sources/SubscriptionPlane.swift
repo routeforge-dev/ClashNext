@@ -8,6 +8,7 @@ struct SubscriptionPlane: View {
     @Environment(\.scenePhase) private var phase
     @State private var adding = false
     @State private var converting = false
+    @State private var documentTool: ReviewedDocument.Tool?
     @State private var address = ""
     @State private var review: SubscriptionReview?
     @State private var removing: SubscriptionSource?
@@ -60,6 +61,7 @@ struct SubscriptionPlane: View {
         }
         .onDisappear { address = "" }
         .sheet(isPresented: $converting) { NodeListSheet() }
+        .sheet(item: $documentTool) { ReviewedDocumentSheet(tool: $0) }
         .alert("移除这个订阅？", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }
         ), presenting: removing) { source in
@@ -103,13 +105,22 @@ struct SubscriptionPlane: View {
             Button("添加或恢复地址…") { feedback = ""; adding = true }
                 .buttonStyle(InstrumentButtonStyle(treatment: .primary))
                 .disabled(!library.canManage).accessibilityIdentifier("subscriptions-new")
+            if !library.loaded || !library.notice.isEmpty {
+                Button("重新载入") { library.reload() }
+                    .disabled(library.refreshingID != nil).buttonStyle(InstrumentButtonStyle())
+            }
+        }
+        Text("本地转换与导出").font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
+        InstrumentActionRow {
             Button("节点转换…") { converting = true }
                 .buttonStyle(InstrumentButtonStyle())
                 .accessibilityHint("离线合并本地节点列表并导出新文件")
                 .accessibilityIdentifier("subscriptions-convert")
-            if !library.loaded || !library.notice.isEmpty {
-                Button("重新载入") { library.reload() }
-                    .disabled(library.refreshingID != nil).buttonStyle(InstrumentButtonStyle())
+            ForEach([ReviewedDocument.Tool.artifact, .profile]) { tool in
+                Button(tool.title + "…") { documentTool = tool }
+                    .buttonStyle(InstrumentButtonStyle())
+                    .accessibilityHint(tool == .artifact ? "从本地模板生成规则集、模块或订阅配置" : "转换单份配置，检查策略组、规则与网络设置")
+                    .accessibilityIdentifier("subscriptions-" + tool.rawValue)
             }
         }
         SessionHealthProbes(store: store)

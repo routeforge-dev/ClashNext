@@ -1,5 +1,4 @@
 import CNProfile
-import Darwin
 import Foundation
 import Observation
 
@@ -211,7 +210,6 @@ final class NodeListConversion {
 // Async entry points run native conversion and coordinated file I/O off the main actor.
 private enum NodeListBridge {
     static let inputLimit = 8 * 1024 * 1024
-    private static let requestLimit = 16 * 1024 * 1024
 
     struct Failure: Error {
         let message: String
@@ -294,7 +292,7 @@ private enum NodeListBridge {
             inputs: sources.map(\.text), filter: options.filter.isEmpty ? nil : options.filter,
             exclude: options.exclude.isEmpty ? nil : options.exclude, sort: recipe == nil && options.sort,
             deduplicate: options.deduplicate, recipe: recipe))
-        guard request.count <= requestLimit else { throw Failure("转换请求超过 16 MiB，请减少输入。") }
+        guard request.count <= ReviewedJSON.limit else { throw Failure("转换请求超过 16 MiB，请减少输入。") }
         let reply = try call(request, revision: nil)
         guard reply.status == "preview", reply.document == nil, let revision = reply.revision,
               revision.utf8.count == 64, revision.utf8.allSatisfy({ $0 < 128 }), reply.sources == sources.count,
@@ -326,18 +324,9 @@ private enum NodeListBridge {
     }
 
     private static func call(_ request: Data, revision: Data?) throws -> Reply {
-        try Task.checkCancellation()
-        let result: UnsafeMutablePointer<CChar>? = request.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
-            let input = buffer.bindMemory(to: UInt8.self).baseAddress
-            guard let revision else { return cn_node_list_json(input, buffer.count, nil, 0) }
-            return revision.withUnsafeBytes { (expected: UnsafeRawBufferPointer) in
-                cn_node_list_json(input, buffer.count, expected.bindMemory(to: UInt8.self).baseAddress, expected.count)
-            }
+        guard let reply: Reply = try ReviewedJSON.call(cn_node_list_json, request: request, revision: revision) else {
+            throw Failure("无法读取转换结果，请检查输入。")
         }
-        guard let result else { throw Failure("无法读取转换结果，请检查输入。") }
-        let data = Data(bytesNoCopy: result, count: strlen(result), deallocator: .custom { pointer, _ in
-            cn_json_free(pointer.assumingMemoryBound(to: CChar.self))
-        })
-        return try JSONDecoder().decode(Reply.self, from: data)
+        return reply
     }
 }

@@ -1031,6 +1031,21 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testOfflineTemplateAndWholeProfileReviewWithoutSubscription() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--temporary-subscriptions-test", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        try selectTab("配置", in: app)
+        try tapEnabled("profile-subscriptions", in: app)
+        exerciseReviewedDocuments(in: app)
+        try tapEnabled("subscriptions-close", in: app)
+        XCTAssertTrue(readyForTouch(app.buttons["profile-subscriptions"].firstMatch, in: app))
+        XCTAssertFalse(app.staticTexts["profile-counts-summary"].firstMatch.exists)
+    }
+
+    @MainActor
     func testSubscriptionAddressPrivacySwitchRemovalAndProbeConsent() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
