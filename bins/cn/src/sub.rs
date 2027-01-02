@@ -29,6 +29,13 @@ pub(crate) enum Action {
         #[arg(long, requires = "output", conflicts_with = "preview")]
         expect_revision: Option<String>,
     },
+    /// Create, edit and reorder a local processing chain interactively (F9 → Ctrl+R).
+    #[cfg(not(target_os = "ios"))]
+    Recipe {
+        /// Open an existing local recipe. Save to a new private file with S.
+        #[arg(long, value_name = "FILE")]
+        recipe: Option<PathBuf>,
+    },
     /// Private host protocol. Reads a node-list request from stdin. Confirmed output contains credentials.
     Render {
         #[arg(long)]
@@ -56,7 +63,10 @@ pub(crate) enum Action {
 pub(crate) enum ListSource { UriList, Clash, SurgeList, Singbox, Auto }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
-pub(crate) enum ListTarget { Clash, Singbox, UriList, SurgeList }
+pub(crate) enum ListTarget {
+    Clash, Singbox, UriList, SurgeList, SurgeMac, Loon, Qx, Surfboard, Egern,
+    Shadowrocket, Stash, Mihomo, Json, V2ray,
+}
 
 #[derive(clap::Args)]
 pub(crate) struct ListJob {
@@ -76,17 +86,20 @@ pub(crate) struct ListJob {
     /// Remove identical nodes across sources. Conflicting names always fail.
     #[arg(long)]
     pub deduplicate: bool,
+    /// Replay a local version 1 recipe after merging. Create one with `cn sub recipe`.
+    #[arg(long, value_name = "FILE", conflicts_with = "sort")]
+    pub recipe: Option<PathBuf>,
     /// Sort retained nodes by name instead of source order.
     #[arg(long)]
     pub sort: bool,
 }
 
 impl ListJob {
-    pub fn render(&self) -> Result<cn_ir::node_list::Converted, String> {
-        self.render_reviewed(None)
+    pub fn render(&self, inline: Option<&cn_ir::node_list::recipe::Recipe>) -> Result<cn_ir::node_list::Converted, String> {
+        self.render_reviewed(None, inline)
     }
 
-    fn render_reviewed(&self, mut review: Option<&mut Context>) -> Result<cn_ir::node_list::Converted, String> {
+    fn render_reviewed(&self, mut review: Option<&mut Context>, inline: Option<&cn_ir::node_list::recipe::Recipe>) -> Result<cn_ir::node_list::Converted, String> {
         // Length-prefix variable fields, including filtered-out input and file
         // boundaries. Hash the buffers used below, not a second read of the paths.
         fn field(ctx: &mut Context, bytes: &[u8]) {
@@ -117,6 +130,16 @@ impl ListJob {
             ListTarget::Singbox => Target::SingBox,
             ListTarget::UriList => Target::UriList,
             ListTarget::SurgeList => Target::SurgeList,
+            ListTarget::SurgeMac => Target::SurgeMac,
+            ListTarget::Loon => Target::Loon,
+            ListTarget::Qx => Target::Qx,
+            ListTarget::Surfboard => Target::Surfboard,
+            ListTarget::Egern => Target::Egern,
+            ListTarget::Shadowrocket => Target::Shadowrocket,
+            ListTarget::Stash => Target::Stash,
+            ListTarget::Mihomo => Target::Mihomo,
+            ListTarget::Json => Target::Json,
+            ListTarget::V2ray => Target::V2ray,
         };
         let mut conversion = Conversion::new(self.filter.as_deref(), self.exclude.as_deref(), self.deduplicate)
             .map_err(|e| e.to_string())?;
@@ -126,7 +149,19 @@ impl ListJob {
             if let Some(ctx) = review.as_deref_mut() { field(ctx, &bytes); }
             conversion = conversion.add(from.resolve(text), text).map_err(|e| e.to_string())?;
         }
-        let result = conversion.finish(target, self.sort).map_err(|e| e.to_string())?;
+        let recipe = if let Some(path) = &self.recipe {
+            let bytes = crate::sync_cli::read_document(path, 65536)?;
+            if let Some(ctx) = review.as_deref_mut() {
+                field(ctx, b"cn-recipe-v1");
+                field(ctx, &bytes);
+            }
+            Some(cn_ir::node_list::recipe::Recipe::parse(&bytes).map_err(|e| e.to_string())?)
+        } else { None };
+        let result = conversion.render(target, self.sort, recipe.as_ref().or(inline)).map_err(|e| match e {
+            cn_ir::node_list::Error::Recipe(step) if inline.is_some() =>
+                format!("第 {step} 步失败：检查重名、名称长度或节点依赖。"),
+            _ => e.to_string(),
+        })?;
         if let Some(ctx) = review { field(ctx, result.document.as_bytes()); }
         Ok(result)
     }
@@ -197,9 +232,11 @@ fn list(state: &Path) -> Result<Value, String> {
 
 pub(crate) fn run(action: Action) -> Result<Value, String> {
     match action {
+        #[cfg(not(target_os = "ios"))]
+        Action::Recipe { recipe } => crate::cui::edit_recipe(recipe.as_deref()),
         Action::Convert { list, output, preview, expect_revision } => {
             let mut review = (preview || expect_revision.is_some()).then(|| Context::new(&SHA256));
-            let result = list.render_reviewed(review.as_mut())?;
+            let result = list.render_reviewed(review.as_mut(), None)?;
             let revision = review.map(|ctx| hex::encode(ctx.finish()));
             if expect_revision.is_some() && expect_revision != revision {
                 return Err("node list review changed; preview again".into());
@@ -211,6 +248,7 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
             let mut report = json!({"status":if preview {"preview"} else {"saved"},
                 "sources":list.input.len(), "nodes":result.nodes, "filtered":result.filtered,
                 "duplicates":result.duplicates, "bytes":result.document.len()});
+            if !result.steps.is_empty() { report["steps"] = json!(result.steps); }
             if preview { report["revision"] = json!(revision); }
             Ok(report)
         }

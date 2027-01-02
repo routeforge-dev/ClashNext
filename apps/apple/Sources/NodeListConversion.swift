@@ -8,6 +8,10 @@ import Observation
 final class NodeListConversion {
     enum Format: String, CaseIterable, Sendable {
         case uri = "uri-list", clash, surge = "surge-list", singbox, auto
+        case surgeMac = "surge-mac", loon, qx, surfboard, egern, shadowrocket, stash, mihomo, json, v2ray
+
+        static let sources: [Self] = [.uri, .clash, .surge, .singbox, .auto]
+        static let additional: [Self] = [.surgeMac, .loon, .qx, .surfboard, .egern, .shadowrocket, .stash, .mihomo, .json, .v2ray]
 
         var title: String {
             switch self {
@@ -16,6 +20,16 @@ final class NodeListConversion {
             case .surge: "Surge 列表"
             case .singbox: "Sing-box JSON"
             case .auto: "逐文件自动识别"
+            case .surgeMac: "Surge Mac"
+            case .loon: "Loon"
+            case .qx: "Quantumult X"
+            case .surfboard: "Surfboard"
+            case .egern: "Egern"
+            case .shadowrocket: "Shadowrocket"
+            case .stash: "Stash"
+            case .mihomo: "Clash.Meta / Mihomo"
+            case .json: "JSON"
+            case .v2ray: "V2Ray / Base64"
             }
         }
     }
@@ -28,18 +42,43 @@ final class NodeListConversion {
         var sort = false
         var deduplicate = false
         var name = "nodes"
+        var recipe = NodeRecipe()
+        var useRecipe = false
+
+        mutating func addStep(_ operation: NodeRecipe.Operation) -> UUID? {
+            guard recipe.steps.count < NodeRecipe.maxSteps else { return nil }
+            if recipe.steps.isEmpty { useRecipe = true }
+            let step = NodeRecipe.Step(operation)
+            recipe.steps.append(step)
+            return step.id
+        }
+
+        mutating func moveStep(_ index: Int, by offset: Int) {
+            recipe.steps.swapAt(index, index + offset)
+        }
+
+        mutating func removeStep(_ index: Int) {
+            recipe.steps.remove(at: index)
+            if recipe.steps.isEmpty { useRecipe = false }
+        }
+
+        mutating func clearRecipe() {
+            recipe.steps.removeAll()
+            useRecipe = false
+        }
 
         var suffix: String {
             switch to {
-            case .uri: ".txt"
-            case .clash: ".yaml"
-            case .surge: ".list"
-            case .singbox: ".json"
+            case .uri, .v2ray: ".txt"
+            case .clash, .mihomo, .egern, .shadowrocket, .stash: ".yaml"
+            case .surge, .surgeMac, .loon, .qx, .surfboard: ".list"
+            case .singbox, .json: ".json"
             case .auto: ""
             }
         }
         var filename: String { name + suffix }
-        var validName: Bool {
+        var validName: Bool { Self.validFilename(filename, stem: name) }
+        static func validFilename(_ filename: String, stem name: String) -> Bool {
             !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !name.hasPrefix(".") &&
             !name.utf8.contains(0x2f) && !name.utf8.contains(0x3a) && name.rangeOfCharacter(from: .controlCharacters) == nil &&
             filename.utf8.count <= 255
@@ -52,11 +91,20 @@ final class NodeListConversion {
         fileprivate let text: String
     }
 
-    struct Summary: Equatable, Sendable {
-        let sources, nodes, filtered, duplicates, bytes: Int
+    struct StepCounts: Decodable, Equatable, Sendable {
+        let step, before, removed, changed, after: Int
     }
 
-    var options = Options() { didSet { cancel() } }
+    struct Summary: Equatable, Sendable {
+        let sources, nodes, filtered, duplicates, bytes: Int
+        let steps: [StepCounts]
+    }
+
+    private var current = Options()
+    var options: Options {
+        get { current }
+        set { cancel(); current = newValue }
+    }
     private(set) var sources: [Source] = []
     private(set) var operation: Task<Void, Never>?
     private(set) var message = ""
@@ -105,6 +153,21 @@ final class NodeListConversion {
         }
     }
 
+    func saveRecipe(in folder: URL, name: String) {
+        perform("正在保存处理链…", success: "已新建本地处理链文件，不含输入列表。") { [self] in
+            try await options.recipe.save(in: folder, name: name)
+        }
+    }
+
+    func loadRecipe(_ file: URL) {
+        perform("正在读取处理链…", success: "已载入并启用处理链。请核对步骤后重新预览。") { [self] in
+            let recipe = try await NodeRecipe.load(file)
+            try Task.checkCancellation()
+            current.recipe = recipe
+            current.useRecipe = true
+        }
+    }
+
     func preview() {
         perform("正在离线转换…") { [self] in
             let result = try await NodeListBridge.preview(sources, options: options)
@@ -137,7 +200,8 @@ final class NodeListConversion {
                 message = success
             } catch {
                 guard !Task.isCancelled else { return }
-                message = (error as? NodeListBridge.Failure)?.message ?? "无法完成转换，请重新预览。"
+                message = (error as? NodeListBridge.Failure)?.message ?? (error as? NodeRecipe.Failure)?.message
+                    ?? "无法完成转换，请重新预览。"
             }
             operation = nil
         }
@@ -165,16 +229,20 @@ private enum NodeListBridge {
         let inputs: [String]
         let filter, exclude: String?
         let sort, deduplicate: Bool
+        let recipe: NodeRecipe?
     }
 
     private struct Reply: Decodable {
         let status: String
         let revision, document, reason: String?
         let sources, nodes, filtered, duplicates, bytes, input, line, node: Int?
+        let steps: [NodeListConversion.StepCounts]?
+        let step: Int?
 
         var failure: Failure {
             if status == "conflict" { return Failure("本次预览已失效，请重新预览。") }
             let message = switch reason {
+            case "recipe": "处理链无效，请检查正则、条件、重名或节点依赖。"
             case "filter": "包含或排除的正则表达式无效。"
             case "size": "列表或导出内容过大，请减少节点。"
             case "link": "链接无效或不受支持。"
@@ -186,6 +254,7 @@ private enum NodeListBridge {
             default: "无法转换，请检查输入后重新预览。"
             }
             var position = ""
+            if let step, step > 0 { position += "处理链第 \(step) 步：" }
             if let input { position += "列表 \(input) " }
             if let line { position += "第 \(line) 行 " }
             if let node { position += "节点 \(node) " }
@@ -217,24 +286,34 @@ private enum NodeListBridge {
         if options.from == .uri, let index = sources.firstIndex(where: { $0.bytes > inputLimit / 2 }) {
             throw Failure("列表 \(index + 1) 超过单份 URI 列表的 4 MiB 上限。")
         }
+        let recipe = options.useRecipe ? options.recipe : nil
+        _ = try recipe?.checkedData()
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         let request = try encoder.encode(Request(from: options.from.rawValue, to: options.to.rawValue,
             inputs: sources.map(\.text), filter: options.filter.isEmpty ? nil : options.filter,
-            exclude: options.exclude.isEmpty ? nil : options.exclude, sort: options.sort, deduplicate: options.deduplicate))
+            exclude: options.exclude.isEmpty ? nil : options.exclude, sort: recipe == nil && options.sort,
+            deduplicate: options.deduplicate, recipe: recipe))
         guard request.count <= requestLimit else { throw Failure("转换请求超过 16 MiB，请减少输入。") }
         let reply = try call(request, revision: nil)
         guard reply.status == "preview", reply.document == nil, let revision = reply.revision,
               revision.utf8.count == 64, revision.utf8.allSatisfy({ $0 < 128 }), reply.sources == sources.count,
               let nodes = reply.nodes, let filtered = reply.filtered, let duplicates = reply.duplicates,
               let bytes = reply.bytes else { throw reply.failure }
+        let steps = reply.steps ?? []
+        guard steps.count == (recipe?.steps.count ?? 0),
+              steps.enumerated().allSatisfy({ $0.element.step == $0.offset + 1 }) else {
+            throw Failure("处理链回执与步骤不一致，请重新预览。")
+        }
         return Review(summary: .init(sources: sources.count, nodes: nodes, filtered: filtered,
-                                     duplicates: duplicates, bytes: bytes), request: request, revision: Data(revision.utf8))
+                                     duplicates: duplicates, bytes: bytes, steps: steps),
+                      request: request, revision: Data(revision.utf8))
     }
 
     static func export(_ review: Review, in folder: URL, filename: String) async throws {
         let reply = try call(review.request, revision: review.revision)
         guard reply.status == "rendered", let revision = reply.revision, revision.utf8.elementsEqual(review.revision),
+              (reply.steps ?? []) == review.summary.steps,
               let document = reply.document, document.utf8.count == review.summary.bytes else { throw reply.failure }
         try Task.checkCancellation()
         do {

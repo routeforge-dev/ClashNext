@@ -1,4 +1,6 @@
 //! The converter owns local snapshots only. It has no profile, subscription store or runtime.
+#[path = "node_recipe.rs"]
+mod recipe;
 #[cfg(test)]
 #[path = "node_conversion_tests.rs"]
 mod tests;
@@ -51,14 +53,18 @@ struct Options {
     filter: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     exclude: String,
+    #[serde(skip)]
     sort: bool,
+    #[serde(skip)]
     deduplicate: bool,
+    #[serde(skip)]
+    chain: recipe::Editor,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self { from: "uri-list", to: "clash", filter: String::new(), exclude: String::new(),
-            sort: false, deduplicate: false }
+            sort: false, deduplicate: false, chain: recipe::Editor::default() }
     }
 }
 
@@ -71,6 +77,8 @@ struct Review {
 fn refusal(reply: &Value) -> String {
     if reply["status"] == "conflict" { return STALE.into(); }
     let reason = match reply["reason"].as_str() {
+        Some("recipe") if reply["step"] == 0 => "处理链格式无效，请使用版本 1 和 1 至 32 个步骤。",
+        Some("recipe") => "处理链无法执行，请检查条件、名称冲突或节点依赖。",
         Some("filter") => "包含或排除的正则表达式无效。",
         Some("size") => SIZE,
         Some("link") => "分享链接无效或暂不支持。",
@@ -83,6 +91,7 @@ fn refusal(reply: &Value) -> String {
         _ => FAILED,
     };
     let mut message = String::new();
+    if let Some(n) = reply["step"].as_u64().filter(|n| *n > 0) { message.push_str(&format!("第 {n} 步：")); }
     for (key, label) in [("input", "份"), ("line", "行"), ("node", "个节点")] {
         if let Some(n) = reply[key].as_u64() { message.push_str(&format!("第 {n} {label} ")); }
     }
@@ -95,20 +104,28 @@ fn preview(options: &Options, sources: &[Arc<Source>]) -> Result<Review, String>
     struct Request<'a> {
         #[serde(flatten)]
         options: &'a Options,
+        sort: bool,
+        deduplicate: bool,
         inputs: Vec<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        recipe: Option<&'a recipe::Recipe>,
     }
     if options.from == "uri-list" && sources.iter().any(|s| s.text.len() > LIMIT / 2) {
         return Err(SIZE.into());
     }
     let inputs = sources.iter().map(|source| source.text.as_str()).collect();
-    let raw = Zeroizing::new(serde_json::to_vec(&Request { options, inputs }).map_err(|_| FAILED)?);
+    let recipe = options.chain.active()?;
+    let sort = recipe.is_none() && options.sort;
+    let request = Request { options, sort, deduplicate: options.deduplicate, inputs, recipe };
+    let raw = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| FAILED)?);
     if raw.len() > node_list::REQUEST_LIMIT { return Err("转换请求超过 16 MiB，请减少列表或筛选内容。".into()); }
     let mut reply = node_list::request(&raw, None);
     if reply["status"] != "preview" { return Err(refusal(&reply)); }
     let Value::String(revision) = reply["revision"].take() else { return Err(FAILED.into()); };
     let count = |key: &str| reply[key].as_u64().ok_or(FAILED);
-    let summary = format!("来源 {}  /  节点 {}  /  已过滤 {}  /  去重 {}  /  {} 字节",
+    let mut summary = format!("来源 {}  /  节点 {}  /  已过滤 {}  /  去重 {}  /  {} 字节",
         count("sources")?, count("nodes")?, count("filtered")?, count("duplicates")?, count("bytes")?);
+    if let Some(recipe) = recipe { recipe.append_counts(&reply["steps"], &mut summary)?; }
     Ok(Review { raw, revision: Zeroizing::new(revision), summary })
 }
 
@@ -143,6 +160,8 @@ enum Outcome {
     Added(Arc<Source>),
     Preview(Arc<Review>),
     Prepared(Arc<Export>),
+    SavedRecipe(Arc<Export>),
+    LoadedRecipe(recipe::Recipe),
 }
 
 #[derive(Clone)]
@@ -151,6 +170,7 @@ pub(super) struct Reply(Result<Outcome, String>);
 #[derive(Clone)]
 pub(super) enum Event {
     Open, Close, Cancel,
+    Recipe(recipe::Edit),
     Source(String), Add, Remove(usize), Earlier(usize), Clear,
     From(&'static str), To(&'static str), Filter(String), Exclude(String), Sort(bool), Deduplicate(bool),
     Preview, Destination(String), Confirm(Weak<()>), Finished(Weak<()>, Reply),
@@ -197,6 +217,13 @@ impl Form {
                 self.sources.push(source);
             }
             Ok(Outcome::Preview(review)) => self.review = Some(review),
+            Ok(Outcome::SavedRecipe(file)) => {
+                self.note = file.publish().map_or_else(String::from, |_| "已在本机新建处理链。".into());
+            }
+            Ok(Outcome::LoadedRecipe(recipe)) => {
+                self.options.chain.replace(recipe);
+                self.note = "已载入并启用。请核对步骤，返回转换后重新预览。".into();
+            }
             Ok(Outcome::Prepared(export)) => match export.publish() {
                 Ok(()) => {
                     *self = Self::default();
@@ -214,6 +241,14 @@ impl Form {
                 if !self.pending || !self.current(&ticket) { return Task::none(); }
                 self.finish(result);
                 return hub::top();
+            }
+            Event::Recipe(edit) => {
+                self.invalidate();
+                return self.edit_recipe(edit);
+            }
+            Event::Cancel if self.options.chain.open && !self.pending => {
+                self.invalidate();
+                return self.edit_recipe(recipe::Edit::Back);
             }
             Event::Cancel => {
                 self.invalidate();
@@ -270,6 +305,7 @@ impl Form {
     }
 
     pub(super) fn view(&self, close: &'static str) -> Column<'_, Message> {
+        if self.options.chain.open && !self.pending { return self.options.chain.view(&self.note); }
         let send = |event| Some(Message::Convert(event));
         let mut body = column![
             row![Page::Profile.heading("NODE CONVERSION", "节点转换", 20).width(Length::Fill),
@@ -284,7 +320,12 @@ impl Form {
             return column![panel(body
                 .push(record(title(&review.summary, 16)))
                 .push(caption("新文件绝对路径。只新建，不覆盖来源或已有文件。"))
-                .push(input(match self.options.to { "clash" => "/…/nodes.yaml", "uri-list" => "/…/nodes.txt", "surge-list" => "/…/nodes.list", _ => "/…/nodes.json" }, &self.destination)
+                .push(input(match self.options.to {
+                    "uri-list" | "v2ray" => "/…/nodes.txt",
+                    "surge-list" | "surge-mac" | "qx" | "loon" | "surfboard" => "/…/nodes.list",
+                    "singbox" | "json" => "/…/nodes.json",
+                    _ => "/…/nodes.yaml",
+                }, &self.destination)
                     .on_input(|value| Message::Convert(Event::Destination(value))))
                 .push(title("导出文件含明文凭据，请保存到只有你能访问的目录。", 16))
                 .push(row![action("取消并修改", Tone::Panel, send(Event::Cancel)),
@@ -309,21 +350,31 @@ impl Form {
                 action("移除", Tone::Panel, send(Event::Remove(index)))].spacing(8).align_y(Alignment::Center)));
         }
         let ready = !self.sources.is_empty() && self.source_path.is_empty();
+        const EXTRA: [&str; 10] = ["surge-mac", "qx", "loon", "surfboard", "egern", "mihomo", "stash", "shadowrocket", "json", "v2ray"];
+        let extras = iced::widget::pick_list(EXTRA.as_slice(), EXTRA.contains(&options.to).then_some(options.to),
+            |value| Message::Convert(Event::To(value))).placeholder("更多目标格式").font(CJK).text_size(14).padding(10);
+        let chain = &options.chain;
+        let sort = if chain.enabled {
+            action("仅按处理链执行", Tone::PanelChoice(false), None)
+        } else {
+            action(if options.sort { "按名称排序：开" } else { "按名称排序：关" },
+                Tone::PanelChoice(options.sort), send(Event::Sort(!options.sort)))
+        };
         column![panel(body
             .push(caption(format!("目标格式：{}", options.to)))
-            .push(row![to("clash", "Clash YAML"), to("singbox", "sing-box JSON"), to("uri-list", "URI 列表"), to("surge-list", "Surge 列表")].spacing(8))
+            .push(row![to("clash", "Clash YAML"), to("singbox", "sing-box JSON"), to("uri-list", "URI 列表"), to("surge-list", "Surge 列表"), extras].spacing(8).align_y(Alignment::Center))
             .push(row![
                 column![caption("名称包含 / 正则表达式"),
                     input("可留空", &options.filter).on_input(|value| Message::Convert(Event::Filter(value)))].spacing(4),
                 column![caption("名称排除 / 正则表达式"),
                     input("可留空", &options.exclude).on_input(|value| Message::Convert(Event::Exclude(value)))].spacing(4),
             ].spacing(8))
-            .push(row![action(if options.sort { "按名称排序：开" } else { "按名称排序：关" },
-                    Tone::PanelChoice(options.sort), send(Event::Sort(!options.sort))),
+            .push(row![sort,
                 action(if options.deduplicate { "相同节点去重：开" } else { "相同节点去重：关" },
                     Tone::PanelChoice(options.deduplicate), send(Event::Deduplicate(!options.deduplicate)))].spacing(8))
             .push(row![action("清空", Tone::Panel, send(Event::Clear)),
-                action("预览转换", Tone::Primary, ready.then_some(Message::Convert(Event::Preview)))].spacing(8)))]
+                action("预览转换", Tone::Primary, ready.then_some(Message::Convert(Event::Preview))),
+                action(chain.label(), Tone::Panel, send(Event::Recipe(recipe::Edit::Open)))].spacing(8)))]
     }
 }
 

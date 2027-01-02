@@ -203,6 +203,7 @@ targets:
     sources:
       - Tests/EditorTests
       - Tests/PreferenceReturn.swift
+      - Tests/NodeRecipeTests.swift
       - Tests/TUNHeaderTests.swift
       - Tests/NetworkControlTests.swift
       - path: ../../fixtures/client-contract/backup/desktop.json
@@ -222,6 +223,7 @@ targets:
     platform: macOS
     sources:
       - Tests/PreferenceReturn.swift
+      - Tests/NodeRecipeTests.swift
       - Tests/TUNHeaderTests.swift
       - Tests/NetworkControlTests.swift
       - path: ../../fixtures/client-contract/backup/preferences.json

@@ -1067,6 +1067,18 @@ final class InspectorTests: XCTestCase {
         XCTAssertFalse(app.buttons["选择本地导出文件夹…"].exists)
         XCTAssertFalse(app.buttons["node-conversion-confirm"].exists)
         capture("Node-conversion-preview-disabled", app: app)
+        let recipe = app.buttons["node-conversion-recipe"].firstMatch
+        XCTAssertTrue(readyForTouch(recipe, in: app))
+        recipe.tap()
+        XCTAssertTrue(readyForTouch(app.buttons["node-recipe-load"].firstMatch, in: app))
+        XCTAssertFalse(app.buttons["node-recipe-clear"].firstMatch.isEnabled)
+        let back = app.buttons["node-recipe-back"].firstMatch
+        XCTAssertTrue(readyForTouch(back, in: app))
+        back.tap()
+        XCTAssertTrue(readyForTouch(links, in: app))
+        XCTAssertTrue(links.isSelected)
+        XCTAssertFalse(preview.isEnabled)
+        print("CN_APPLE_NODE_RECIPE_UI_OK")
         let close = app.buttons["关闭节点转换"].firstMatch
         XCTAssertTrue(readyForTouch(close, in: app))
         close.tap()

@@ -408,6 +408,32 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
         assert not pixels(form, (left, top-22, right, dock), signal, 4), 'unexpected primary action'
         assert pixels(form, (left, bottom+38, right, dock), paper, 3) == (right-left)*(dock-bottom-38), 'unexpected export row'
 
+        # Use only the empty editor for public evidence. Require the same
+        # bundled face, complete controls and active/disabled inks in both themes.
+        chain = preview + 4*14 + 46 + 8
+        assert button(form, chain, '处理链', required=True) == bottom, 'misaligned recipe entry'
+        mouse(chain+40, bottom)
+        editor = capture('node-recipe-empty', lambda im: button(im, back, '返回转换') and
+                         button(im, left, '启用', disabled=True) and button(im, left, '保留'))
+        assert button(editor, back, '返回转换', required=True) == top
+        caption(editor.crop((left-2, top-2, left+62, top+21)), panel, '处理链', 20)
+        assert button(editor, back, '载入启用', required=True, disabled=True) == button(
+            editor, back-102-8, '新建保存', required=True, disabled=True)
+        rows = []
+        for labels in (('保留', '移除', '前缀', '后缀'), ('替换', '优先级', '排序', '设置')):
+            x = left
+            centres = []
+            for label in labels:
+                centres.append(button(editor, x, label, required=True, below=rows[-1] if rows else top))
+                x += 14*len(label) + 46 + 8
+            assert len(set(centres)) == 1, 'misaligned recipe operations'
+            rows.append(centres[0])
+        assert top < rows[0] < rows[1] < dock-22, 'clipped recipe operations'
+        mouse(back+44, top)
+        capture('node-recipe-return', lambda im: button(im, chain, '处理链') == bottom and
+                button(im, preview, '预览转换', disabled=True) == bottom and button(im, back, '返回订阅') == top)
+        print(f'NODE_RECIPE_LINUX_X11 theme={theme} empty=private operations=8 return=converter')
+
         subprocess.run(['xdotool', 'key', 'Escape'], check=True, timeout=4)
         cancelled = capture('node-conversion-cancelled', lambda im: (button(im, preview, '预览转换', disabled=True) or 0) > bottom)
         # Cancellation inserts a notice below the unchanged privacy caption.

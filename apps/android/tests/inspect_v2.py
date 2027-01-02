@@ -1052,11 +1052,34 @@ def exercise_node_conversion():
         raise RuntimeError('Missing enabled node list picker')
     fixture.app('目标格式', scroll=True)
     fixture.click('URI 列表', scroll=True)
+
+    def recipe_action(label):
+        # Only tap a full-size visible action in the current secure page, never stale coordinates.
+        fixture.tap(fixture.wait(lambda n: button(n, label), 'node recipe action ' + label, scroll=True))
+
+    recipe_action('处理链')
+    fixture.app('步骤 0 / 32')
+    recipe_action('本机保存与载入')
+    recipe_action('返回处理链')
+    recipe_action('添加步骤')
+    recipe_action('排序')
+    fixture.click('降序')
+    recipe_action('完成步骤')
+    fixture.app('步骤 1 / 32')
+    recipe_action('停用处理链')
+    recipe_action('启用处理链')
+    recipe_action('第 1 步 / 排序 / 编辑')
+    recipe_action('放弃修改')
+    recipe_action('清空处理链')
+    fixture.app('步骤 0 / 32')
+    recipe_action('返回节点转换')
+    fixture.app('来源格式')
     close = fixture.wait(lambda n: button(n, '关闭转换'), 'close node conversion', scroll=True)
     if not any(button(n, '预览转换', enabled=False) for n in empty_form()):
         raise RuntimeError('Empty node conversion must show a disabled preview button')
     fixture.tap(close)
     fixture.app('管理订阅')
+    print('Node recipe UI: secure editor, library, step controls, disable, edit, clear and return verified', flush=True)
     print('Node conversion UI: source formats, enabled picker, target format, disabled empty preview, no export and close verified', flush=True)
 
 
