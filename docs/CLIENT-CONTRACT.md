@@ -94,6 +94,14 @@ Additional **output-only** targets: `surge-mac` (portable Surge proxy-line subse
 
 Preview without a revision returns `status: preview`, `revision`, `sources`, `nodes`, `filtered`, `duplicates` and `bytes`. Keep the exact request in memory only. After explicit review pass its 64-byte ASCII revision (`--expect-revision` on CLI) with the identical bytes to receive `status: rendered` and private `document` text. Reject `conflict` or `invalid` and check `reason` and optional one-based `input`, `line` or `node`. Do not log request, response or revision. Only publish to a new user-selected file. Discard approval on edits, cancellation or leaving the screen. This is not a runtime profile or a grant to connect.
 
+### Local subscription artifacts
+
+Use `cn sub artifact --template FILE --preview`, then `cn sub artifact --template FILE --expect-revision REV --output NEW_FILE`. The versioned template is private JSON. The exact template and rendered bytes must match. No credential-bearing document appears in the CLI response. The host API `cn_sub_artifact_json` uses the same buffer ownership as `cn_node_list_json`.
+
+- Rule-set example: `{"version":1,"artifact":{"kind":"rule-set","behavior":"classical","format":"text","rules":["DOMAIN,example.test"]}}`. Behaviors are `domain`, `ipcidr`, `classical`; choose `json` for a `payload` object or `text` for individual lines. No policy is appended.
+- Module example: `{"version":1,"artifact":{"kind":"module","name":"Local","rules":["DOMAIN,example.test,REJECT"]}}`. The optional `hosts` dictionary supplies local host overrides. Script, interception and arbitrary text sections are not accepted.
+- For `kind: subscription`, supply `selector` (new group name), `nodes` (the offline list request above with `to: clash`) and an ordered `rules` array. Use the selector name or a built-in policy as each target. No fallback is invented. The output is a Clash profile, not just nodes. No template activates a subscription, changes network settings or shares the result.
+
 ### Offline node processing recipes
 
 Pass a local file with `cn sub convert --recipe FILE --preview`, or include a `recipe` object in the private node-list request. A recipe is a versioned JSON document, for example `{"version":1,"steps":[{"op":"keep","when":{"protocols":["SS","SOCKS5"],"min_port":1}},{"op":"prefix","text":"Work / "},{"op":"sort","by":"name"}]}`. Save the document outside subscription content. Reorder its steps to change the processing order. Repeat the same file with `--expect-revision REV --output NEW_FILE`; even edits with identical output invalidate approval.
