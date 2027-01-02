@@ -280,6 +280,17 @@ pub unsafe extern "C" fn cn_tun_recv_packet(
     })
 }
 
+/// # Safety
+/// `request` must be readable for `len` bytes. Only a local host may grant a capture.
+#[no_mangle]
+pub unsafe extern "C" fn cn_tun_capture_json(handle: CNTunHandle, request: *const u8, len: usize) -> *mut c_char {
+    if request.is_null() || !(1..=512).contains(&len) { return ptr::null_mut(); }
+    json_result(AssertUnwindSafe(|| {
+        let runtime = history_runtime(handle)?;
+        Some(runtime.packet_capture(unsafe { slice::from_raw_parts(request, len) }))
+    }))
+}
+
 #[no_mangle]
 pub extern "C" fn cn_tun_set_request_capture(handle: CNTunHandle, enabled: u32) -> i32 {
     if enabled > 1 { return INVALID; }
@@ -474,6 +485,7 @@ pub unsafe extern "C" fn cn_tun_close(handle: *mut u64) -> i32 {
         };
         unsafe { handle.write(0) };
         if let Some(session) = entry {
+            session.runtime.revoke_tun_capture();
             if let Some(executor) = &session.executor {
                 session.runtime.set_session_health_probes(false, executor.handle());
             }
@@ -503,6 +515,25 @@ mod tests {
         let counter = unsafe { &*(ctx as *const AtomicUsize) };
         counter.fetch_add(1, Ordering::SeqCst);
         true
+    }
+
+    #[test]
+    fn tun_capture_status_does_not_follow_closed_handles() {
+        let _guard = SESSION_TEST.lock().unwrap();
+        let text = b"rules: ['MATCH,REJECT']";
+        let query = br#"{"op":"status"}"#;
+        unsafe {
+            let mut handle = cn_tun_open(text.as_ptr(), text.len(), ptr::null(), 0, 1500, 0);
+            let old = handle;
+            assert_ne!(handle, 0);
+            let raw = cn_tun_capture_json(handle, query.as_ptr(), query.len());
+            assert!(!raw.is_null());
+            let status: serde_json::Value = serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()).unwrap();
+            crate::cn_json_free(raw);
+            assert_eq!(status["status"], "idle");
+            assert_eq!(cn_tun_close(&mut handle), OK);
+            assert!(cn_tun_capture_json(old, query.as_ptr(), query.len()).is_null());
+        }
     }
 
     #[test]
