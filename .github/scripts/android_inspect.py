@@ -43,12 +43,17 @@ def label(node):
 
 
 def wait(predicate, description, scroll=False):
+    return _find(predicate, description, scroll, None)[0]
+
+
+def _find(predicate, description, scroll, snapshot):
     deadline = time.monotonic() + 35
     while time.monotonic() < deadline:
-        nodes = tree()
+        nodes = tree() if snapshot is None else snapshot
+        snapshot = None
         for node in nodes:
             if predicate(node):
-                return node
+                return node, nodes
         if scroll:
             pane = next((n for n in nodes if n.get('package') == PACKAGE and n.get('scrollable') == 'true'), None)
             if pane is not None:
@@ -69,7 +74,7 @@ def app(text, scroll=False):
     return wait(lambda n: n.get('package') == PACKAGE and text in label(n), text, scroll)
 
 
-def click(text, scroll=False):
+def _action(text, scroll):
     def visible(n):
         if n.get('package') != PACKAGE or label(n) != text:
             return False
@@ -79,7 +84,25 @@ def click(text, scroll=False):
         # a button is usable. Keep scrolling until its label is in view.
         left, top, right, bottom = map(int, re.findall(r'\d+', n.attrib['bounds']))
         return right > left and bottom - top >= 24
-    tap(wait(visible, text, scroll))
+    return visible
+
+
+def click(text, scroll=False):
+    tap(wait(_action(text, scroll), text, scroll))
+
+
+def screen(*labels, click=None, scroll=False):
+    """Check ordered labels and optionally tap once, without dumping the same screen repeatedly.
+
+    Keep no state across calls. A missing label still has its own normal wait and
+    scroll policy; _find discards its snapshot before any swipe or next poll.
+    """
+    nodes = None
+    for text in labels:
+        _, nodes = _find(lambda n: n.get('package') == PACKAGE and text in label(n), text, scroll, nodes)
+    if click is not None:
+        action, _ = _find(_action(click, scroll), click, scroll, nodes)
+        tap(action)
 
 
 def publish(content, candidate):
