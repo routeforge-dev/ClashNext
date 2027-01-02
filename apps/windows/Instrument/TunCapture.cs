@@ -45,7 +45,10 @@ public sealed partial class MainWindow
         var capture = tunCapture;
         TunCaptureRefresh.IsEnabled = ready;
         TunCaptureForm.Visibility = Show(available && capture?.Idle == true);
-        TunCaptureForm.IsEnabled = TunCaptureStart.IsEnabled = ready && capture?.Idle == true;
+        bool editable = ready && capture?.Idle == true;
+        TunCapturePeer.IsEnabled = TunCapturePort.IsEnabled = editable;
+        TunCaptureProtocol.IsEnabled = TunCaptureDirection.IsEnabled = editable;
+        TunCaptureStart.IsEnabled = editable;
         TunCaptureStop.Visibility = Show(capture?.Recording == true);
         TunCaptureStop.IsEnabled = ready && capture?.Recording == true;
         TunCaptureClear.Visibility = Show(capture?.Recording == true || capture?.Stopped == true);
