@@ -32,31 +32,24 @@ public sealed partial class MainWindow
         var to = new ComboBox { Header = "目标格式", HorizontalAlignment = HorizontalAlignment.Stretch,
             ItemsSource = new[] { "Clash YAML", "sing-box JSON", "URI 列表", "Surge 列表" }, SelectedIndex = 0 };
         var sources = new ComboBox { Header = "来源顺序", HorizontalAlignment = HorizontalAlignment.Stretch };
-        static Button Command(string text) => new() { Content = text, Style = ConsoleStyle("CutButton") };
-        var add = Command("添加列表…");
-        var clear = Command("清空");
-        var up = Command("上移");
-        var down = Command("下移");
-        var remove = Command("移除");
-        static StackPanel Row(params Button[] buttons)
-        {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            foreach (var button in buttons) row.Children.Add(button);
-            return row;
-        }
-        static TextBox Field(string label) => new() { Header = label, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false };
-        var filter = Field("只包含名称（可选正则）");
-        var exclude = Field("排除名称（可选正则）");
+        var add = NodeCommand("添加列表…");
+        var clear = NodeCommand("清空");
+        var up = NodeCommand("上移");
+        var down = NodeCommand("下移");
+        var remove = NodeCommand("移除");
+        var filter = NodeField("只包含名称（可选正则）");
+        var exclude = NodeField("排除名称（可选正则）");
+        var recipePanel = new StackPanel { Spacing = 8 };
         var sort = new CheckBox { Content = "按节点名称排序" };
         var deduplicate = new CheckBox { Content = "去除完全相同的节点" };
         var options = new StackPanel { Spacing = 8, Children = {
             new TextBlock { Text = "// LOCAL FILES", Style = ConsoleStyle("Eyebrow"), Foreground = DestinationInk("subscriptions") },
             new TextBlock { Text = "仅在本机转换 UTF-8 节点列表，不联网、不应用。可多次添加，合计最多 8 MiB。", Style = ConsoleStyle("Caption") },
-            from, Row(add, clear), sources, Row(up, down, remove), to, filter, exclude, sort, deduplicate
+            from, NodeRow(add, clear), sources, NodeRow(up, down, remove), recipePanel, to, filter, exclude, sort, deduplicate
         } };
         var report = new TextBlock { Style = ConsoleStyle("Reading") };
         AutomationProperties.SetLiveSetting(report, AutomationLiveSetting.Polite);
-        var name = Field("新文件名");
+        var name = NodeField("新文件名");
         name.Text = "ClashNext-Nodes";
         var consent = new CheckBox { Content = new TextBlock { Text = "我了解文件包含明文凭据，确认导出到本机新文件。", TextWrapping = TextWrapping.Wrap } };
         AutomationProperties.SetName(consent, "我了解文件包含明文凭据，确认导出到本机新文件。");
@@ -70,8 +63,9 @@ public sealed partial class MainWindow
             DefaultButton = ContentDialogButton.Close, PrimaryButtonStyle = ConsoleStyle("PrimaryButton"),
             SecondaryButtonStyle = ConsoleStyle("CutButton"), CloseButtonStyle = ConsoleStyle("CutButton")
         };
-        Control[] fields = [from, to, add, sources, filter, exclude, sort, deduplicate, name, consent];
+        Control[] fields = [from, to, add, sources, filter, exclude, deduplicate, name, consent];
         bool working = false;
+        Action<bool>? updateRecipe = null;
         bool Active() => nodeConversion == conversion;
         void Update()
         {
@@ -81,6 +75,9 @@ public sealed partial class MainWindow
             up.IsEnabled = !working && index > 0;
             down.IsEnabled = !working && index >= 0 && index + 1 < conversion.Count;
             foreach (var control in fields) control.IsEnabled = !working;
+            sort.IsEnabled = !working && !conversion.RecipeEnabled;
+            sort.Visibility = Show(!conversion.RecipeEnabled);
+            updateRecipe?.Invoke(working);
             dialog.IsPrimaryButtonEnabled = !working && conversion.Count > 0;
             dialog.IsSecondaryButtonEnabled = !working && conversion.Preview != null && consent.IsChecked == true && !string.IsNullOrWhiteSpace(name.Text);
         }
@@ -121,6 +118,7 @@ public sealed partial class MainWindow
                 }
             }
         }
+        updateRecipe = BuildRecipeEditor(recipePanel, conversion, window, Reset, Run);
         from.SelectionChanged += (_, _) => Reset();
         to.SelectionChanged += (_, _) => Reset();
         filter.TextChanging += (_, _) => Reset();
@@ -133,7 +131,7 @@ public sealed partial class MainWindow
         consent.Unchecked += (_, _) => { if (conversion.Preview != null) Reset("已取消确认，请重新预览。"); };
         name.TextChanging += (_, _) => Update();
         sources.SelectionChanged += (_, _) => Update();
-        clear.Click += (_, _) => { conversion.Clear(); Reset(); ListSources(-1); };
+        clear.Click += (_, _) => { conversion.ClearSources(); Reset(); ListSources(-1); };
         remove.Click += (_, _) =>
         {
             int index = sources.SelectedIndex;
@@ -211,6 +209,8 @@ public sealed partial class MainWindow
             if (!Active()) return;
             nodeConversion = null;
             conversion.Clear();
+            updateRecipe = null;
+            recipePanel.Children.Clear();
             filter.Text = exclude.Text = "";
         }
         dialog.Closing += (_, _) => Discard();
