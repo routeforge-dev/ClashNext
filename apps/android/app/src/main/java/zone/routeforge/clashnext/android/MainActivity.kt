@@ -175,15 +175,17 @@ class MainActivity : ComponentActivity() {
                             Tunnel.reject("VPN 授权不可用，请重试。")
                         }
                     }
-                }, share = { report ->
-                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT, report), "分享脱敏诊断"))
-                })
+                }, share = { report -> shareRedacted(report) })
             }
         }
     }
 }
 
+
+internal fun android.content.Context.shareRedacted(report: String) {
+    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+        .putExtra(Intent.EXTRA_TEXT, report), "分享脱敏诊断"))
+}
 
 private val applicationTypography = Typography().run {
     val family = FontFamily(Font(R.font.hytangmeiren55w))
@@ -339,6 +341,8 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
     var showSubscriptions by rememberSaveable { mutableStateOf(false) }
     var moreFrom by rememberSaveable { mutableStateOf(Page.Profile) }
     var menu by rememberSaveable { mutableStateOf(Menu.Settings) }
+    var directNetwork by rememberSaveable { mutableStateOf(false) }
+    val parentMenu = menu.parent.takeUnless { directNetwork && menu == Menu.Network }
     var unavailable by rememberSaveable { mutableStateOf(false) }
     var requestRule by remember(vpn.sessionId) { mutableStateOf<Long?>(null) }
     val session = Tunnel.session
@@ -360,12 +364,12 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
     }
     fun openMenu(destination: Menu) {
         moreFrom = page
+        directNetwork = destination == Menu.Network
         menu = destination
         page = Page.More
     }
     fun back() {
-        val parent = menu.parent
-        if (parent == null) navigate(moreFrom) else menu = parent
+        if (parentMenu == null) navigate(moreFrom) else menu = parentMenu
     }
     androidx.activity.compose.BackHandler(enabled = page == Page.More, onBack = ::back)
     LaunchedEffect(session, vpn.phase) {
@@ -377,7 +381,7 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
             val subpage = menu.takeIf { page == Page.More }
             key(page, subpage) {
                 if (page == Page.Home) {
-                    BrandBar(tools = { openMenu(Menu.Tools) }, settings = { openMenu(Menu.Settings) })
+                    BrandBar(network = { openMenu(Menu.Network) }, tools = { openMenu(Menu.Tools) }, settings = { openMenu(Menu.Settings) })
                     if (unavailable) Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("该功能在当前设备不可用", Modifier.weight(1f).padding(start = 16.dp))
                         TextButton(onClick = { unavailable = false }) { Text("关闭") }
@@ -385,12 +389,12 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                 } else PageHeader(subpage?.icon ?: page.icon, subpage?.title ?: page.tab, subpage?.title ?: page.title) {
                     when (page) {
                         Page.Profile -> Pill("设置", small = true) { openMenu(Menu.Settings) }
-                        Page.Policy -> vpn.probes?.let { probes -> ProbeButton(probes) }
+                        Page.Policy -> if (vpn.probes != null) ProbeButton(vpn)
                         Page.Connections -> Reading(vpn.snapshot?.optJSONObject("counts")?.countValue("active_connections")
                             ?.let { "$it 个活动连接" } ?: "活动连接 / 未采样")
                         Page.Enhance -> if (caps != null) Reading(enhancementNames(caps))
                         Page.More -> {
-                            menu.parent?.let { parent -> TextButton(onClick = ::back) { Text("返回${parent.title}") } }
+                            parentMenu?.let { parent -> TextButton(onClick = ::back) { Text("返回${parent.title}") } }
                             TextButton(onClick = { navigate(moreFrom) }) {
                                 Text(if (moreFrom == Page.Profile) "返回配置" else "返回首页")
                             }
@@ -526,7 +530,7 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                         Page.More -> when (menu) {
                             Menu.Tools -> Panel("工具目录", "TOOLS", TitleInk.Diagnostics) {
                                 Action("测试", Modifier.fillMaxWidth()) { menu = Menu.Tests }
-                                Reading("路由模拟、DNS 自测和自动组测速。")
+                                Reading("主动连通性、批量测速、路径与规则命中、DNS 自测和定期测速。")
                                 HorizontalDivider()
                                 Action("抓包", Modifier.fillMaxWidth()) { menu = Menu.Capture }
                                 Reading("当前 TUN 固定包头或独立样例，按次授权。")
@@ -535,12 +539,28 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                                 Reading("查看和分享脱敏的运行统计。")
                             }
                             Menu.Tests -> {
-                                Estimate(inspector)
-                                Panel("解析测试", "DNS TEST", TitleInk.Dns) {
-                                    Reading("不联网，不采集包。可比较 Redir-Host 和 Fake-IP。")
-                                    DnsLabEntry(capture = false)
+                                Panel("连通性与解析测试", "CONNECTIVITY & DNS", TitleInk.Dns) {
+                                    Reading(when {
+                                        vpn.network?.guard == KernelGuard.Blocked -> "内核阻断了主动测试。可运行离线 DNS 自测。"
+                                        session?.measurementTicket(vpn) == null -> "本地端口或 VPN 就绪后可主动测试。DNS 自测无需连接。"
+                                        else -> "主动测试单个或全部节点，按次确认。DNS 自测离线比较 Redir-Host 和 Fake-IP。"
+                                    })
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Box(Modifier.weight(1f)) { MeasurementEntry(vpn) }
+                                        Box(Modifier.weight(1f)) { DnsLabEntry(capture = false) }
+                                    }
                                 }
-                                Panel("自动组测速", "SPEED TEST", TitleInk.Nodes) { ProbeControls(vpn.probes) }
+                                Panel("自动组测速", "SPEED TEST", TitleInk.Nodes) { ProbeControls(vpn) }
+                                Estimate(inspector)
+                                Panel("路径与规则命中", "PATH & RULES", TitleInk.Trace) {
+                                    Reading(if (caps?.pathProbe == true) "在节点详情查看已采样的逐跳路径。"
+                                        else "当前没有可用的系统逐跳探测权限。可在请求中点选活动连接，查看实际转发链路；离线路由模拟只做规则估算。")
+                                    Action("查看节点路径", Modifier.fillMaxWidth(), vpn.snapshot != null) {
+                                        section = PolicySection.Nodes; page = Page.Policy
+                                    }
+                                    Action("查看活动连接链路", Modifier.fillMaxWidth(), vpn.snapshot != null) { navigate(Page.Connections) }
+                                    Action("查看规则与命中", Modifier.fillMaxWidth()) { section = PolicySection.Rules; page = Page.Policy }
+                                }
                             }
                             Menu.Capture -> CaptureTools(vpn)
                             Menu.Diagnostics -> Panel("脱敏诊断", "REDACTED DIAGNOSTICS", TitleInk.Diagnostics) {
@@ -572,8 +592,18 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                                 Action("系统偏好", Modifier.fillMaxWidth()) { menu = Menu.System }
                             }
                             Menu.Network -> {
-                                DnsPanel(vpn)
-                                RuntimeSettingsPanel(inspector, vpn)
+                                Panel("接管方式", "TAKEOVER", TitleInk.Diagnostics) {
+                                    Reading("增强模式通过系统 VPN 接管 TUN 流量，不改变路由模式。")
+                                    TakeoverChoices(inspector, vpn)
+                                    GuardControls(vpn)
+                                }
+                                val readings = NetworkReadings(vpn, inspector.runtimeSettings, session?.startupNetwork)
+                                Panel("嗅探与覆写", "SNIFFING & OVERRIDES", TitleInk.Trace) {
+                                    SniffReadings(readings)
+                                    RuntimeOverrides(inspector, vpn)
+                                }
+                                DnsPanel(inspector, vpn, readings)
+                                RuntimeSettingsPanel(inspector, vpn, readings)
                             }
                             Menu.Extensions -> {
                                 LocalCertificateSettings()
@@ -599,25 +629,81 @@ private fun enhancementNames(caps: RuntimeCapabilities) = buildList {
     if (caps.mitm) add("MITM")
 }.joinToString(" / ")
 
-@Composable private fun ProbeButton(probes: HealthProbes) {
-    var open by remember(probes.session) { mutableStateOf(false) }
+@Composable private fun ProbeButton(vpn: VpnState) {
+    var open by remember(vpn.sessionId) { mutableStateOf(false) }
     Pill("自动组测速", small = true) { open = true }
     if (open) Dialog(onDismissRequest = { open = false }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Panel("定期测速", "SPEED TEST", TitleInk.Nodes) {
-                ProbeControls(probes)
+                ProbeControls(vpn)
                 Action("关闭") { open = false }
             }
         }
     }
 }
 
-@Composable private fun DnsPanel(vpn: VpnState) {
+@Composable private fun GuardControls(vpn: VpnState) {
     val session = Tunnel.session
+    val before = vpn.network
+    if (vpn.phase != Phase.Live) {
+        Reading("连接后可单独开启内核故障阻断，仅本次连接有效。")
+        return
+    }
+    if (vpn.guardPending != null) {
+        Reading("正在核对内核故障阻断状态…")
+        return
+    }
+    if (session == null || session.id != vpn.sessionId || before == null) {
+        Reading("无法确认内核控制状态，请等待刷新或重新连接。")
+        return
+    }
+    val action = when (before.guard) {
+        KernelGuard.Off -> "开启故障阻断"
+        KernelGuard.Armed -> "关闭故障阻断"
+        KernelGuard.Blocked -> "重置阻断并保留待命"
+        else -> return
+    }
+    var review by remember(before) { mutableStateOf(false) }
+    var rejected by remember(before) { mutableStateOf(false) }
+    if (vpn.guardFailed || rejected) Text("操作未确认，请核对当前状态后再操作。",
+        Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    if (!review) {
+        Action(action, Modifier.fillMaxWidth(), enabled = vpn.probes?.pending == null && vpn.capture?.pending == null) {
+            review = true
+        }
+        return
+    }
+    Text("仅本次${if (session.local) "本地端口" else "VPN"}连接 / $action？", fontWeight = FontWeight.Bold)
+    Reading(when (before.guard) {
+        KernelGuard.Off -> "开启后进入待命。发生内核故障时，会阻断经过内核的流量，包括直连。断开后失效。"
+        KernelGuard.Blocked -> "请先排除故障。重置将解除阻断并允许新连接，内核故障阻断仍待命，不会恢复已停止的测速。"
+        else -> "关闭后，内核发生故障时不再阻断流量。"
+    })
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Action("取消", Modifier.weight(1f)) { review = false }
+        Action("确认$action", Modifier.weight(2f), primary = true) {
+            review = false
+            rejected = !Tunnel.changeGuard(session, before)
+        }
+    }
+}
+
+@Composable private fun SniffReadings(readings: NetworkReadings) {
+    Text("当前嗅探 / ${readings.currentSniff}", fontWeight = FontWeight.Bold)
+    Reading("已保存 / 下次连接 / ${readings.nextSniff}")
+    if (readings.sniffPending) Text("嗅探设置待重启连接。")
+}
+
+@Composable private fun DnsPanel(inspector: ProfileInspector, vpn: VpnState, readings: NetworkReadings, includeSniff: Boolean = false) {
+    val session = Tunnel.session
+    LaunchedEffect(vpn.sessionId) { inspector.refreshSettings() }
     Panel("DNS 与 Fake-IP", "DNS & FAKE-IP", TitleInk.Dns) {
-        val takeover = vpn.snapshot?.getJSONObject("takeover")
+        val takeover = vpn.activeTakeover
+        Text("当前 DNS / ${readings.currentDns}", fontWeight = FontWeight.Bold)
+        Reading("已保存 / 下次连接 / ${readings.nextDns}")
+        if (readings.dnsPending) Text("DNS 设置待重启连接。")
+        if (includeSniff) SniffReadings(readings)
         if (takeover == null) EmptyState("启动本地端口或连接 VPN 后，可查询 DNS 和反查 Fake-IP。") else {
-            Reading("DNS ${if (takeover.getBoolean("dns_enabled")) "已启用" else "已关闭"} · 嗅探 ${if (takeover.getBoolean("sniff_enabled")) "已启用" else "已关闭"}")
             val pool = takeover.optJSONObject("fake_ip_pool")
             if (pool == null) Text("暂无 Fake-IP 池观测") else {
                 Reading("IPv4 ${pool.field("ipv4_used")} / ${pool.field("ipv4_capacity")}")
@@ -750,15 +836,20 @@ internal fun modeReadback(live: String?, expected: String?) = when {
     }
 }
 
-@Composable private fun RuntimeSettingsPanel(inspector: ProfileInspector, vpn: VpnState) {
+@Composable private fun RuntimeSettingsPanel(inspector: ProfileInspector, vpn: VpnState, readings: NetworkReadings) {
     Panel("网络与增强 DNS", "NETWORK & ENHANCED DNS", TitleInk.Dns) {
         if (inspector.settingsFeedback.isNotEmpty()) Text(inspector.settingsFeedback,
             Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        val settings = inspector.runtimeSettings ?: return@Panel
+        val settings = inspector.runtimeSettings
+        if (settings == null) {
+            Action("重新读取本机设置", enabled = !inspector.busy, onClick = inspector::reloadSettings)
+            return@Panel
+        }
         val enabled = inspector.canChooseTakeover && (vpn.phase == Phase.Live || vpn.phase == Phase.Offline)
         val status = when {
             vpn.phase != Phase.Live -> "网络与 DNS / 下次连接时校验"
-            inspector.settingsPending -> "网络与 DNS 设置已保存，待重连。"
+            inspector.settingsPending || readings.dnsPending || readings.sniffPending -> "网络与 DNS 设置已保存，待重连。"
+            vpn.network == null -> "网络与 DNS / 当前连接未确认"
             else -> "网络与 DNS / 当前连接已加载"
         }
         Reading(status)
@@ -1736,7 +1827,7 @@ internal fun ruleChangeReading(rules: JSONObject): String {
                     }
                     PolicySection.Rules -> RuleInventory(Tunnel.session?.profile ?: inspector.profile, vpn.snapshot, openProfile, showRequests)
                     PolicySection.Dns -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        DnsPanel(vpn)
+                        DnsPanel(inspector, vpn, NetworkReadings(vpn, inspector.runtimeSettings, Tunnel.session?.startupNetwork), includeSniff = true)
                         DailyDns(vpn.snapshot)
                     }
                 }

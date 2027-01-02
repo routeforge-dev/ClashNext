@@ -288,19 +288,14 @@ struct PortableTabBar: View, Equatable {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var scheme
 
-    // Keep a press mounted across traffic samples. Read current capabilities
-    // on activation rather than capturing a former session's destination.
+    // Keep a press mounted across traffic samples.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.store === rhs.store && lhs.selection == rhs.selection
     }
 
     private func select(_ index: Int) {
-        if index == 5 {
-            store.selectedSection = PortableCapabilities(store).entry
-        } else {
-            if index == 1 { policyPage = .groups }
-            store.selectedCompactTab = index
-        }
+        if index == 1 { policyPage = .groups }
+        store.selectedCompactTab = index
     }
 
     var body: some View {

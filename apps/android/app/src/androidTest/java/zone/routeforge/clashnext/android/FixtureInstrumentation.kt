@@ -21,12 +21,14 @@ class FixtureInstrumentation : Instrumentation() {
     private lateinit var filename: String
     private var dailyUi = false
     private var tunUi = false
+    private var measurementUi = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         dailyUi = arguments?.getString("dailyUi") == "1"
         tunUi = arguments?.getString("tunUi") == "1"
-        if (!dailyUi && !tunUi) payload = Base64.decode(requireNotNull(arguments?.getString("fixture")), Base64.DEFAULT)
+        measurementUi = arguments?.getString("measurementUi") == "1"
+        if (!dailyUi && !tunUi && !measurementUi) payload = Base64.decode(requireNotNull(arguments?.getString("fixture")), Base64.DEFAULT)
         filename = if (arguments?.getString("candidate") == "1") "instrument-next.yaml" else "inspector-smoke.yaml"
         start()
     }
@@ -1248,8 +1250,11 @@ class FixtureInstrumentation : Instrumentation() {
                 check("已禁用 AAAA" in checkNotNull(session.queryDns("v6.example", DnsKind.AAAA)))
             }
             preferences.update(source, preferences.snapshot()) { it.copy(enabled = false) }
-            inspect { session, _ ->
+            inspect { session, handle ->
                 check("未启用 DNS" in checkNotNull(session.queryDns("v4.example", DnsKind.A)))
+                val snapshot = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
+                val saved = preferences.snapshot().value
+                check(NetworkReadings(VpnState(Phase.Live, snapshot), saved, saved).currentDns == "未启用")
             }
         } finally {
             java.io.File(dir, "runtime-settings.json").delete()
@@ -2042,6 +2047,11 @@ class FixtureInstrumentation : Instrumentation() {
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         try {
+            if (measurementUi) {
+                exerciseMeasurements()
+                finish(Activity.RESULT_OK, Bundle().apply { putString("measurements", "verified") })
+                return
+            }
             if (tunUi) {
                 exerciseTunCapture()
                 finish(Activity.RESULT_OK, Bundle().apply { putString("tun", "headers") })
@@ -2195,9 +2205,13 @@ class FixtureInstrumentation : Instrumentation() {
         } catch (e: Exception) {
             val frame = e.stackTrace.firstOrNull { it.fileName in listOf("FixtureInstrumentation.kt", "SubscriptionInstrumentation.kt",
                 "NodeListInstrumentation.kt", "SyncInstrumentation.kt", "DailyInstrumentation.kt", "DnsLabInstrumentation.kt",
-                "TunCaptureInstrumentation.kt") }
+                "TunCaptureInstrumentation.kt", "MeasurementInstrumentation.kt") }
             finish(Activity.RESULT_CANCELED, Bundle().apply {
                 putString("fixture", "${e.javaClass.simpleName}:${frame?.fileName}:${frame?.lineNumber}")
+                if (frame?.fileName == "TunCaptureInstrumentation.kt") {
+                    putString("origin", e.stackTrace.filter { it.fileName == "SubscriptionInstrumentation.kt" ||
+                        it.fileName == "MeasurementInstrumentation.kt" }.joinToString(",") { "${it.fileName}:${it.lineNumber}" })
+                }
                 if (dailyUi) {
                     putString("steps", e.stackTrace.filter { it.fileName == "DailyInstrumentation.kt" }.joinToString(",") { it.lineNumber.toString() })
                     e.message?.takeIf { it.startsWith("Missing daily chart control: ") }?.let { putString("control", it) }

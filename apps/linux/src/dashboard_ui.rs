@@ -95,7 +95,7 @@ impl Page {
             Self::Nodes | Self::Speed | Self::Tests => (color!(0x176843), color!(0x78DEAD)),
             Self::Profile | Self::Subscriptions => (color!(0x633DA9), color!(0xBEA3FF)),
             Self::Advanced => (color!(0x795818), color!(0xE0BE82)),
-            Self::Diagnostics | Self::Settings => (color!(0x445668), color!(0xB0C0D0)),
+            Self::Network | Self::Diagnostics | Self::Settings => (color!(0x445668), color!(0xB0C0D0)),
         };
         if colors.background == DARK.paper { dark } else { light }
     }

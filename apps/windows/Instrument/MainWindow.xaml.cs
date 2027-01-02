@@ -83,7 +83,7 @@ public sealed partial class MainWindow : Window
             // A modal review or a slow operation can span several missed polls.
             if (busy) ExpireKernelBlock();
             // Refreshing through Action disables inputs, which would steal focus while editing offline.
-            if (!busy && !quitting && (hadRuntime || (SettingsPage.Visibility != Visibility.Visible && Config.Visibility != Visibility.Visible)))
+            if (!busy && !quitting && (hadRuntime || (NetworkSettings.Visibility != Visibility.Visible && Config.Visibility != Visibility.Visible)))
                 await Action(Refresh, false);
         };
         LoadDns();
@@ -99,17 +99,23 @@ public sealed partial class MainWindow : Window
     private void PaintPeriodicHealth()
     {
         bool live = hadRuntime && runtime.Running;
-        bool? enabled = live ? Runtime.HealthProbes(sample) : false;
+        bool? enabled = live && FreshTakeover != null ? Runtime.HealthProbes(sample) : null;
         bool canStart = CanStartPeriodic;
         PeriodicStart.IsEnabled = !busy && canStart;
         PeriodicStart.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
         PeriodicStop.Visibility = live && enabled != false ? Visibility.Visible : Visibility.Collapsed;
         PeriodicStop.IsEnabled = !busy && live;
+        PeriodicChange.Visibility = Show(live);
+        PeriodicChange.Tag = enabled == true ? "stop" : "start";
+        PeriodicChange.Content = enabled == true ? "停止测速并保持连接…" : "本次授权定期测速…";
+        PeriodicChange.IsEnabled = !busy && !quitting && live && enabled != null &&
+            displayedBlock is KernelBlock.Off or KernelBlock.Armed;
         PeriodicStatus.Text = !live ? canStart ? periodicFailure ?? "默认关闭。普通连接不会开启定期测速。" :
             "请先断开，选择已审阅的配置并处理本机覆写。使用签名规则时不可用。" : enabled switch
         {
             true => "本次连接已开启。断开或成功重载配置即停止。",
-            false => "本次连接未开启。请断开后重新授权。",
+            false when displayedBlock == KernelBlock.Tripped => "本次连接未开启。请先在网络增强中排除故障并重置阻断。",
+            false => "本次连接未开启。授权后立即开始测速。",
             null => "定期测速状态不可用。如需确保停止，请断开连接。"
         };
     }
@@ -125,7 +131,7 @@ public sealed partial class MainWindow : Window
     private async Task StartPeriodic(Func<string, Task<bool>> confirm)
     {
         if (!CanStartPeriodic || selections is not { } reviewed) return;
-        if (!await confirm($"{identity}\n{PeriodicScope.Text}\n不启用系统代理或增强模式。断开或成功重载配置即停止。")) return;
+        if (!await confirm($"{identity}\n{PeriodicScope.Text}\n仅连接本地端口，不启用系统代理或增强模式。")) return;
         if (!CanStartPeriodic || !ReferenceEquals(reviewed, selections))
         { periodicFailure = Notice.Text = "配置或连接已变化，请重新审阅。"; return; }
         connectionFailure = null;
@@ -314,6 +320,7 @@ public sealed partial class MainWindow : Window
     {
         ClearRequests();
         LeaveTunCapture();
+        BlockReceipt.Text = PeriodicReceipt.Text = "";
         runtime.Dispose(); hadRuntime = false; Route.Text = "等待查询";
         connectionFailure = unexpected ? "本地内核已退出。" : null;
         SelectionNote.Text = "";
@@ -453,6 +460,7 @@ public sealed partial class MainWindow : Window
             if (session == runtime.SessionId) AdoptSample(runtime.Running ? next : null);
             if (session == runtime.SessionId && tunCapture is { Recording: true, Busy: false })
                 await RunTunCapture("status");
+            if (session == runtime.SessionId) await PollMeasurements();
         }
         catch
         {
@@ -602,7 +610,7 @@ public sealed partial class MainWindow : Window
                 Run.IsEnabled = !busy && hadRuntime;
                 Pick.IsEnabled = OpenSample.IsEnabled = EditCopy.IsEnabled = false;
                 OpenManaged.IsEnabled = SaveManaged.IsEnabled = UndoManaged.IsEnabled = Install.IsEnabled = false;
-                if (!hadRuntime) Status.Text = "请先在设置中处理本机覆写。";
+                if (!hadRuntime) Status.Text = "请先在网络增强中处理本机覆写。";
             }
         }
         PaintSubscriptionControls();
@@ -612,8 +620,13 @@ public sealed partial class MainWindow : Window
         BackupUndo.Visibility = Show(previousBackup != null);
         BackupUndo.IsEnabled = BackupRestore.IsEnabled && previousBackup != null;
         PaintPreferenceChoices();
+        PaintNetwork();
         PaintPeriodicHealth();
+        PaintMeasurements();
         PaintTunCapture();
+        TraceScope.Text = Runtime.NetworkFlag(sample?["capabilities"] as JsonObject, "path_probe") == true
+            ? "仅显示内核已探测到的节点入口路径。路由模拟不会发送逐跳探测。"
+            : "当前未获系统逐跳探测能力。可查询规则命中和策略链，或主动测试握手与延迟；两者都不是逐跳路径。";
         LocalModules.IsEnabled = EditCopy.IsEnabled && profilePath != null && Format(profilePath) == "clash" && ruleStore == null;
         PaintRewriteControls();
         RecoverProxy.Visibility = Show(pending);
@@ -827,7 +840,7 @@ public sealed partial class MainWindow : Window
     private async void ClearUpstreamCacheClick(object sender, RoutedEventArgs e) => await Action(async () =>
     {
         var session = runtime.SessionId;
-        if (!runtime.Running || sampleSession != session || (bool?)SampleTakeover?["dns_enabled"] != true) return;
+        if (!runtime.Running || sampleSession != session || Runtime.NetworkFlag(FreshTakeover, "dns_enabled") != true) return;
         cacheReceiptSession = session;
         CacheReceipt.Text = "";
         var dialog = new ContentDialog
@@ -872,15 +885,16 @@ public sealed partial class MainWindow : Window
     }
     private void PaintDnsQuery(bool live)
     {
-        bool unavailable = (bool?)SampleTakeover?["dns_enabled"] == false;
-        bool canClear = live && sampleSession == runtime.SessionId && (bool?)SampleTakeover?["dns_enabled"] == true;
+        bool? enabled = Runtime.NetworkFlag(FreshTakeover, "dns_enabled");
+        bool unavailable = enabled == false;
+        bool canClear = live && enabled == true;
         ClearUpstreamCache.IsEnabled = canClear && !busy;
         if (!canClear || cacheReceiptSession != runtime.SessionId) CacheReceipt.Text = "";
         if (!live || unavailable) dnsAnswer = null;
         DnsListen.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
         if (dns.Enable == false) DnsListen.IsChecked = false;
         DnsListen.IsEnabled = !busy && !hadRuntime && profilePath != null && !DnsDirty && !dnsUnreadable && dns.Enable != false;
-        DnsQueryButton.IsEnabled = !busy && live && !unavailable && !string.IsNullOrWhiteSpace(DnsName.Text);
+        DnsQueryButton.IsEnabled = !busy && live && enabled == true && !string.IsNullOrWhiteSpace(DnsName.Text);
         DnsAnswer.Text = !live ? "本地内核未启动。" : unavailable ? "当前连接的 DNS 不可用。断开后可启用回环监听。" :
             dnsAnswer ?? "等待查询";
     }
@@ -905,10 +919,12 @@ public sealed partial class MainWindow : Window
     });
     private async void TraceTarget(object sender, RoutedEventArgs e) => await Action(async () =>
     {
-        Route.Text = "正在查询";
+        Route.Text = "查询未完成，请核对主机名或 IP 和当前连接。";
         TracePath.Text = "未探测";
         PaintPath(TraceStrip, null);
+        var session = runtime.SessionId;
         var result = await runtime.Trace(Target.Text.Trim());
+        if (runtime.SessionId != session || !runtime.Running) return;
         Route.Text = Presentation.Trace(result);
         var leaf = result["outbound_chain"]?.AsArray().Select(h => (string?)h?["node"]).FirstOrDefault(n => n != null && sample?["nodes"]?[n] != null);
         if (leaf != null)
@@ -918,7 +934,7 @@ public sealed partial class MainWindow : Window
             PaintPath(TraceStrip, node?["path"]);
         }
     });
-    private void ShowTray(object sender, RoutedEventArgs e) { CloseNodeConversion(); CloseDnsLab(); LeaveTunCapture(); AppWindow.Hide(); tray.ShowAtTray(); }
+    private void ShowTray(object sender, RoutedEventArgs e) { CloseNodeConversion(); CloseDnsLab(); LeaveTunCapture(); HideMeasurementSecrets(); AppWindow.Hide(); tray.ShowAtTray(); }
     internal async Task Quit()
     {
         CloseNodeConversion();

@@ -334,7 +334,8 @@ impl Settings {
         // The Linux adapter has its own default, distinct from the IR default.
         let mtu = self.local("tun.mtu").map(|_| ir.tun.mtu);
         let tun_blocker = ir.tun.missing_route_requirement().map(crate::tun_client::route_note);
-        Ok((Config { format: result.format, port: ir.mixed_port, mtu, tun_blocker, bytes: Arc::new(result.bytes), summary, readback }, ir))
+        Ok((Config { format: result.format, port: ir.mixed_port, mtu, tun_blocker, bytes: Arc::new(result.bytes),
+            dns_enabled: dns.enable, fake_ip: dns.fake_ip_enabled, sniff_enabled: ir.sniffer.enable, summary, readback }, ir))
     }
 }
 
@@ -345,6 +346,9 @@ pub struct Config {
     pub tun_blocker: Option<&'static str>,
     pub format: &'static str,
     pub bytes: Arc<Vec<u8>>,
+    pub dns_enabled: bool,
+    pub fake_ip: bool,
+    pub sniff_enabled: bool,
     pub summary: String,
     pub readback: Arc<std::collections::HashMap<&'static str, String>>,
 }

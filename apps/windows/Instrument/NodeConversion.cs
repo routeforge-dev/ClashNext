@@ -30,7 +30,7 @@ public sealed partial class MainWindow
         var from = new ComboBox { Header = "来源格式", HorizontalAlignment = HorizontalAlignment.Stretch,
             ItemsSource = new[] { "URI 列表（含 Base64）", "Clash YAML", "Surge 节点列表", "sing-box JSON", "逐文件自动识别" }, SelectedIndex = 0 };
         var to = new ComboBox { Header = "目标格式", HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = new[] { "Clash YAML", "sing-box JSON" }, SelectedIndex = 0 };
+            ItemsSource = new[] { "Clash YAML", "sing-box JSON", "URI 列表" }, SelectedIndex = 0 };
         var sources = new ComboBox { Header = "来源顺序", HorizontalAlignment = HorizontalAlignment.Stretch };
         static Button Command(string text) => new() { Content = text, Style = ConsoleStyle("CutButton") };
         var add = Command("添加列表…");
@@ -175,10 +175,15 @@ public sealed partial class MainWindow
                     0 => "uri-list", 1 => "clash", 2 => "surge-list", 3 => "singbox", 4 => "auto",
                     _ => throw new InvalidOperationException()
                 };
-                await conversion.PreviewAsync(source, to.SelectedIndex == 0 ? "clash" : "singbox", filter.Text, exclude.Text,
+                var target = to.SelectedIndex switch
+                {
+                    0 => "clash", 1 => "singbox", 2 => "uri-list", _ => throw new InvalidOperationException()
+                };
+                await conversion.PreviewAsync(source, target, filter.Text, exclude.Text,
                     sort.IsChecked == true, deduplicate.IsChecked == true);
                 report.Text = conversion.Preview!.ToString();
-                name.Header = to.SelectedIndex == 0 ? "新文件名（自动添加 .yaml）" : "新文件名（自动添加 .json）";
+                name.Header = target == "uri-list" ? "新文件名（自动添加 .txt）" :
+                    target == "clash" ? "新文件名（自动添加 .yaml）" : "新文件名（自动添加 .json）";
                 approval.Visibility = Visibility.Visible;
             });
         };

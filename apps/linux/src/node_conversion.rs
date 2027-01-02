@@ -284,7 +284,7 @@ impl Form {
             return column![panel(body
                 .push(record(title(&review.summary, 16)))
                 .push(caption("新文件绝对路径。只新建，不覆盖来源或已有文件。"))
-                .push(input(if self.options.to == "clash" { "/…/nodes.yaml" } else { "/…/nodes.json" }, &self.destination)
+                .push(input(match self.options.to { "clash" => "/…/nodes.yaml", "uri-list" => "/…/nodes.txt", _ => "/…/nodes.json" }, &self.destination)
                     .on_input(|value| Message::Convert(Event::Destination(value))))
                 .push(title("导出文件含明文凭据，请保存到只有你能访问的目录。", 16))
                 .push(row![action("取消并修改", Tone::Panel, send(Event::Cancel)),
@@ -311,7 +311,7 @@ impl Form {
         let ready = !self.sources.is_empty() && self.source_path.is_empty();
         column![panel(body
             .push(caption(format!("目标格式：{}", options.to)))
-            .push(row![to("clash", "Clash YAML"), to("singbox", "sing-box JSON")].spacing(8))
+            .push(row![to("clash", "Clash YAML"), to("singbox", "sing-box JSON"), to("uri-list", "URI 列表")].spacing(8))
             .push(row![
                 column![caption("名称包含 / 正则表达式"),
                     input("可留空", &options.filter).on_input(|value| Message::Convert(Event::Filter(value)))].spacing(4),

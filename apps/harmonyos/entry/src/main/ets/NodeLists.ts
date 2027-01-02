@@ -173,7 +173,7 @@ export class NodeLists {
       if (result.status !== 'rendered' || result.revision !== expected.revision || result.bytes !== expected.bytes ||
         result.nodes !== expected.nodes || result.sources !== expected.sources || result.filtered !== expected.filtered ||
         result.duplicates !== expected.duplicates || typeof result.document !== 'string' || !result.document) return failure(result);
-      const name = options.name + (options.to === 'clash' ? '.yaml' : '.json');
+      const name = options.name + (options.to === 'uri-list' ? '.txt' : options.to === 'clash' ? '.yaml' : '.json');
       await publish(folder, name, result.document, result.bytes);
       return '已导出到新文件，未应用到当前配置。';
     } catch {

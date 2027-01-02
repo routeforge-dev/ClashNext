@@ -135,6 +135,7 @@ using var runtime = new Runtime();
 await runtime.Start(profile, sandbox: true);
 using var child = Process.GetProcessById(runtime.Pid);
 await VerifyTunCapture.Run(runtime);
+await VerifyNetworkControls(runtime);
 var snapshot = await runtime.Snapshot(); Require((string?)snapshot["mode"] == "rule", "rule mode");
 Require((await runtime.QueryDns("cached.example", "A")).status == "dns_unavailable",
     "running without attached DNS must not resolve through Windows");
@@ -483,10 +484,31 @@ static async Task VerifyDnsEdits(string path)
     }
 }
 
+static async Task VerifyNetworkControls(Runtime runtime)
+{
+    var session = runtime.SessionId;
+    var initial = await runtime.ReadNetwork();
+    Require(!initial.Armed && !initial.Tripped && !initial.Probing && !initial.DnsEnabled &&
+        initial.Matches(await runtime.Snapshot()), "initial network controls did not match Mixed");
+    var armed = await runtime.ChangeNetwork(initial, "arm");
+    Require(armed.Armed && !armed.Tripped && armed.Matches(await runtime.Snapshot()), "guard did not arm");
+    var off = await runtime.ChangeNetwork(armed, "disarm");
+    Require(!off.Armed && !off.Tripped && off.Matches(await runtime.Snapshot()), "guard did not disarm");
+    // Even though all flags look identical again, consent predating the two writes is invalid.
+    try { await runtime.ChangeNetwork(initial, "arm"); throw new Exception("stale network review accepted"); }
+    catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Conflict) { }
+    Require((await runtime.ReadNetwork()).Revision == off.Revision && off.Matches(await runtime.Snapshot()) &&
+        !runtime.TunActive && runtime.SessionId == session, "conflict changed live state");
+    Console.WriteLine("network-controls: Mixed only, guarded arm/disarm, stale review refused, status and snapshot agree");
+}
+
 static async Task VerifyDns(string profile)
 {
     using var resolver = new Runtime();
     await resolver.Start(profile, sandbox: true, port: 0, enableDns: true);
+    var current = await resolver.ReadNetwork();
+    Require(current.DnsEnabled && current.Mode == "fake-ip" && current.Matches(await resolver.Snapshot()),
+        "active DNS mode missing before any mapping");
     var a = await resolver.QueryDns("cached.example", "A");
     Require(a is { status: "ok", source: "local", addresses: ["192.0.2.44"], ttl: null, fake_ip: null }, "local A lookup");
     Require(Presentation.DnsResult(a).Contains("来源：本地记录"), "local DNS source");

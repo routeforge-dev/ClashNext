@@ -186,6 +186,7 @@ public sealed partial class MainWindow
     {
         foreground = active;
         if (active || quitting) return;
+        HideMeasurementSecrets(clearInputs: false);
         ClearSyncSecrets();
         ResetCertificateReview();
         SourceUrl.Password = "";

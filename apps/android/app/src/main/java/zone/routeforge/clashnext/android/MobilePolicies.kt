@@ -36,6 +36,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -334,8 +336,10 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
     val selected = detail?.let { nodes?.optJSONObject(it) }
     if (selected != null) AlertDialog(onDismissRequest = { detail = null }, title = { Text(selected.field("name"), color = TitleInk.Nodes.color) },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            MeasurementEntry(vpn, detail)
             NodeDetails(selected, sample)
-        } }, confirmButton = { Action("关闭") { detail = null } })
+        } }, confirmButton = { Action("关闭") { detail = null } },
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn))
 }
 
 @Composable private fun GroupHeader(name: String, group: JSONObject, members: JSONArray, current: String?, manual: Boolean,

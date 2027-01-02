@@ -57,7 +57,7 @@ import java.util.Date
                                 Action("关闭订阅", Modifier.weight(1f), enabled = !inspector.busy, onClick = ::close)
                             }
                             if (vpn.phase != Phase.Offline) Reading("连接中仅可管理和刷新。断开后才能审阅、切换或恢复。")
-                            if (vpn.phase == Phase.Live) ProbeControls(vpn.probes)
+                            if (vpn.phase == Phase.Live) ProbeControls(vpn)
                             if (library.sources.isEmpty() && library.ready) Reading("添加 HTTPS 地址后，手动刷新并审阅配置。")
                             Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 for (source in library.sources) key(source.id) {
@@ -92,34 +92,48 @@ import java.util.Date
     }
 }
 
-@Composable internal fun ProbeControls(probes: HealthProbes?) {
-    if (probes == null) {
-        Reading("当前内核不提供定期测速。")
+@Composable internal fun ProbeControls(vpn: VpnState) {
+    val probes = vpn.probes
+    val before = vpn.network
+    if (vpn.phase != Phase.Live) {
+        Reading("连接本地端口或 VPN 后，可为本次连接授权定期测速。")
         return
     }
-    var confirming by remember(probes.session) { mutableStateOf(false) }
-    var busy by remember(probes) { mutableStateOf(false) }
+    if (probes == null || before == null) {
+        Reading("无法确认定期测速状态。请等待刷新或断开连接。")
+        return
+    }
+    if (before.guard == KernelGuard.Blocked) {
+        Reading("内核已阻断，定期测速已停止。请先在网络增强中解除阻断。")
+        return
+    }
+    var confirming by remember(before) { mutableStateOf(false) }
+    var busy by remember(before) { mutableStateOf(false) }
     fun request(enabled: Boolean) {
         confirming = false
-        busy = !Tunnel.changeProbes(probes.session, enabled)
+        busy = !Tunnel.changeProbes(probes.session, enabled, before)
     }
-    if (busy) Reading("本次连接繁忙，请重试。")
+    if (busy) Reading("连接繁忙或状态已变化，请重新核对。")
     if (probes.failed) Reading(if (probes.enabled) "未能停止，请重试或断开连接。" else "未开启测速，请检查是否有可测速的自动组。")
     when {
         probes.pending != null -> Reading("正在核对本次测速状态…")
         probes.enabled -> {
-            Text("本次定期测速已开启 / 每 300 秒")
+            Text("本次定期测速已开启 / 每轮结束后等待 300 秒")
+            Reading("测速会访问配置指定的地址。重载或断开后授权失效。")
             Action("停止定期测速") { request(false) }
         }
         confirming -> {
             Text("仅为本次${if (probes.session.local) "本地端口" else "VPN"}连接开启定期测速？")
-            Reading("立即测速，之后每 300 秒访问配置指定的测速地址。仅测 URL-Test、Fallback、LoadBalance、Smart 自动组的节点。可能访问第三方和局域网，仅在信任配置时授权。重载或断开即停止。")
+            Reading("立即访问配置指定的测速地址。每轮结束后等待 300 秒再测，并非固定每 300 秒启动。仅测 URL-Test、Fallback、LoadBalance、Smart 自动组。可能访问第三方和局域网，仅在信任配置时授权。重载或断开后授权失效。")
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Action("取消测速", Modifier.weight(1f)) { confirming = false }
                 Action("授权本次测速", Modifier.weight(1f), primary = true) { request(true) }
             }
         }
-        else -> Action("开启定期测速") { confirming = true }
+        else -> {
+            Reading("本次定期测速未开启。新连接需重新授权。")
+            Action("开启定期测速", enabled = vpn.guardPending == null && vpn.capture?.pending == null) { confirming = true }
+        }
     }
 }
 @Composable private fun SubscriptionInput(library: Subscriptions, close: () -> Unit) {

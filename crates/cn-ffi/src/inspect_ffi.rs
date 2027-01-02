@@ -105,6 +105,13 @@ fn node_list_review_hides_secrets_and_binds_selection_and_credentials() {
     let rendered = call(raw, revision);
     assert_eq!(rendered["status"], "rendered");
     assert!(rendered["document"].as_str().unwrap().contains("node.test"));
+    let links = original.replace("clash", "uri-list");
+    assert_eq!(call(links.as_bytes(), revision), json!({"status":"conflict"}));
+    let summary = call(links.as_bytes(), None);
+    assert_eq!(summary["nodes"], 1);
+    assert!(!summary.to_string().contains("private"));
+    let links = call(links.as_bytes(), summary["revision"].as_str());
+    assert!(links["document"].as_str().unwrap().starts_with("http://user:private@node.test:8080#"));
     // An undecodable Base64 envelope has no decoded line number. A literal
     // URI, including an unsupported scheme, has a physical source line.
     assert_eq!(call(br#"{"from":"uri-list","to":"clash","inputs":["\nwrong"]}"#, None),

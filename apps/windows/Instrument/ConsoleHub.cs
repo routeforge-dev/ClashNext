@@ -74,7 +74,7 @@ public sealed partial class MainWindow
         "policies" => "PoliciesInk",
         "overview" or "requests" or "traffic" => "RequestsInk",
         "rules" or "advanced" or "modules" or "rewrite" => "RulesInk",
-        "dns" or "mitm" => "DnsInk",
+        "network" or "dns" or "mitm" => "DnsInk",
         "nodes" or "speed" => "NodesInk",
         "profiles" or "subscriptions" => "SubscriptionsInk",
         "trace" or "capture" => "TraceInk",

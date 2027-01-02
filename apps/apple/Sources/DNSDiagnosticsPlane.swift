@@ -49,7 +49,6 @@ struct DNSDiagnosticsPlane: View {
         @Bindable var lookup = store.dnsLookup
         InstrumentPlane {
             InstrumentHeading(eyebrow: "DNS LOOKUP", section: .dns, title: "DNS 查询与 Fake-IP")
-            LabeledContent("DNS", value: store.snapshot.map { $0.takeover.dns_enabled ? "已启用" : "已关闭" } ?? "等待快照")
             if store.isSystemTunnelConnected || store.isLocalRuntimeRunning {
                 LabeledContent("当前策略", value: store.isSystemTunnelConnected ? TakeoverMethod.tun.title : "本地代理")
             } else {

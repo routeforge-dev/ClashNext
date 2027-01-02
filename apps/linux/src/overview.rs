@@ -128,11 +128,13 @@ impl Dashboard {
         let button = ui::press(title(label, 20), Tone::Switch, can_press.then_some(command), Length::Fixed(240.0), 52);
         let status = row![text(format!("{state} │ {} │", self.takeover_scope())).size(13), self.listener_row(13)]
             .spacing(4).align_y(Center);
-        let mut controls = column![button, status]
+        let network = action("网络增强", Tone::Panel, jump(Page::Network));
+        let switch = row![Space::new(102, 1), button, network].spacing(8).align_y(Center);
+        let mut controls = column![switch, status]
             .align_x(Center).spacing(5);
         if self.guard_reading() == Some(cn_client::RuntimeGuard::Blocked) {
             controls = controls.push(row![status_chip("内核已阻断", true),
-                caption("包括直连。排除故障后请在控制端重置。")].spacing(8).align_y(Center));
+                caption("包括直连。排除故障后请在网络增强中解除阻断。")].spacing(8).align_y(Center));
         } else if self.takeover_scope() == "仅本地端口" {
             controls = controls.push(caption("仅手动填写此地址的应用经过 ClashNext。").size(12));
         }

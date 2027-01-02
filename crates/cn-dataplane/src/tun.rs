@@ -144,6 +144,7 @@ impl Drop for UserspaceTunEngine {
         let mut binding = self.runtime.recorder.write();
         if binding.as_ptr() == Arc::as_ptr(&self.recorder) {
             *binding = std::sync::Weak::new();
+            self.runtime.revoke_measurements();
         }
         self.task.abort();
     }

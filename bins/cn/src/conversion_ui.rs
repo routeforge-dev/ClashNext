@@ -1,5 +1,5 @@
 //! Shared offline node-list form for the inline picker and full-screen dashboard.
-use crate::{sub::{ListJob, ListSource}, tui::terminal_ui::{query_tail, review_rows}, OutputFormat};
+use crate::{sub::{ListJob, ListSource, ListTarget}, tui::terminal_ui::{query_tail, review_rows}};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::path::PathBuf;
 
@@ -27,7 +27,9 @@ const FROM: [(ListSource, &str); 5] = [
     (ListSource::SurgeList, "Surge"), (ListSource::Singbox, "sing-box"),
     (ListSource::Auto, "逐文件自动识别"),
 ];
-const TO: [(OutputFormat, &str); 2] = [(OutputFormat::Clash, "Clash"), (OutputFormat::Singbox, "sing-box")];
+const TO: [(ListTarget, &str); 3] = [
+    (ListTarget::Clash, "Clash"), (ListTarget::Singbox, "sing-box"), (ListTarget::UriList, "URI 列表"),
+];
 
 #[derive(Default)]
 struct Form {
@@ -86,7 +88,7 @@ impl Form {
             }
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => match self.focus - n {
                 3 => self.from = (self.from + if key == KeyCode::Left { FROM.len() - 1 } else { 1 }) % FROM.len(),
-                4 => self.to = 1 - self.to,
+                4 => self.to = (self.to + if key == KeyCode::Left { TO.len() - 1 } else { 1 }) % TO.len(),
                 5 => self.deduplicate = !self.deduplicate,
                 _ => self.sort = !self.sort,
             },

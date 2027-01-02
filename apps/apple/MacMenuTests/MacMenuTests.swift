@@ -60,6 +60,11 @@ final class MacMenuTests: XCTestCase {
     }
 
     @MainActor
+    func testNetworkEnhancementReadsAndControlsTheCurrentConnection() {
+        exerciseNetworkEnhancement()
+    }
+
+    @MainActor
     func testIsolatedDNSModesConsentAndClearWithoutProfile() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -72,7 +77,11 @@ final class MacMenuTests: XCTestCase {
         XCTAssertTrue(dns.isEnabled && dns.isHittable)
         dns.click()
         try exerciseDNSLab(in: app) { name in
-            let control = name == "groups" ? "network-open-routing" : "dns-lab-close"
+            let control = switch name {
+            case "groups": "network-open-routing"
+            case "measure-offline": "measure-close"
+            default: "dns-lab-close"
+            }
             let window = app.windows.containing(.button, identifier: control).firstMatch
             capture(window.screenshot(), "DNS-lab-" + name)
         }

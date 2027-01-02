@@ -29,7 +29,7 @@ final class NodeListConversion {
         var deduplicate = false
         var name = "nodes"
 
-        var suffix: String { to == .clash ? ".yaml" : ".json" }
+        var suffix: String { to == .uri ? ".txt" : to == .clash ? ".yaml" : ".json" }
         var filename: String { name + suffix }
         var validName: Bool {
             !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !name.hasPrefix(".") &&

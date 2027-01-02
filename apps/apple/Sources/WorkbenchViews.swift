@@ -1965,7 +1965,7 @@ struct RuntimeOverridePlane: View {
             LabeledContent("实际监听") {
                 Text.endpoint(store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : nil, missing: "未监听")
             }
-            LabeledContent("运行中的嗅探", value: store.snapshot.map { $0.takeover.sniff_enabled ? "开启" : "关闭" } ?? "未观测")
+            LabeledContent("运行中的嗅探", value: store.networkOverview.currentSniff)
             Button { editing = true } label: {
                 Label("编辑本机覆写", systemImage: "slider.horizontal.3")
             }
@@ -2282,8 +2282,7 @@ struct RuntimePreferencesPlane: View {
     @ViewBuilder private var dns: some View {
         Text("Fake-IP 返回映射地址；Redir-Host 返回解析地址。切换解析模式不会开启系统 VPN。")
             .font(InstrumentType.text(.subheadline)).foregroundStyle(InstrumentSecondaryInk())
-        LabeledContent("运行中的 DNS", value: store.snapshot.map { $0.takeover.dns_enabled ? "开启" : "关闭" } ?? "未观测")
-            .accessibilityIdentifier("dns-live-state")
+        DNSModeReadout(overview: store.networkOverview)
         choices("DNS · IPv6", key: \.ipv6, options: switches)
         choices("DNS 开关", key: \.enabled, options: switches)
         if store.runtimeSettings.enabled == false { Text("系统 VPN 需要开启 DNS。").font(InstrumentType.text(.caption)) }
