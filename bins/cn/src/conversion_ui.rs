@@ -63,7 +63,7 @@ impl Form {
             input: self.sources.iter().map(PathBuf::from).collect(),
             filter: (!self.include.is_empty()).then(|| self.include.clone()),
             exclude: (!self.exclude.is_empty()).then(|| self.exclude.clone()),
-            deduplicate: self.deduplicate, sort: self.sort,
+            deduplicate: self.deduplicate, sort: self.sort, recipe: None,
         };
         Ok(Review { directory, result: job.render()? })
     }

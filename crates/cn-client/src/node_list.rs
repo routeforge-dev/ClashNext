@@ -13,6 +13,7 @@ struct Request {
     from: Source,
     to: ProxyProviderFormat,
     inputs: Vec<String>,
+    recipe: Option<cn_ir::node_list::recipe::Recipe>,
     filter: Option<String>,
     exclude: Option<String>,
     #[serde(default)]
@@ -23,6 +24,7 @@ struct Request {
 
 fn rejected(error: Error) -> Value {
     match error {
+        Error::Recipe(step) => json!({"status":"invalid", "reason":"recipe", "step":step}),
         Error::Filter => json!({"status":"invalid", "reason":"filter"}),
         Error::Size => json!({"status":"invalid", "reason":"size"}),
         Error::Link { input, line } => json!({"status":"invalid", "reason":"link", "input":input, "line":line}),
@@ -53,12 +55,13 @@ pub fn request(raw: &[u8], expected: Option<&str>) -> Value {
     let render = || {
         let mut list = Conversion::new(req.filter.as_deref(), req.exclude.as_deref(), req.deduplicate)?;
         for input in &req.inputs { list = list.add(req.from.resolve(input), input)?; }
-        list.finish(target, req.sort)
+        list.render(target, req.sort, req.recipe.as_ref())
     };
     let mut result = match render() { Ok(value) => value, Err(e) => return rejected(e) };
     let mut reply = json!({"status": if expected.is_none() {"preview"} else {"rendered"},
         "revision":revision, "sources":req.inputs.len(), "nodes":result.nodes, "filtered":result.filtered,
         "duplicates":result.duplicates, "bytes":result.document.len()});
+    if !result.steps.is_empty() { reply["steps"] = json!(result.steps); }
     if expected.is_some() {
         reply["document"] = Value::String(std::mem::take(&mut *result.document));
     }

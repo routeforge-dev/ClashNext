@@ -1,0 +1,77 @@
+use serde_json::{json, Value};
+use std::{fs, process::Command};
+
+fn request(steps: Value) -> Value {
+    json!({"from":"clash", "to":"clash", "inputs":[
+        "proxies:\n  - {name: base, type: http, server: private.test, port: 8888}\n  - {name: hop, type: socks5, server: '2001:db8::1', port: 1080, dialer-proxy: base}\n",
+        "proxies:\n  - {name: skip, type: http, server: unused.test, port: 8080}\n"],
+        "recipe":{"version":1,"steps":steps}})
+}
+
+#[test]
+fn recipe_updates_chained_references_keeps_source_ordinals_and_never_exposes_names() {
+    let req = request(json!([
+        {"op":"keep","when":{"source":1}},
+        {"op":"rename","pattern":"^base$","replacement":"renamed"},
+        {"op":"set","when":{"protocols":["SOCKS5"],"ipv6":true,"min_port":1080,"max_port":1080},"udp":true},
+        {"op":"priority","patterns":["^hop$"]},
+        {"op":"prefix","text":"work-"}
+    ]));
+    let raw = serde_json::to_vec(&req).unwrap();
+    let preview = cn_client::node_list::request(&raw, None);
+    assert_eq!(preview["status"], "preview");
+    assert_eq!(preview["steps"][0]["removed"], 1);
+    assert_eq!(preview["steps"][1]["changed"], 2);
+    assert_eq!(preview["steps"][2]["changed"], 1);
+    assert_eq!(preview["steps"][3]["changed"], 2);
+    for key in ["private.test", "work-", "renamed", "hop", "2001:db8", "document"] {
+        assert!(!preview.to_string().contains(key));
+    }
+    let reply = cn_client::node_list::request(&raw, preview["revision"].as_str());
+    let ir = cn_ir::clash::import_clash_yaml(reply["document"].as_str().unwrap()).unwrap();
+    let hop = ir.find_node("work-hop").unwrap();
+    assert!(hop.udp && hop.dialer_proxy.as_deref() == Some("work-renamed"));
+    assert!(ir.find_node("work-renamed").is_some() && ir.find_node("work-skip").is_none());
+}
+
+#[test]
+fn recipe_rejects_implicit_code_collisions_and_dangling_dependencies() {
+    for step in [json!({"op":"script","body":"not executable"}),
+                 json!({"op":"remove","when":{"name":"^base$"}}),
+                 json!({"op":"rename","pattern":"^base$","replacement":"hop"}),
+                 json!({"op":"remove","when":{}}),
+                 json!({"op":"set","when":{"source":1},"skip_cert_verify":true}),
+                 json!({"op":"keep","when":{"name":"["}})] {
+        let raw = serde_json::to_vec(&request(json!([step]))).unwrap();
+        let result = cn_client::node_list::request(&raw, None);
+        assert_eq!(result["status"], "invalid");
+        assert!(result.get("revision").is_none() && result.get("document").is_none());
+    }
+}
+
+#[test]
+fn recipe_file_edits_invalidate_approval_even_if_the_final_nodes_are_identical() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("input.txt");
+    let file = dir.path().join("steps.json");
+    let target = dir.path().join("nodes.txt");
+    fs::write(&source, "http://private.test:80#edge\n").unwrap();
+    let document = r#"{"version":1,"steps":[{"op":"sort","by":"name"},{"op":"suffix","text":"-A"}]}"#;
+    fs::write(&file, document).unwrap();
+    let run = |revision: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cn"));
+        cmd.args(["sub","convert","--from","uri-list","--to","uri-list","--input"]).arg(&source).arg("--recipe").arg(&file);
+        if let Some(rev) = revision { cmd.args(["--expect-revision", rev, "--output"]).arg(&target); }
+        else { cmd.arg("--preview"); }
+        let output = cmd.output().unwrap();
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("private.test"));
+        output
+    };
+    let review: Value = serde_json::from_slice(&run(None).stdout).unwrap();
+    let approval = review["revision"].as_str().unwrap();
+    fs::write(&file, document.replace("name", "source")).unwrap();
+    assert!(!run(Some(approval)).status.success() && !target.exists());
+    fs::write(&file, document).unwrap();
+    assert!(run(Some(approval)).status.success());
+    assert!(fs::read_to_string(target).unwrap().ends_with("#edge-A\n"));
+}
