@@ -3,6 +3,7 @@ import { kernelGuard } from './ConnectionState';
 import type { DnsRequest } from './DnsQuery';
 import { probeState } from './HealthProbes';
 import type { LiveReadback } from './DnsSettings';
+import { dnsReading } from './DnsSettings';
 import type { SelectedGroup } from './SourceEdit';
 import type { CaptureCapabilities, CaptureSnapshot } from './RequestCapture';
 import { captureState } from './RequestCapture';
@@ -45,6 +46,9 @@ export interface View extends LiveReadback, VpnPublication {
   classified?: number[];
   requestCapture?: boolean;
   healthProbes?: boolean;
+  controlsAvailable?: boolean;
+  currentDns?: string;
+  sniffEnabled?: boolean;
   groups: Group[]; connections: ConnectionRow[];
   nodeCount?: number; ungrouped?: Member[];
   active?: number; rules?: number; uploaded?: number; downloaded?: number;
@@ -63,6 +67,8 @@ interface RawNode {
   success_count: number; failure_count: number; active_connections: number; last_error: string | null;
 }
 interface Takeover extends VpnTakeover {
+  dns_mode?: string | null;
+  sniff_enabled?: boolean;
   mode?: string; available?: string[]; fake_ip_pool?: FakePool | null;
 }
 interface TakeoverCapabilities { tun: boolean; system_proxy: boolean; local_port: boolean }
@@ -239,6 +245,10 @@ export function project(s: Snapshot, session: string, replyId: string, reply: st
   view.comparedCount = compared;
   if (compared > 0) view.mismatchCount = mismatched;
   view.guard = kernelGuard(s.takeover);
+  if (s.takeover.tun_active === true) {
+    view.currentDns = dnsReading(s.takeover.dns_enabled, s.takeover.dns_mode);
+    if (typeof s.takeover.sniff_enabled === 'boolean') view.sniffEnabled = s.takeover.sniff_enabled;
+  }
   view.fakePool = s.takeover.fake_ip_pool ?? undefined;
   if (s.schema_version === 3) {
     view.daily = s.traffic.daily ?? undefined;

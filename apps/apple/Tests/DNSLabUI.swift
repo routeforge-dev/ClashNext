@@ -76,6 +76,23 @@ extension XCTestCase {
         press("network-settings-close")
         XCTAssertTrue(buttons["network-settings-close"].firstMatch.waitForNonExistence(timeout: 5))
         #if os(macOS)
+        route("网络增强")
+        #else
+        press("增强")
+        press("网络增强")
+        #endif
+        XCTAssertTrue(readings["network-block-unavailable"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(buttons["network-arm"].exists || buttons["session-probes-start"].exists)
+        XCTAssertFalse(buttons["network-open-routing"].exists || buttons["test-dns"].exists || buttons["capture-sample"].exists)
+        for id in ["takeover", "overrides", "dns"] {
+            XCTAssertTrue(buttons["network-open-" + id].firstMatch.isEnabled)
+        }
+        press("network-open-dns")
+        XCTAssertTrue(buttons["DNS 解析模式，Fake-IP"].firstMatch.waitForExistence(timeout: 5))
+        press("network-settings-close")
+        XCTAssertTrue(buttons["network-settings-close"].firstMatch.waitForNonExistence(timeout: 5))
+        print("CN_APPLE_NETWORK_OFFLINE_EDITORS_NO_AUTHORITY_OK")
+        #if os(macOS)
         route("设置", down: true)
         #else
         press("首页")
@@ -103,8 +120,15 @@ extension XCTestCase {
         let entry = buttons["test-dns"].firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 10))
         XCTAssertTrue(entry.isEnabled && entry.isHittable)
-        for id in ["test-speed", "test-trace", "test-policies"] { XCTAssertTrue(buttons[id].firstMatch.isEnabled) }
+        for id in ["test-speed", "test-trace", "test-policies", "test-path"] { XCTAssertTrue(buttons[id].firstMatch.isEnabled) }
         XCTAssertFalse(buttons["capture-sample"].exists || buttons["tun-capture-start"].exists)
+        press("measure-open")
+        XCTAssertTrue(readings["measure-unavailable"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(buttons["measure-review"].exists || buttons["measure-confirm"].exists || buttons["measure-copy"].exists)
+        capture("measure-offline")
+        press("measure-close")
+        XCTAssertTrue(buttons["measure-close"].firstMatch.waitForNonExistence(timeout: 5))
+        print("CN_APPLE_MEASURE_UI_OFFLINE_REFUSED_OK")
         press("test-trace")
         XCTAssertTrue(buttons["run-trace-button"].firstMatch.waitForExistence(timeout: 5))
         #if os(macOS)
@@ -154,5 +178,91 @@ extension XCTestCase {
         XCTAssertTrue(buttons["capture-sample"].firstMatch.isHittable)
         XCTAssertFalse(app.staticTexts["local-runtime-active-badge"].exists)
         print("CN_APPLE_INDEPENDENT_TEST_CAPTURE_NO_TUN_REFUSED_SAMPLE_OK")
+    }
+
+    // Only arm and disarm a real local listener. Never grant outbound access
+    // to the teaching profile. Both positive probe paths use loopback in the host tests.
+    @MainActor
+    func exerciseNetworkEnhancement() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-client.takeover", "localPort", "--temporary-subscriptions-test", "--load-sample", "--start-local-runtime"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["local-runtime-active-badge"].firstMatch.waitForExistence(timeout: 10))
+
+        @MainActor func press(_ id: String) {
+            #if os(macOS)
+            // App-wide queries can return the Touch Bar's duplicate Cancel
+            // button. Only the visible window or its sheet receives clicks.
+            let button = app.windows.buttons[id].firstMatch
+            #else
+            let button = app.buttons[id].firstMatch
+            #endif
+            XCTAssertTrue(button.waitForExistence(timeout: 5), id)
+            XCTAssertTrue(button.isEnabled, id)
+            #if os(macOS)
+            if id == "测试" && !button.isHittable {
+                app.scrollViews["主导航"].firstMatch.scroll(byDeltaX: 0, deltaY: -260)
+            }
+            XCTAssertTrue(button.isHittable, id)
+            button.click()
+            #else
+            if !button.isHittable { app.swipeUp() }
+            XCTAssertTrue(button.isHittable, id)
+            button.tap()
+            #endif
+        }
+        @MainActor func reading(_ id: String, _ expected: String) {
+            let text = app.staticTexts[id].firstMatch
+            #if os(macOS)
+            let predicate = NSPredicate(format: "exists == true AND value == %@", expected)
+            #else
+            let predicate = NSPredicate(format: "exists == true AND label == %@", expected)
+            #endif
+            let observed = XCTNSPredicateExpectation(predicate: predicate, object: text)
+            XCTAssertEqual(XCTWaiter.wait(for: [observed], timeout: 5), .completed, id)
+        }
+        #if os(iOS)
+        press("增强")
+        #endif
+        press("网络增强")
+        reading("network-takeover-state", "当前接管：仅本地端口")
+        reading("dns-live-state", "当前 DNS：Fake-IP")
+        reading("network-block-state", "内核故障阻断：未开启")
+        press("network-arm")
+        XCTAssertTrue(app.buttons["开启故障阻断"].firstMatch.waitForExistence(timeout: 5))
+        press("取消")
+        XCTAssertTrue(app.buttons["开启故障阻断"].firstMatch.waitForNonExistence(timeout: 5))
+        reading("network-block-state", "内核故障阻断：未开启")
+        press("network-arm")
+        press("开启故障阻断")
+        reading("network-block-state", "内核故障阻断：已开启，尚未阻断")
+        XCTAssertFalse(app.buttons["network-reset"].exists)
+        press("network-disarm")
+        press("关闭故障阻断")
+        reading("network-block-state", "内核故障阻断：未开启")
+        #if os(macOS)
+        press("测试")
+        #else
+        press("工具")
+        #endif
+        XCTAssertTrue(app.buttons["test-dns"].firstMatch.waitForExistence(timeout: 5))
+        press("measure-open")
+        reading("measure-phase", "未测")
+        let review = app.buttons["measure-review"].firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        XCTAssertFalse(review.isEnabled)
+        XCTAssertFalse(app.buttons["measure-stop"].exists || app.buttons["measure-confirm"].exists)
+        press("measure-close")
+        XCTAssertTrue(app.buttons["measure-close"].firstMatch.waitForNonExistence(timeout: 5))
+        print("CN_APPLE_MEASURE_UI_LOCAL_NO_AUTO_START_OK")
+        reading("session-probes-state", "仅本地端口 / 本次未授权")
+        press("session-probes-start")
+        XCTAssertTrue(app.buttons["仅本次开启"].firstMatch.waitForExistence(timeout: 5))
+        press("取消")
+        XCTAssertTrue(app.buttons["仅本次开启"].firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["session-probes-stop"].exists)
+        print("CN_APPLE_NETWORK_UI_DNS_ARM_CANCEL_DISARM_PROBE_CANCEL_OK")
     }
 }

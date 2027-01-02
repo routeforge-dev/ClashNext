@@ -59,13 +59,21 @@ static void *serve_capture(void *unused) {
         int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
         if (fd < 0 && errno == EINTR) continue;
         if (fd < 0) break;
-        char expected[36];
-        if (trusted_peer(fd) && recv(fd, expected, sizeof(expected), MSG_TRUNC) == 36 &&
-            !memcmp(expected, owner, 36) && send(fd, "OK", 2, MSG_NOSIGNAL) == 2) {
-            uint8_t request[512];
-            ssize_t n = recv(fd, request, sizeof(request), MSG_TRUNC);
-            if (n > 0 && (size_t)n <= sizeof(request) && atomic_load(&running)) {
-                char *json = cn_tun_capture_json(session, request, (size_t)n);
+        // Capture keeps its original 36-byte hello. Never infer the service
+        // from the JSON: status and clear have different meanings on each.
+        char expected[37];
+        ssize_t hello = trusted_peer(fd) ? recv(fd, expected, sizeof(expected), MSG_TRUNC) : -1;
+        bool network = hello == 37 && expected[36] == 'N';
+        bool measurements = hello == 37 && expected[36] == 'M';
+        if ((hello == 36 || network || measurements) && !memcmp(expected, owner, 36) &&
+            send(fd, "OK", 2, MSG_NOSIGNAL) == 2) {
+            uint8_t request[MEASUREMENT_COMMAND_MAX];
+            size_t limit = measurements ? MEASUREMENT_COMMAND_MAX : TUN_COMMAND_MAX;
+            ssize_t n = recv(fd, request, limit, MSG_TRUNC);
+            if (n > 0 && (size_t)n <= limit && atomic_load(&running)) {
+                char *json = measurements ? cn_tun_measurements_json(session, request, (size_t)n)
+                           : network ? cn_tun_network_json(session, request, (size_t)n)
+                                     : cn_tun_capture_json(session, request, (size_t)n);
                 if (json) {
                     if (atomic_load(&running)) send(fd, json, strlen(json), MSG_NOSIGNAL);
                     cn_json_free(json);
@@ -112,16 +120,21 @@ done:
 
 // UI taskpool only. Use the sandbox socket even if both abilities happen to
 // share one process. No fallback to a prepared or replacement TUN handle.
-char *pump_capture_request(const char *directory, const char *id, const uint8_t *request, size_t length) {
+static char *control_request(const char *directory, const char *id, const uint8_t *request, size_t length, char tag) {
     struct sockaddr_un address = {0};
-    if (!capture_address(&address, directory, id) || !length || length > 512) return NULL;
+    size_t limit = tag == 'M' ? MEASUREMENT_COMMAND_MAX : TUN_COMMAND_MAX;
+    if (!capture_address(&address, directory, id) || !length || length > limit) return NULL;
     int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     if (fd < 0) return NULL;
-    char ack[2], *reply = NULL;
+    char ack[2], hello[37], *reply = NULL;
+    memcpy(hello, id, 36);
+    hello[36] = tag;
+    const ssize_t size = tag ? 37 : 36;
     struct timeval timeout = { .tv_sec = 1 };
     if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) ||
         connect(fd, (struct sockaddr *)&address, sizeof(address)) || !trusted_peer(fd) ||
-        send(fd, id, 36, MSG_NOSIGNAL) != 36 || recv(fd, ack, sizeof(ack), MSG_TRUNC) != 2 || memcmp(ack, "OK", 2) ||
+        send(fd, hello, (size_t)size, MSG_NOSIGNAL) != size ||
+        recv(fd, ack, sizeof(ack), MSG_TRUNC) != 2 || memcmp(ack, "OK", 2) ||
         send(fd, request, length, MSG_NOSIGNAL) != (ssize_t)length) goto done;
     ssize_t n = recv(fd, ack, sizeof(ack), MSG_PEEK | MSG_TRUNC);
     if (n <= 0 || n > 40000) goto done;
@@ -136,6 +149,18 @@ char *pump_capture_request(const char *directory, const char *id, const uint8_t 
 done:
     close(fd);
     return reply;
+}
+
+char *pump_capture_request(const char *directory, const char *id, const uint8_t *request, size_t length) {
+    return control_request(directory, id, request, length, 0);
+}
+
+char *pump_network_request(const char *directory, const char *id, const uint8_t *request, size_t length) {
+    return control_request(directory, id, request, length, 'N');
+}
+
+char *pump_measurements_request(const char *directory, const char *id, const uint8_t *request, size_t length) {
+    return control_request(directory, id, request, length, 'M');
 }
 
 static bool transient(void) {

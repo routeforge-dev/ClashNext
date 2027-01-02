@@ -371,6 +371,11 @@ impl SharedDns {
         Ok(())
     }
 
+    /// Read the current policy, not the pool: live mappings survive mode changes.
+    pub fn enhanced_mode(&self) -> &'static str {
+        if self.0.policy.read().config.fake_ip_enabled { "fake-ip" } else { "redir-host" }
+    }
+
     /// Preserve the configured listener, including port 0, for formats without one.
     pub fn configured_listen(&self) -> String {
         self.policy().config.listen.clone()

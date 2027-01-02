@@ -506,7 +506,7 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
     let trace_live_human =
         String::from_utf8(run_cn(&["trace", "stream.corp.test", "--control", &ctrl_str]).stdout)
             .unwrap();
-    assert!(trace_live_human.contains("[OBSERVED / 已观测]"));
+    assert!(trace_live_human.contains("[ESTIMATED / 预计]"));
     assert!(trace_live_human.contains("live_runtime"));
     assert!(trace_live_human.contains("Main (select) -> s2-chained"));
 
@@ -524,6 +524,22 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
     assert_eq!(trace_by_id["group_hops"][0]["group"], "Main");
     assert_eq!(trace_by_id["group_hops"][0]["selected"], "s2-chained");
     assert_eq!(trace_by_id["final_action"], "proxy");
+    let observed = run_cn(&["trace", "--id", &conn_id_str, "--control", &ctrl_str]);
+    assert!(String::from_utf8_lossy(&observed.stdout).contains("[OBSERVED / 已观测]"));
+    let policy = run_cn_json(&["test", "trace", "stream.corp.test", "--control", &ctrl_str, "--redacted"]);
+    let actual = run_cn_json(&["test", "trace", "--id", &conn_id_str, "--control", &ctrl_str, "--redacted"]);
+    assert_eq!(policy["source"], "runtime_policy");
+    assert_eq!(actual["source"], "connection");
+    for report in [policy, actual] {
+        assert_eq!(report["action"], "proxy");
+        assert_eq!(report["rule_index"], 0);
+        assert_eq!(report["group_hops"], 1);
+        assert_eq!(report["outbound_hops"], 2);
+        let text = report.to_string();
+        for private in ["stream.corp", "Main", "s2-chained", "s1-entry", "connection_id", "127.0.0.1", "203.0.113.88"] {
+            assert!(!text.contains(private));
+        }
+    }
 
     let status_doc = run_cn_json(&[
         "status",

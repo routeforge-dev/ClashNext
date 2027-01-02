@@ -152,7 +152,7 @@ impl Dashboard {
         let guard = self.guard_reading();
         let warning = matches!(guard, Some(RuntimeGuard::Blocked | RuntimeGuard::Unknown));
         let detail = match guard {
-            Some(RuntimeGuard::Blocked) => "此内核已阻断流量，含直连。排除故障后请在控制端重置。",
+            Some(RuntimeGuard::Blocked) => "此内核已阻断流量，含直连。排除故障后请在网络增强中解除阻断。",
             Some(RuntimeGuard::Unknown) => "请核对接管状态。仅凭端口监听无法确认流量是否放行。",
             _ => "仅限当前内核。不提供系统级断网保护，退出后系统可能直连。",
         };
@@ -163,6 +163,7 @@ impl Dashboard {
             caption("报告仅含检查状态和线路统计，保存到主目录。"),
             row![status_chip(guard.map_or("内核未连接", RuntimeGuard::label), warning), caption(detail).width(Length::Fill)]
                 .spacing(10).align_y(Center)].spacing(6);
+        tools = tools.push(action("网络增强", Tone::Panel, jump(Page::Network)));
         if !self.diagnostic_note.is_empty() { tools = tools.push(caption(&self.diagnostic_note)); }
         let mut checks = column![Page::Diagnostics.tint(title(format!("检查结果 │ {alerts} 项需要看一眼 │ {missing} 项未测试"), 18))];
         let cols = if self.wide() { 3 } else { 1 };

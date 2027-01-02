@@ -287,9 +287,18 @@ mod tests {
         recorder.observe(&reply, false);
         assert_eq!(status(rt)["reason"], "timeout");
         assert_eq!(status(rt)["packets"], 0);
+        let expired = status(rt);
         engine.on_memory_warning().unwrap();
+        assert_ne!(status(rt)["revision"], expired["revision"]);
         let new = start(rt, &status(rt)["revision"], "both");
         assert_eq!(new["status"], "recording");
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !rt.snapshot_v2(false)["events"].as_array().unwrap().iter().any(|e| e["kind"] == "memory_warning") {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        assert_eq!(status(rt)["revision"], new["revision"]);
+        assert_eq!(status(rt)["status"], "recording");
         rt.set_kill_switch(true);
         rt.trip_kill_switch("test");
         assert_eq!(status(rt)["status"], "idle");

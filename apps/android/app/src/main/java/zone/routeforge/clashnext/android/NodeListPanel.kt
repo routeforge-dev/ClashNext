@@ -110,7 +110,12 @@ internal object CreateLocalFile : ActivityResultContracts.CreateDocument("applic
                                 Action("取消并返回修改", Modifier.fillMaxWidth(), onClick = { lists.cancel() })
                                 Action("确认导出明文", Modifier.fillMaxWidth(), primary = true) {
                                     if (lists.approve(review)) launchPicker {
-                                        val suffix = if (lists.options.to == NodeFormat.Clash) "yaml" else "json"
+                                        val suffix = when (lists.options.to) {
+                                            NodeFormat.Clash -> "yaml"
+                                            NodeFormat.Links -> "txt"
+                                            NodeFormat.Surge -> "list"
+                                            else -> "json"
+                                        }
                                         creator.launch("ClashNext-节点-${UUID.randomUUID().toString().take(8)}.$suffix")
                                     }
                                 }
@@ -162,8 +167,9 @@ internal object CreateLocalFile : ActivityResultContracts.CreateDocument("applic
     if (lists.count > 0) Action("清空列表", Modifier.fillMaxWidth(), onClick = lists::clearInputs)
     HorizontalDivider()
     Text("目标格式", Modifier.semantics { heading() }, fontWeight = FontWeight.Bold)
-    Segments(listOf("Clash", "sing-box"), if (options.to == NodeFormat.Clash) 0 else 1) {
-        lists.configure(lists.options.copy(to = if (it == 0) NodeFormat.Clash else NodeFormat.SingBox))
+    val targets = listOf(NodeFormat.Clash, NodeFormat.SingBox, NodeFormat.Links, NodeFormat.Surge)
+    Segments(listOf("Clash", "sing-box", "URI 列表", "Surge"), targets.indexOf(options.to)) {
+        lists.configure(lists.options.copy(to = targets[it]))
     }
     Text("按节点名称筛选（可选）", Modifier.semantics { heading() }, fontWeight = FontWeight.Bold)
     OutlinedTextField(options.filter, { lists.configure(lists.options.copy(filter = it)) }, Modifier.fillMaxWidth(),

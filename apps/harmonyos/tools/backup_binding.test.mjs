@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { createServer as createHttpServer } from 'node:http';
 import { createConnection, createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { closeSync, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
@@ -11,7 +12,10 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { BackupDocuments, PreferenceDocuments } from '../entry/src/main/ets/BackupDocuments.ts';
 import { guardStatus, kernelGuard } from '../entry/src/main/ets/ConnectionState.ts';
-import { DnsSettings, preferenceSelection, PreferenceState } from '../entry/src/main/ets/DnsSettings.ts';
+import { DnsSettings, dnsReading, dnsSummary, sniffSummary, preferenceSelection, PreferenceState } from '../entry/src/main/ets/DnsSettings.ts';
+import { NetworkReview, guardOperation } from '../entry/src/main/ets/NetworkControls.ts';
+import { Measurements } from '../entry/src/main/ets/Measurements.ts';
+import { ProbeConsent, probeState, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
 import { DnsLab } from '../entry/src/main/ets/DnsLab.ts';
 import { headerFile, TunCapture, verifyCaptureLease } from '../entry/src/main/ets/TunCapture.ts';
 import { ProfileSession } from '../entry/src/main/ets/SourceEdit.ts';
@@ -329,7 +333,7 @@ test('CN37-DEF-39-HARMONYOS host: cancel, stale picker, bad capture and failure 
 
 // The application pump receives an ordinary, private AF_UNIX stream instead
 // of a privileged device. The separate control socket and Rust engine are real.
-async function packetChannel(t) {
+async function packetChannel(t, source) {
   const { dir, fd } = nodeFolder(t);
   const path = join(dir, 'frames');
   const server = createServer({ pauseOnConnect: true });
@@ -339,7 +343,7 @@ async function packetChannel(t) {
   const host = createConnection(path);
   const [device] = await ready;
   const id = randomUUID();
-  const profile = bytes("mode: rule\ndns: {enable: true, nameserver: ['192.0.2.53']}\nrules: ['MATCH,REJECT']\n");
+  const profile = source ?? bytes("mode: rule\ndns: {enable: true, nameserver: ['192.0.2.53']}\nrules: ['MATCH,REJECT']\n");
   const open = session => {
     core.prepare(profile, bytes('{}'), 1500);
     assert.equal(core.bindTunCapture(dir, session), false);
@@ -383,6 +387,305 @@ function frame() {
   packet.writeUInt16BE(65535 - checksum, 10);
   return packet;
 }
+
+test('CN55-56-76-HARMONYOS host: private TUN guard review, conflict, DNS and sniffer readback', async t => {
+  const profile = bytes("mode: rule\nsniffer: {enable: true}\ndns: {enable: true, enhanced-mode: fake-ip, nameserver: ['127.0.0.1:5353']}\nrules: ['MATCH,REJECT']\n");
+  const { id, dir, call, command } = await packetChannel(t, profile);
+  const request = async (session, text) => core.tunNetwork(dir, session, bytes(text));
+  const live = () => JSON.parse(core.snapshot()).takeover;
+  const sample = live();
+  assert.equal(dnsReading(sample.dns_enabled, sample.dns_mode), 'Fake-IP');
+  assert.equal(sample.sniff_enabled, true);
+  const inherited = new DnsSettings();
+  const preview = settings => settings.preview(profile, bytes, (data, options) => core.settingsProfile(data, options));
+  assert.match(dnsSummary('Fake-IP', inherited, preview(inherited)), /解析模式跟随配置.*\n下次连接：Fake-IP$/);
+  const changed = inherited.withAdvanced('dns.enhanced-mode', 'redir-host').withOverride('sniffer.enable', 'false');
+  const saved = preview(changed);
+  assert.match(dnsSummary('Fake-IP', changed, saved), /已保存 Redir-Host.*\n下次连接：Redir-Host.*待重启/);
+  assert.match(sniffSummary(sample.sniff_enabled, changed, saved), /已保存关闭.*下次连接：关.*待重启/);
+  assert.equal(live().dns_mode, 'fake-ip');
+  const wrongService = new NetworkReview(id, 'arm', call, Date.now);
+  assert.equal(await wrongService.begin(), false);
+  const review = () => new NetworkReview(id, guardOperation(kernelGuard(live())), request, Date.now);
+  const stale = review();
+  assert.ok(await stale.begin());
+  let clock = 1;
+  const expired = new NetworkReview(id, 'arm', request, () => clock);
+  assert.ok(await expired.begin());
+  clock += 30001;
+  assert.equal(await expired.confirm(id), false);
+  assert.equal(expired.guard, 'off');
+  const cancelled = review();
+  assert.ok(await cancelled.begin());
+  cancelled.cancel();
+  assert.equal(await cancelled.confirm(id), false);
+  assert.equal(kernelGuard(live()), 'off');
+  const arm = review();
+  assert.ok(await arm.begin() && await arm.confirm(id));
+  assert.equal(kernelGuard(live()), 'armed');
+  const disarm = review();
+  assert.ok(await disarm.begin() && await disarm.confirm(id));
+  assert.equal(await stale.confirm(id), false);
+  assert.equal(stale.guard, 'off');
+  assert.equal(kernelGuard(live()), 'off');
+  const ineligible = new NetworkReview(id, START_PROBES, request, Date.now);
+  assert.ok(await ineligible.begin());
+  assert.equal(await ineligible.confirm(id), false);
+  assert.equal(ineligible.probes, false);
+  assert.equal(command(status).status, 'idle');
+  const current = JSON.parse(await request(id, JSON.stringify(status)));
+  assert.ok(!core.snapshot().includes(current.revision));
+  assert.deepEqual(readdirSync(dir).sort(), ['.tun-control', 'frames']);
+});
+
+test('CN55-56-76-HARMONYOS host: loopback automatic groups, revoke in-flight dial, no grant after reconnect', async t => {
+  const listener = createServer();
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const peers = new Set();
+  listener.on('connection', socket => {
+    peers.add(socket);
+    socket.once('close', () => peers.delete(socket));
+  });
+  t.after(() => { listener.close(); for (const peer of peers) peer.destroy(); });
+  const port = listener.address().port;
+  const source = bytes(`proxies:
+  - {name: leaf, type: socks5, server: 127.0.0.1, port: ${port}}
+proxy-groups:
+  - {name: auto, type: url-test, proxies: [leaf], url: 'http://127.0.0.1:${port}/check', interval: 60}
+dns: {enable: true, enhanced-mode: redir-host, nameserver: ['127.0.0.1:5353']}
+rules: ['MATCH,auto']
+`);
+  const { id, dir, open } = await packetChannel(t, source);
+  const channel = async (session, raw) => core.tunNetwork(dir, session, bytes(raw));
+  const snapshot = () => JSON.parse(core.snapshot());
+  const enabled = () => {
+    const sample = snapshot();
+    return probeState(sample.schema_version, sample.capabilities);
+  };
+  const probes = new ProbeConsent();
+  probes.observe(id, enabled(), snapshot().groups.auto.kind === 'url-test');
+  assert.equal(snapshot().takeover.dns_mode, 'redir-host');
+  assert.equal(probes.enabled, false);
+  const stale = new NetworkReview(id, START_PROBES, channel, Date.now);
+  assert.ok(await stale.begin());
+  for (const operation of ['arm', 'disarm']) {
+    const change = new NetworkReview(id, operation, channel, Date.now);
+    assert.ok(await change.begin() && await change.confirm(id));
+  }
+  assert.equal(await stale.confirm(id), false);
+  assert.equal(stale.probes, false);
+  assert.equal(enabled(), false);
+  const start = new NetworkReview(id, START_PROBES, channel, Date.now);
+  assert.ok(await start.begin());
+  const grant = probes.begin();
+  assert.ok(grant && probes.confirm(grant));
+  const connected = once(listener, 'connection', { signal: AbortSignal.timeout(3000) });
+  probes.submitted(START_PROBES);
+  const accepted = await start.confirm(id);
+  probes.observe(id, enabled(), true);
+  probes.completed(accepted);
+  assert.ok(accepted && !probes.message && probes.enabled && start.probes);
+  assert.equal(await start.confirm(id), false);
+  const [peer] = await connected;
+  const [greeting] = await once(peer, 'data', { signal: AbortSignal.timeout(3000) });
+  assert.equal(greeting[0], 5);
+  const closed = once(peer, 'close', { signal: AbortSignal.timeout(3000) });
+  const stop = new NetworkReview(id, STOP_PROBES, channel, Date.now);
+  assert.ok(await stop.begin() && await stop.confirm(id));
+  assert.equal(enabled(), false);
+  await closed;
+  const again = new NetworkReview(id, START_PROBES, channel, Date.now);
+  assert.ok(await again.begin() && await again.confirm(id));
+  const abandoned = new NetworkReview(id, 'arm', channel, Date.now);
+  assert.ok(await abandoned.begin());
+  core.stop();
+  await assert.rejects(channel(id, JSON.stringify(status)), /No current TUN channel/);
+  const other = randomUUID();
+  open(other);
+  assert.equal(await abandoned.confirm(other), false);
+  await assert.rejects(channel(id, JSON.stringify(status)), /No current TUN channel/);
+  assert.equal(enabled(), false);
+  assert.equal(kernelGuard(snapshot().takeover), 'off');
+});
+
+async function awaitMeasurements(tests, view) {
+  const deadline = AbortSignal.timeout(3000);
+  while (view().phase === 'running') {
+    await delay(10, undefined, { signal: deadline });
+    await tests.refresh();
+  }
+}
+
+test('CN59-60-HARMONYOS host N-API: consent expiry, cancel closes in-flight SOCKS and skips queue, private pages', async t => {
+  const listener = createServer();
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  let reject = false;
+  let connections = 0;
+  const peers = new Set();
+  listener.on('connection', socket => {
+    peers.add(socket);
+    connections++;
+    socket.once('close', () => peers.delete(socket));
+    if (reject) socket.once('data', () => socket.end(Buffer.from([5, 255])));
+  });
+  t.after(() => { listener.close(); for (const peer of peers) peer.destroy(); });
+  const nodes = Array.from({ length: 9 }, (_, i) =>
+    `  - {name: leaf${i}, type: socks5, server: 127.0.0.1, port: ${listener.address().port}}`);
+  const source = bytes(`mode: global\nproxies:\n${nodes.join('\n')}\ndns: {enable: true, nameserver: ['127.0.0.1:5353']}\nrules: ['MATCH,REJECT']\n`);
+  const { id, dir, command } = await packetChannel(t, source);
+  const channel = async (session, text) => core.tunMeasurements(dir, session, bytes(text));
+  await assert.rejects(channel(randomUUID(), JSON.stringify(status)), /No current TUN channel/);
+  for (const size of [0, 4097]) {
+    assert.throws(() => core.tunMeasurements(dir, id, new ArrayBuffer(size)), /Invalid TUN command/);
+  }
+  assert.throws(() => core.tunNetwork(dir, id, new ArrayBuffer(513)), /Invalid TUN command/);
+  let view;
+  let now = 0;
+  const tests = new Measurements(channel, state => { view = state; }, () => id, () => now);
+  await tests.attach(id);
+  assert.equal(view.phase, 'idle');
+  const review = () => tests.review('', true, 'http://127.0.0.1/check', '', '5000');
+  const declined = review();
+  assert.ok(declined);
+  tests.dismiss(declined);
+  await tests.confirm(declined);
+  const expired = review();
+  assert.ok(expired);
+  now += 30001;
+  await tests.confirm(expired);
+  assert.equal(JSON.parse(await channel(id, JSON.stringify(status))).phase, 'idle');
+  const connected = once(listener, 'connection', { signal: AbortSignal.timeout(3000) });
+  await tests.confirm(review());
+  assert.equal(view.phase, 'running');
+  assert.equal(view.total, 9);
+  const [peer] = await connected;
+  const [greeting] = await once(peer, 'data', { signal: AbortSignal.timeout(3000) });
+  assert.equal(greeting[0], 5);
+  const closed = once(peer, 'close', { signal: AbortSignal.timeout(3000) });
+  await tests.stop();
+  await closed;
+  assert.equal(view.phase, 'cancelled');
+  assert.equal(view.completed, 0);
+  await tests.previewReport();
+  assert.ok(!view.report);
+  assert.equal(command(status).status, 'idle');
+  assert.equal(connections, 1);
+  reject = true;
+  await tests.confirm(review());
+  await awaitMeasurements(tests, () => view);
+  assert.equal(view.phase, 'complete');
+  assert.equal(view.completed, 9);
+  assert.equal(connections, 10);
+  assert.deepEqual(view.rows.map(row => row.index), [0, 1, 2, 3, 4, 5, 6, 7]);
+  await tests.refresh(8);
+  assert.deepEqual(view.rows.map(row => row.index), [8]);
+  assert.ok(view.rows[0].result !== 'ok' && view.rows[0].delay_ms === null && view.rows[0].handshake_ms === null);
+  await tests.clear();
+  assert.equal(view.phase, 'idle');
+  assert.equal(view.rows.length, 0);
+  const selected = tests.review('leaf1', false, 'http://127.0.0.1/check', '', '5000');
+  await tests.confirm(selected);
+  await awaitMeasurements(tests, () => view);
+  assert.ok(view.phase === 'complete' && view.total === 1 && view.rows[0].name === 'leaf1');
+  reject = false;
+  await tests.confirm(tests.review('leaf1', false, 'http://127.0.0.1/check', '', '100'));
+  await awaitMeasurements(tests, () => view);
+  assert.ok(view.phase === 'complete' && view.rows[0].result === 'timeout');
+  assert.ok(view.rows[0].delay_ms === null && view.rows[0].handshake_ms === null);
+});
+
+test('CN59-60-HARMONYOS host N-API: loopback GET and exit, allowlisted report, expiry and revocation before copy', async t => {
+  const exit = '203.0.113.7';
+  const requests = [];
+  const server = createHttpServer((request, response) => {
+    requests.push(request.method + ' ' + request.url);
+    const body = request.url === '/exit' ? exit : '';
+    response.writeHead(200, { 'Content-Length': body.length, Connection: 'close' });
+    response.end(body);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const path = '/private?fixture=' + 'x'.repeat(550);
+  const { dir, id, open } = await packetChannel(t);
+  let current = id;
+  let view;
+  let now = 1;
+  let extra = false;
+  const channel = async (session, raw) => {
+    const text = core.tunMeasurements(dir, session, bytes(raw));
+    if (!extra || JSON.parse(raw).op !== 'report') return text;
+    const response = JSON.parse(text);
+    if (response.report) {
+      response.report.samples[0].exit_ip = exit;
+      response.report.url = origin + path;
+      if (extra === 'invalid') response.report.samples[0].result = exit;
+    }
+    return JSON.stringify(response);
+  };
+  const tests = new Measurements(channel, state => { view = state; }, () => current, () => now);
+  await tests.attach(id);
+  const review = () => tests.review('DIRECT', false, origin + path, origin + '/exit', '5000');
+  const stale = review();
+  assert.ok(stale);
+  current = randomUUID();
+  await tests.confirm(stale);
+  assert.equal(JSON.parse(await channel(id, JSON.stringify(status))).phase, 'idle');
+  current = id;
+  await tests.attach(id);
+  await tests.confirm(review());
+  await awaitMeasurements(tests, () => view);
+  assert.equal(view.phase, 'complete');
+  assert.ok(requests.length === 2 && requests[0] === 'GET ' + path && requests[1] === 'GET /exit');
+  const [row] = view.rows;
+  assert.ok(row.result === 'ok' && row.exit_observed && row.exit_ip === exit);
+  assert.ok(Number.isSafeInteger(row.delay_ms) && Number.isSafeInteger(row.handshake_ms));
+  const revision = JSON.parse(await channel(id, JSON.stringify(status))).revision;
+  assert.ok(!core.snapshot().includes(revision));
+  assert.ok(!JSON.stringify(view).includes(revision));
+  extra = true;
+  await tests.previewReport();
+  const safe = view.report;
+  const forbidden = [revision, id, 'url', origin, 'private', exit, 'exit_ip', 'name', 'DIRECT'];
+  assert.ok(safe && forbidden.every(value => !safe.includes(value)));
+  const report = JSON.parse(safe);
+  assert.equal(report.kind, 'latency');
+  assert.equal(report.samples[0].exit_observed, true);
+  assert.equal(report.samples[0].delay_ms, row.delay_ms);
+  const copies = [];
+  const publish = async document => { copies.push(document); };
+  const token = tests.reviewCopy();
+  await tests.copy(token, publish);
+  await tests.copy(token, publish);
+  assert.ok(copies.length === 1 && copies[0] === safe);
+  extra = 'invalid';
+  await tests.previewReport();
+  assert.ok(!view.report);
+  extra = false;
+  await tests.previewReport();
+  const expired = tests.reviewCopy();
+  assert.ok(expired);
+  now += 30001;
+  await tests.copy(expired, publish);
+  assert.equal(copies.length, 1);
+  await tests.previewReport();
+  const revoked = tests.reviewCopy();
+  assert.ok(revoked);
+  assert.equal(JSON.parse(await channel(id, JSON.stringify({ op: 'clear', revision }))).phase, 'idle');
+  await tests.copy(revoked, publish);
+  assert.equal(copies.length, 1);
+  assert.ok(!view.report);
+  assert.deepEqual(readdirSync(dir).sort(), ['.tun-control', 'frames']);
+  core.stop();
+  current = randomUUID();
+  open(current);
+  await assert.rejects(channel(id, JSON.stringify(status)), /No current TUN channel/);
+  await tests.attach(current);
+  assert.equal(view.phase, 'idle');
+});
 
 test('CN37-F-HARMONYOS host N-API: private current TUN, consent, RAW headers, exclusive save and revoke', async t => {
   const { id, dir, fd, host, call, command, open } = await packetChannel(t);

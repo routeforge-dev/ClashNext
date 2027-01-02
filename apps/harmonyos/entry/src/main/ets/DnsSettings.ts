@@ -17,6 +17,7 @@ export interface SettingsPreview {
   ipv6: boolean;
   mtu: number;
   candidates: Record<string, string>;
+  nextDns?: string;
 }
 
 // Reported by the running VPN session about itself: the digest of the runtime bytes it
@@ -25,6 +26,33 @@ export interface LiveReadback {
   runtimeRevision?: string;
   mtu?: number;
   mode: string;
+}
+
+export function dnsReading(enabled?: boolean, mode?: string | null): string | undefined {
+  if (enabled === false) return '未启用';
+  if (enabled !== true) return undefined;
+  if (mode === 'fake-ip') return 'Fake-IP';
+  if (mode === 'redir-host') return 'Redir-Host';
+  return undefined;
+}
+
+function nextReading(current: string | undefined, value: string | undefined): string {
+  return '下次连接：' + (value ?? '未确认') + (current && value && current !== value ? ' / 待重启 VPN' : '');
+}
+
+export function dnsSummary(current: string | undefined, settings: DnsSettings, saved: SettingsPreview | null): string {
+  const local = settings.advancedDraft('dns.enhanced-mode');
+  const enabled = settings.advancedDraft('dns.enable');
+  const source = local === undefined ? '解析模式跟随配置' : '已保存 ' + dnsReading(true, local);
+  const flag = enabled === undefined ? '开关跟随配置' : enabled === 'true' ? '已保存开启' : '已保存关闭';
+  return `${source} / ${flag}\n${nextReading(current, saved?.nextDns)}`;
+}
+
+export function sniffSummary(current: boolean | undefined, settings: DnsSettings, saved: SettingsPreview | null): string {
+  const local = settings.overrideDraft('sniffer.enable');
+  const source = local === undefined ? '跟随配置' : local === 'true' ? '已保存开启' : '已保存关闭';
+  const reading = typeof current === 'boolean' ? (current ? '开' : '关') : undefined;
+  return source + ' / ' + nextReading(reading, saved?.candidates['sniffer.enable']);
 }
 
 export const SAVED_PENDING = '已保存，待重连生效。';
@@ -497,6 +525,7 @@ export class DnsSettings {
         dns.source !== (this.mode === 'follow' ? 'inherited' : 'local') || typeof dns.value !== 'boolean' ||
         (this.mode !== 'follow' && dns.value !== (this.mode === 'on'))) throw new Error('invalid settings report');
     return { revision: report.revision, runtime: report.runtime_revision, candidates: candidates,
+      nextDns: dnsReading(report.settings['dns.enable'].value as boolean, report.settings['dns.enhanced-mode'].value as string),
       vpnBlock: vpnBlock((key: string): SettingValue => report.settings[key].value),
       mtu: (local['tun.mtu'] as number | undefined) ?? 1500,
       routing: checkedRouting(mode.value, this.routing), ipv6: dns.value };

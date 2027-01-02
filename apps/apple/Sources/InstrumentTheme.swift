@@ -28,7 +28,7 @@ extension InstrumentPalette {
         case .policies: Self.hex(isDark ? 0x90B5FF : 0x2256AE)
         case .overview, .connections, .traffic: rateInk(upload: false)
         case .rules, .modules, .scripts, .rewrite: rateInk(upload: true)
-        case .dns, .mitm: Self.hex(isDark ? 0xFF85B7 : 0x9E2058)
+        case .network, .dns, .mitm: Self.hex(isDark ? 0xFF85B7 : 0x9E2058)
         case .nodes, .speed: Self.hex(isDark ? 0x78DEAD : 0x176843)
         case .subscriptions, .profiles: Self.hex(isDark ? 0xBEA3FF : 0x633DA9)
         case .advanced: Self.hex(isDark ? 0xE0BE82 : 0x795818)
@@ -409,13 +409,15 @@ extension InstrumentFormat {
         return "\(ms) ms"
     }
 
-    @MainActor
-    static func copyToClipboard(_ text: String) {
+    @MainActor @discardableResult
+    static func copyToClipboard(_ text: String) -> Bool {
         #if os(macOS)
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        return NSPasteboard.general.setString(text, forType: .string)
         #elseif os(iOS)
+        let before = UIPasteboard.general.changeCount
         UIPasteboard.general.string = text
+        return UIPasteboard.general.changeCount != before
         #endif
     }
 }
