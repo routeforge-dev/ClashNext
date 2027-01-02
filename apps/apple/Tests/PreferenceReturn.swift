@@ -122,7 +122,7 @@ final class DNSLabTests: XCTestCase {
 }
 
 final class NodeListConversionTests: XCTestCase {
-    private func directory() throws -> URL {
+    func directory() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

@@ -50,6 +50,10 @@ Press **停止抓包** to finish early. If there are packets, **另存 PCAP…**
 
 If the profile or settings changed outside the app, the save is refused. Disconnect, use **设置 → 重新读取偏好** and review the current profile before saving again. An unconfirmed result is not a successful save: check both readings before retrying.
 
+While disconnected, use **配置 → 编辑本次覆写 → 恢复编辑前原文** to undo all changes in this editor, including typed or pasted replacements. The original file stays untouched. **预览差异** checks the draft before switching the session copy. Cancelling the preview keeps the draft; **放弃编辑** or switching away from the window discards it. Reconnect to use the reviewed copy.
+
+**原文对照** shows the old and new line totals, the first difference and the span on each side, including comments and line endings. The spans can include unchanged lines between edits. Zero lines on one side means an insertion or deletion. This comparison also appears when choosing a subscription, reviewing a sync or backup and undoing a pending managed save. If the old source is unavailable, the review cannot confirm equality.
+
 For a disconnected Clash profile, **编辑本次覆写 → 编辑规则列表** works on a draft of a block-style rule list or an explicit empty list. Insert, move, replace, delete or undo before returning to the source editor for comparison. Use the source editor directly for other layouts.
 
 **本机模块库** stores local module text and arguments privately for the selected source. New modules start disabled. Later entries take priority. Review changes before saving the library, then choose **生成离线候选** and review the comparison separately to use a session copy. Only rules and hosts are applied; scripts, rewrites and MITM stay inactive. The original subscription is not modified.
@@ -78,9 +82,13 @@ While disconnected, **配置 → 手动同步** backs up only the selected, revi
 
 Retry with the original S3 access ID. If you switch accounts, select a new operation instead of retrying the previous one. Profile reviews distinguish unchanged rules, changed content, reordering and combined changes, even when the rule count stays the same.
 
-On a second device, use **拉取并审阅** before selecting a different file. Review the source, fingerprints and changes. Only confirmation switches the private copy, never the original file or a running connection. **对照远端** compares without adopting or forcing a write, even on conflict. **离线撤销上次采用** restores the previous local version when available, using the same target fields (including WebDAV username) without passwords. This leaves the remote version intact and counts as a local edit on the next sync.
+On a second device, use **拉取并审阅** before selecting a different file. Review the source, fingerprints and changes. Only confirmation switches the private copy, never the original file or a running connection. **对照远端** compares without adopting or forcing a write, even on conflict. **离线撤销上次采用** restores the previous local version when available, using the same target fields (including WebDAV username) without passwords. A different selected file or subscription cannot inherit this undo, even if its contents match. This leaves the remote version intact and counts as a local edit on the next sync.
 
 If storage denies access, check the account and permissions. The rejected operation cannot be retried with its old authorization. Re-enter credentials and check status first, especially after an upload with an uncertain outcome.
+
+In **配置 → 节点转换…**, add local node lists, then open **处理链** to filter, rename, prioritize, sort or set UDP/TFO after merging. Choose an operation and **添加步骤**, then select a numbered step to edit or move it. All specified conditions must match. Sources are numbered from 1. Only explicit sort steps run while the chain is enabled. Uncheck **启用处理链** to keep the draft but return to ordinary conversion.
+
+**另存处理链…** creates a new current-user-only JSON file (up to 32 steps and 64 KiB). Use a private, unsynced folder: it contains your conditions and replacement text in plaintext, not the node lists. **加载处理链…** replaces the draft with the chosen file and enables it. **预览** checks expressions and shows how each step affected the nodes. After editing or reloading, preview again before confirming export to a new file. Conversion never connects or changes your active profile.
 
 In **配置 → HTTPS 订阅**, enter an HTTPS address, choose the format and select **添加订阅**. Repeat for each source. Windows protects addresses for the current user; configuration copies are plaintext in the app’s local user directory. If Windows protection is unavailable, the new subscription lasts only until the main window loses focus. Addresses with embedded user credentials or fragments and redirects are rejected. Downloads are limited to 8 MiB and 20 seconds.
 

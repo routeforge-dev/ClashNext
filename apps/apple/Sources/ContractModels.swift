@@ -785,6 +785,84 @@ struct TargetRouteChangeV2: Codable, Sendable, Equatable, Identifiable {
     let new_final_action: String?
 
     var id: String { target }
+
+    var changeReading: String {
+        func action(_ value: String?) -> String {
+            switch value {
+            case "direct": "直连"
+            case "proxy": "代理"
+            case "reject": "拒绝"
+            case "reject_drop": "丢弃"
+            default: "未知"
+            }
+        }
+        // Group and node names are arbitrary user data, not a safe label.
+        var result = "\(action(old_final_action)) → \(action(new_final_action))"
+        if old_rule_status != new_rule_status || old_rule_target != new_rule_target { result += " / 匹配变化" }
+        if old_outbound_chain != new_outbound_chain { result += " / 出站链变化" }
+        return result
+    }
+}
+
+// A missing first_line is not JSON null. Keep the semantic diff usable when
+// the optional range is missing, ill-typed or inconsistent with its totals.
+enum ProfileSourceRange: Codable, Sendable, Equatable {
+    case unavailable
+    case identical(lines: Int)
+    case changed(first: Int, oldLines: Int, newLines: Int, oldSpan: Int, newSpan: Int)
+
+    private enum Key: String, CodingKey { case first_line, old_lines, new_lines, old_span, new_span }
+
+    init(from decoder: Decoder) throws {
+        self = .unavailable
+        guard let fields = try? decoder.container(keyedBy: Key.self), fields.contains(.first_line),
+              let old = try? fields.decode(Int.self, forKey: .old_lines),
+              let new = try? fields.decode(Int.self, forKey: .new_lines),
+              let left = try? fields.decode(Int.self, forKey: .old_span),
+              let right = try? fields.decode(Int.self, forKey: .new_span),
+              (0...Int(CN_MAX_PROFILE_BYTES)).contains(old), (0...Int(CN_MAX_PROFILE_BYTES)).contains(new),
+              (0...old).contains(left), (0...new).contains(right), old - left == new - right else { return }
+        if (try? fields.decodeNil(forKey: .first_line)) == true {
+            if left == 0 && right == 0 { self = .identical(lines: old) }
+        } else if let first = try? fields.decode(Int.self, forKey: .first_line),
+                  first > 0, first - 1 <= old - left, left > 0 || right > 0 {
+            self = .changed(first: first, oldLines: old, newLines: new, oldSpan: left, newSpan: right)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: Key.self)
+        switch self {
+        case .unavailable: return
+        case .identical(let lines):
+            try fields.encodeNil(forKey: .first_line)
+            try fields.encode(lines, forKey: .old_lines)
+            try fields.encode(lines, forKey: .new_lines)
+            try fields.encode(0, forKey: .old_span)
+            try fields.encode(0, forKey: .new_span)
+        case let .changed(first, old, new, left, right):
+            try fields.encode(first, forKey: .first_line)
+            try fields.encode(old, forKey: .old_lines)
+            try fields.encode(new, forKey: .new_lines)
+            try fields.encode(left, forKey: .old_span)
+            try fields.encode(right, forKey: .new_span)
+        }
+    }
+
+    var reading: String {
+        switch self {
+        case .unavailable: return "原文行范围不可用。"
+        case .identical(let lines): return "原文一致，共 \(lines) 行。"
+        case let .changed(first, old, new, left, right):
+            func span(_ length: Int) -> String {
+                if length == 0 { return "0 行" }
+                if length == 1 { return "第 \(first) 行" }
+                return "第 \(first)–\(first + length - 1) 行"
+            }
+            let change = left == 0 ? "插入" : right == 0 ? "删除" : "差异"
+            return "首处\(change)：第 \(first) 行\n原版共 \(old) 行 / 范围：\(span(left))\n新版共 \(new) 行 / 范围：\(span(right))"
+        }
+    }
 }
 
 struct ProfileDiffV2: Codable, Sendable, Equatable {
@@ -797,6 +875,19 @@ struct ProfileDiffV2: Codable, Sendable, Equatable {
     let new_mode: String?
     let mode_changed: Bool
     let setting_changes: [String: [String]]?
+    private let source_range: ProfileSourceRange?
+
+    var sourceRange: ProfileSourceRange {
+        guard origin == "offline_profile", status == "ok", error == nil, let source_range else { return .unavailable }
+        if let old_profile_id, let new_profile_id {
+            switch source_range {
+            case .identical where old_profile_id != new_profile_id: return .unavailable
+            case .changed where old_profile_id == new_profile_id: return .unavailable
+            default: break
+            }
+        }
+        return source_range
+    }
 
     var settingChangeRows: [String] {
         ["mixed-port", "allow-lan", "ipv6", "log-level", "dns.enable", "dns.ipv6", "dns.enhanced-mode"].compactMap { key in

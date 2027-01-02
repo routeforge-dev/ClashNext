@@ -249,12 +249,13 @@ impl Dashboard {
         panel(body)
     }
 
-    fn sync_changes<'a>(&self, summary: &'a Summary, effective: Option<&'a str>) -> Element<'a, Message> {
+    fn sync_changes<'a>(&self, summary: &'a Comparison, effective: Option<&'a str>) -> Element<'a, Message> {
         let changes = column![Page::Routing.tint(title(summary.routing.as_str(), 16)),
             Page::Rules.tint(title(summary.rules.as_str(), 15)), title(summary.inventory.as_str(), 15)].width(Length::Fill);
         let mut settings = column![].width(Length::Fill).spacing(5);
         if let Some(value) = effective { settings = settings.push(title(value, 15)); }
-        settings = settings.push(caption(summary.settings.as_str()));
+        settings = settings.push(Page::Profile.tint(title(summary.range.as_str(), 15)));
+        if !summary.settings.is_empty() { settings = settings.push(caption(summary.settings.trim_start())); }
         record(self.policy_columns(changes.into(), settings.into()))
     }
 
@@ -282,7 +283,7 @@ impl Dashboard {
                 .push(self.sync_changes(saved, None));
         }
         if op != Operation::Compare {
-            body = body.push(caption("核对路由和手选，明确的直连规则可能放行流量。确认后仍断开，不启用接管。"))
+            body = body.push(caption("核对路由和手选，明确的直连规则可能放行流量。确认后仍需手动重连，不启用接管。"))
                 .push(self.pin_actions(&review.pins, true));
         }
         let mut buttons = row![action("保留当前配置", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit))].spacing(8);

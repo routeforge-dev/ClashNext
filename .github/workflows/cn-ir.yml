@@ -22,6 +22,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo +stable test --workspace
+      - name: Check the locked Store and Direct dependency graphs and notices
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-license-expression
+          /usr/bin/python3 -I apps/linux/ci/notices.py --editions "$RUNNER_TEMP/edition-licenses"
+          cp Cargo.lock "$RUNNER_TEMP/edition-licenses/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: edition-licenses-${{ github.sha }}
+          path: ${{ runner.temp }}/edition-licenses/
+          if-no-files-found: error
+          retention-days: 7
       - name: Check isolated script runtime
         run: |
           cargo +stable clippy -p cn-script --all-targets --features https --no-deps -- -D warnings

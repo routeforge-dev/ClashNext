@@ -1,6 +1,6 @@
 //! User-reviewed module collections. Only the explicit remote entry point can download.
 #[cfg(feature = "remote-modules")]
-mod remote;
+pub(crate) mod remote;
 #[cfg(feature = "remote-modules")]
 pub use remote::remote_request;
 use crate::{profile_store::Error, runtime_config::lock_settings, MAX_PROFILE_BYTES};

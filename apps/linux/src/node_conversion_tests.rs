@@ -86,11 +86,43 @@ fn base64_surge_and_clash_are_lists_and_diagnostics_hide_source_text() {
 }
 
 #[test]
+fn node_filters_linux_manual_qx_loon_strict_and_per_file_auto() {
+    let root = tempfile::tempdir().unwrap();
+    let qx = "shadowsocks=one.test:8443,method=aes-128-gcm,password=fixture-a,tag=HK01";
+    let loon = "JP02=shadowsocks,two.test,443,chacha20-ietf-poly1305,\"fixture-b\"";
+    let mut form = Form::default();
+    for (from, line, other, name, password) in [
+        ("qx", qx, loon, "HK01", "fixture-a"), ("loon", loon, qx, "JP02", "fixture-b"),
+    ] {
+        let _ = form.update(Event::From(from));
+        let inputs = [source(root.path(), 1, line)];
+        let candidate = preview(&form.options, &inputs).unwrap();
+        assert!(candidate.summary.starts_with("来源 1  /  节点 1  /  已过滤 0  /  去重 0"));
+        let target = root.path().join(format!("{from}.yaml"));
+        Export::prepare(&candidate, target.clone(), &Arc::downgrade(&form.generation)).unwrap().publish().unwrap();
+        let yaml: serde_yaml::Value = serde_yaml::from_slice(&fs::read(target).unwrap()).unwrap();
+        assert!(yaml["proxies"][0]["name"].as_str() == Some(name));
+        assert!(yaml["proxies"][0]["password"].as_str() == Some(password));
+        // An explicit format cannot silently fall back to the other dialect.
+        let bad = source(root.path(), 2, &format!("{line}\n\n{other}"));
+        let error = preview(&form.options, &[bad]).err().unwrap();
+        assert!(error.contains("第 1 份") && error.contains("第 3 行"));
+        for private in [".test", "fixture-", "HK01", "JP02", candidate.revision.as_str()] {
+            assert!(!candidate.summary.contains(private) && !error.contains(private));
+        }
+    }
+    let _ = form.update(Event::From("auto"));
+    let mixed = [source(root.path(), 1, qx), source(root.path(), 2, loon)];
+    assert!(preview(&form.options, &mixed).unwrap().summary.starts_with("来源 2  /  节点 2"));
+}
+
+#[test]
 fn edits_and_cancel_revoke_approval_and_ignore_late_worker_results() {
     let root = tempfile::tempdir().unwrap();
     let inputs = vec![source(root.path(), 1, PRIVATE), source(root.path(), 2, "http://a.example:8080#A")];
     let target = root.path().join("output.yaml");
-    for edit in [Event::Source("another".into()), Event::From("clash"), Event::To("singbox"),
+    for edit in [Event::Source("another".into()), Event::From("clash"), Event::From("qx"), Event::From("loon"),
+        Event::To("singbox"),
         Event::Filter("A".into()), Event::Exclude("Z".into()), Event::Sort(true), Event::Deduplicate(true),
         Event::Earlier(1), Event::Remove(0), Event::Clear, Event::Cancel] {
         let mut form = Form { sources: inputs.clone(), ..Form::default() };

@@ -3,6 +3,7 @@ import fs from '@ohos.file.fs';
 import Want from '@ohos.app.ability.Want';
 import cryptoFramework from '@ohos.security.cryptoFramework';
 import { checkedScope, ImportedProfile, Selections, unpackImport, sameBytes } from './SourceEdit';
+import { NodeInput } from './NodeLists';
 
 export const BUNDLE: string = 'zone.routeforge.clashnext';
 export const VPN_WANT: Want = { bundleName: BUNDLE, abilityName: 'ClashNextVpn' };
@@ -88,6 +89,23 @@ export function saveSelections(dir: string, original: Selections, next: Selectio
       });
   } finally {
     fs.closeSync(lock);
+  }
+}
+
+export function readPrivateText(uri: string, limit: number): NodeInput {
+  if (!uri.startsWith('file://')) throw new Error('invalid document');
+  const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+  try {
+    const stat = fs.statSync(file.fd);
+    if (!stat.isFile()) throw new Error('invalid document');
+    const data = readBoundedFile(file.fd, stat.size, limit);
+    try {
+      return { text: decodeText(data), bytes: data.byteLength };
+    } finally {
+      new Uint8Array(data).fill(0);
+    }
+  } finally {
+    fs.closeSync(file);
   }
 }
 

@@ -210,13 +210,13 @@ import java.util.Date
     Reading("${profileFormats[review.profile.format]} / ${takeoverTitle(review.local)}")
     Reading("节点 ${counts.field("nodes")} / 策略组 ${counts.field("groups")} / 规则 ${counts.field("rules")}")
     Reading("SHA-256 / ${review.revision}")
+    review.diff?.let { Diff(it, review.source.title) } ?: Reading("没有当前配置，无法对照原文。")
     if (review.invalidChoices) {
         Text(SubscriptionProblem.Choices.message)
         Reading("清除后将跟随此订阅的默认选择，可能使用直连。不会应用此版本，需再次审阅。")
         Action("确认清除此订阅的选择", enabled = !inspector.busy) { inspector.confirmSubscription(review, clear = true) }
     } else {
         Reading("下次连接 / ${modeTitle(review.mode)} / 已保存 ${review.selections.members?.size ?: 0} 项选择")
-        review.diff?.let { Diff(it) }
         if (counts.optInt("rules") == 0) Text("此配置没有路由规则。未匹配的流量可能直连。")
         Text("只替换当前离线配置，不连接、不授权。请核对路由模式与策略，默认成员可能为直连。")
         Action("确认切换订阅", Modifier.fillMaxWidth(), enabled = !inspector.busy, primary = true) {

@@ -246,7 +246,8 @@ public sealed partial class MainWindow
                 BackupReport.Text = "备份与当前配置相同，未切换。";
                 return;
             }
-            bool adopted = await Preview(stage, owned: true, compareWith: selected, confirm: async summary =>
+            bool adopted = await Preview(stage, owned: true, compareWith: selected,
+                candidateLabel: undo ? "恢复前副本" : "加密备份", confirm: async summary =>
             {
                 RequireCurrent();
                 if (SyncSlot.Hash(stage) != candidate) throw new InvalidDataException();

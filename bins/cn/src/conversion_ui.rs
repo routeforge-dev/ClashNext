@@ -1,4 +1,5 @@
-//! Shared offline node-list form for the inline picker and full-screen dashboard.
+//! Offline conversion tools shared by the inline picker and full-screen dashboard.
+mod documents;
 use crate::{sub::{ListJob, ListSource, ListTarget}, tui::terminal_ui::{query_tail, review_rows}};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::path::PathBuf;
@@ -22,14 +23,19 @@ pub(crate) fn new_file_directory(output: &str) -> Result<[u64; 2], &'static str>
     crate::parent_id(path).map_err(|_| "无法打开输出目录")
 }
 
-const FROM: [(ListSource, &str); 5] = [
+const FROM: [(ListSource, &str); 7] = [
     (ListSource::UriList, "URI / Base64"), (ListSource::Clash, "Clash"),
     (ListSource::SurgeList, "Surge"), (ListSource::Singbox, "sing-box"),
+    (ListSource::Qx, "Quantumult X"), (ListSource::Loon, "Loon"),
     (ListSource::Auto, "逐文件自动识别"),
 ];
-const TO: [(ListTarget, &str); 4] = [
+pub(crate) const TO: [(ListTarget, &str); 14] = [
     (ListTarget::Clash, "Clash"), (ListTarget::Singbox, "sing-box"),
     (ListTarget::UriList, "URI 列表"), (ListTarget::SurgeList, "Surge 列表"),
+    (ListTarget::SurgeMac, "Surge Mac"), (ListTarget::Loon, "Loon"), (ListTarget::Qx, "Quantumult X"),
+    (ListTarget::Surfboard, "Surfboard"), (ListTarget::Egern, "Egern"), (ListTarget::Shadowrocket, "Shadowrocket"),
+    (ListTarget::Stash, "Stash"), (ListTarget::Mihomo, "Clash.Meta / Mihomo"),
+    (ListTarget::Json, "JSON"), (ListTarget::V2ray, "V2Ray / Base64"),
 ];
 
 #[derive(Default)]
@@ -43,6 +49,7 @@ struct Form {
     to: usize,
     deduplicate: bool,
     sort: bool,
+    chain: crate::recipe_ui::Chain,
     focus: usize,
     message: String,
 }
@@ -50,6 +57,8 @@ struct Form {
 struct Review {
     directory: [u64; 2],
     result: cn_ir::node_list::Converted,
+    receipts: Vec<String>,
+    page: usize,
 }
 
 impl Form {
@@ -58,14 +67,17 @@ impl Form {
             return Err("请填写输入和新建文件的路径。".into());
         }
         let directory = new_file_directory(&self.output)?;
+        let recipe = self.chain.recipe()?;
         let job = ListJob {
-            from: FROM[self.from].0, to: TO[self.to].0,
+            from: FROM[self.from].0, to: Some(TO[self.to].0),
             input: self.sources.iter().map(PathBuf::from).collect(),
             filter: (!self.include.is_empty()).then(|| self.include.clone()),
             exclude: (!self.exclude.is_empty()).then(|| self.exclude.clone()),
-            deduplicate: self.deduplicate, sort: self.sort,
+            deduplicate: self.deduplicate, sort: self.sort && recipe.is_none(), recipe: None,
         };
-        Ok(Review { directory, result: job.render()? })
+        let result = job.render(recipe.as_ref())?;
+        let receipts = self.chain.receipts(&result);
+        Ok(Review { directory, result, receipts, page: 0 })
     }
 
     fn edit(&mut self, key: KeyCode, ctrl: bool) {
@@ -91,6 +103,10 @@ impl Form {
                 3 => self.from = (self.from + if key == KeyCode::Left { FROM.len() - 1 } else { 1 }) % FROM.len(),
                 4 => self.to = (self.to + if key == KeyCode::Left { TO.len() - 1 } else { 1 }) % TO.len(),
                 5 => self.deduplicate = !self.deduplicate,
+                _ if self.chain.active() => {
+                    self.message = " 排序由处理链决定，Ctrl+R 编辑。".into();
+                    return;
+                }
                 _ => self.sort = !self.sort,
             },
             _ => return,
@@ -105,7 +121,7 @@ impl Form {
             ("新文件".into(), self.output.as_str()), ("包含".into(), self.include.as_str()),
             ("排除".into(), self.exclude.as_str()), ("输入".into(), FROM[self.from].1),
             ("输出".into(), TO[self.to].1), ("去重".into(), if self.deduplicate { "相同节点" } else { "关闭" }),
-            ("排序".into(), if self.sort { "按名称" } else { "来源顺序" }),
+            ("排序".into(), if self.chain.active() { "按处理链" } else if self.sort { "按名称" } else { "来源顺序" }),
         ]);
         rows
     }
@@ -119,6 +135,7 @@ pub(crate) fn run(client: Option<&crate::live_cli::LiveClient>, mut draw: impl F
         let (w, h) = (usize::from(cols.saturating_sub(1)), usize::from(rows.saturating_sub(1)));
         let mut lines = vec![(Ink::Title(crate::tui::TitleInk::Subscriptions), " // CONVERT │ 节点转换".into())];
         let mut fits = w >= 38 && h >= 13;
+        let mut last_page = 0;
         if fits {
             let fields = form.fields();
             if let Some(review) = &pending {
@@ -131,10 +148,28 @@ pub(crate) fn run(client: Option<&crate::live_cli::LiveClient>, mut draw: impl F
                 }
                 let doc = &review.result;
                 lines.push((Ink::Detail, format!(" 节点 {} / 排除 {} / 重复 {}", doc.nodes, doc.filtered, doc.duplicates)));
+                if !review.receipts.is_empty() {
+                    // Never hide the approved inputs or destination. Page long receipts
+                    // separately, allowing confirmation only on the final page.
+                    let mut page_rows = h.saturating_sub(lines.len() + 2);
+                    if page_rows < review.receipts.len() { page_rows = page_rows.saturating_sub(1); }
+                    if page_rows == 0 || review.receipts.iter().any(|row| ratatui::text::Span::raw(row.as_str()).width() > w) {
+                        fits = false;
+                    } else {
+                        last_page = (review.receipts.len() - 1) / page_rows;
+                        lines.extend(review.receipts.iter().skip(review.page * page_rows).take(page_rows)
+                            .map(|row| (Ink::Text, row.clone())));
+                        if last_page > 0 {
+                            lines.push((Ink::Help, format!(" ←→ 步骤记录 {}/{}", review.page + 1, last_page + 1)));
+                        }
+                    }
+                }
                 lines.push((Ink::Detail, " 输出含明文凭据，仅保存到私有目录。".into()));
-                lines.push((Ink::Focus, " [y] 确认新建   [Esc] 返回修改".into()));
+                let keys = if review.page == last_page { " [y] 确认新建   [Esc] 返回修改" } else { " [→] 继续审阅  [Esc] 返回修改" };
+                lines.push((Ink::Focus, keys.into()));
             } else {
-                let window = h - 5;
+                lines.push((Ink::Help, " Ctrl+T 模板产物  Ctrl+P 完整配置转换".into()));
+                let window = h - 6;
                 let start = (form.focus + 1).saturating_sub(window);
                 for (index, (name, value)) in fields.into_iter().enumerate().skip(start).take(window) {
                     let active = form.focus == index;
@@ -145,7 +180,9 @@ pub(crate) fn run(client: Option<&crate::live_cli::LiveClient>, mut draw: impl F
                 }
                 lines.push((Ink::Detail, if form.message.is_empty() { " 仅读本机文件，包含与排除使用正则。".into() } else { form.message.clone() }));
                 lines.push((Ink::Help, " Tab 切换  ←/→ 选择  Ctrl+U 清空".into()));
-                lines.push((Ink::Help, " Ctrl+N 添加来源  Del 移除来源".into()));
+                let shortcuts = if w >= 48 { " Ctrl+N 添加来源  Del 移除来源  Ctrl+R 处理链" }
+                    else { " Ctrl+N 加源 Del 删源 Ctrl+R 处理链" };
+                lines.push((Ink::Help, shortcuts.into()));
                 lines.push((Ink::Help, " Enter 预览  Esc 返回  F11 测试  F1 抓包".into()));
             }
         }
@@ -166,8 +203,28 @@ pub(crate) fn run(client: Option<&crate::live_cli::LiveClient>, mut draw: impl F
             continue;
         }
         if !fits { continue; }
-        if pending.is_some() {
-            if key.code != KeyCode::Char('y') || !key.modifiers.is_empty() { continue; }
+        if ctrl {
+            if let Some(tool) = documents::Tool::shortcut(key.code) {
+                pending = None;
+                form.message.clear();
+                tool.run(&mut draw)?;
+                continue;
+            }
+        }
+        if ctrl && matches!(key.code, KeyCode::Char('r' | 'R')) {
+            // Entering the editor revokes approval, even if the user later cancels an edit.
+            pending = None;
+            form.message.clear();
+            form.chain.run(&mut draw)?;
+            continue;
+        }
+        if let Some(review) = pending.as_mut() {
+            match key.code {
+                KeyCode::Left => { review.page = review.page.saturating_sub(1); continue; }
+                KeyCode::Right if review.page < last_page => { review.page += 1; continue; }
+                KeyCode::Char('y') if key.modifiers.is_empty() && review.page == last_page => (),
+                _ => continue,
+            }
             let approved = pending.take().unwrap();
             // Publish only the bytes that were reviewed, never a re-read of a replaced source.
             form.message = match crate::sync_cli::publish_document(std::path::Path::new(&form.output),

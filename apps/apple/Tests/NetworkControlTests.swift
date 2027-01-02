@@ -113,6 +113,26 @@ final class NetworkControlTests: XCTestCase {
         }
     }
 
+    private func recordHostMemory(_ phase: String) throws {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+        let capacity = Int(count)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: capacity) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS, info.resident_size > 0, info.resident_size_max >= info.resident_size else {
+            throw POSIXError(.EIO)
+        }
+        #if os(macOS)
+        let host = "macos-xctest"
+        #else
+        let host = "ios-xctest"
+        #endif
+        print("HOST_MEMORY \(host) phase=\(phase) rss_bytes=\(info.resident_size) peak_rss_bytes=\(info.resident_size_max)")
+    }
+
     @MainActor
     func testMeasurementListenerExitWhitelistClearAndSessionExpiry() async throws {
         let peer = try Peer()
@@ -127,6 +147,7 @@ final class NetworkControlTests: XCTestCase {
         let store = ClashNextStore(managedRoot: root, preferencesFile: root.appendingPathComponent("settings.json"), defaults: defaults)
         await store.importProfileBytes(Self.profile, sourceName: "loopback.yaml")
         XCTAssertTrue(store.measurementSession == nil)
+        try recordHostMemory("imported")
         await store.startLocalRuntime()
         let session = try XCTUnwrap(store.measurementSession)
         func send(_ request: MeasurementRequest) async -> Data? { await store.measure(request, session: session) }
@@ -154,6 +175,7 @@ final class NetworkControlTests: XCTestCase {
         let row = try XCTUnwrap(page.results.first)
         XCTAssertTrue(row.exitIP == "203.0.113.10" && row.sample.result == .ok)
         XCTAssertTrue(row.sample.handshake_ms != nil && row.sample.delay_ms != nil)
+        try recordHostMemory("loopback")
         let raw = await send(report)
         let projected = try XCTUnwrap(MeasurementReport.project(raw, matching: page))
         XCTAssertTrue(projected.samples.first?.exit_observed == true)
@@ -189,6 +211,7 @@ final class NetworkControlTests: XCTestCase {
         let replay = await send(expired)
         XCTAssertTrue(replay == nil && store.measurementSession != session)
         await store.stopLocalRuntime()
+        try recordHostMemory("after-restart-stop")
         print("CN_APPLE_MEASURE_LOCAL_BEGIN_EXIT_REDACT_CLEAR_EXPIRED_OK")
     }
 

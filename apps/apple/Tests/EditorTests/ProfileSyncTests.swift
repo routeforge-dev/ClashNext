@@ -850,6 +850,7 @@ final class ProfileSyncTests: XCTestCase {
         let cancelled = try XCTUnwrap(b.syncReview)
         XCTAssertEqual(cancelled.diff?.rules?.old_count, 1)
         XCTAssertEqual(cancelled.diff?.rules?.new_count, 2)
+        XCTAssertEqual(cancelled.diff?.sourceRange, .changed(first: 2, oldLines: 2, newLines: 2, oldSpan: 1, newSpan: 1))
         b.discardSyncReview(id: cancelled.id)
         XCTAssertNil(b.syncReview)
         XCTAssertEqual(b.currentProfile?.bytes, Self.first)
@@ -871,6 +872,9 @@ final class ProfileSyncTests: XCTestCase {
         let undo = try XCTUnwrap(b.syncReview)
         XCTAssertTrue(undo.reverting)
         XCTAssertEqual(undo.profile.bytes, Self.first)
+        XCTAssertEqual(undo.diff?.sourceRange, cancelled.diff?.sourceRange)
+        XCTAssertEqual(undo.diff?.old_profile_id, cancelled.diff?.new_profile_id)
+        XCTAssertEqual(undo.diff?.new_profile_id, cancelled.diff?.old_profile_id)
         await b.acceptSyncReview(id: undo.id, request: nil) { _, _ in
             XCTFail("Offline undo must not contact storage")
             throw ProfileSync.Failure.invalid

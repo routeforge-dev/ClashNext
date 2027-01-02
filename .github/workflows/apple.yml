@@ -58,6 +58,7 @@ jobs:
               export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim="--target=arm64-apple-ios14.0-simulator -isysroot $(xcrun --sdk iphonesimulator --show-sdk-path)" ;;
           esac
           cargo +stable build --workspace --features cn-ffi/native_scripts --target "$APPLE_TARGET"
+          python3 -I .github/scripts/store_surface.py archive "target/$APPLE_TARGET/debug/libcn_ffi.a"
       - name: Exercise signed rule updates and diagnostics on macOS
         if: env.APPLE_TARGET == 'aarch64-apple-darwin'
         run: cargo +stable test -p cn --test doctor --test update_rules
@@ -143,6 +144,9 @@ jobs:
             exit "$result"
           fi
           python3 -I .github/scripts/preference_return.py MACOS "target/$APPLE_TARGET/debug/cn" "$RUNNER_TEMP/menu-frames"
+          range=$(jq -er '[.[].attachments[] | select(.suggestedHumanReadableName | startswith("sample-source-range_")) | .exportedFileName]
+            | if length == 1 then .[0] else error("Missing or ambiguous sample source range") end' "$RUNNER_TEMP/menu-frames/manifest.json")
+          cp "$RUNNER_TEMP/menu-frames/$range" "$RUNNER_TEMP/macos-screens/sample-source-range.png"
           for theme in light dark; do
             for view in menu disconnect-question cancelled-window stopped-menu stopped-window reconnected-menu reconnected-window traffic-week node-conversion node-selection-0 node-selection-1 node-selection-2; do
               png=$(jq -er --arg prefix "$view-${theme}_" '

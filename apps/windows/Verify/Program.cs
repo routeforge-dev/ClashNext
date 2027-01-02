@@ -130,6 +130,7 @@ if (args is ["--isolated-wintun"] && Environment.GetEnvironmentVariable("GITHUB_
 }
 if (args is not [var profile]) return 2;
 await VerifyNodeLists.Run();
+await VerifyReviewedDocuments.Run();
 await VerifyDnsLab.Run();
 using var runtime = new Runtime();
 await runtime.Start(profile, sandbox: true);

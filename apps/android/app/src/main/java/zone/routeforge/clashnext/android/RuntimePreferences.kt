@@ -63,7 +63,7 @@ internal fun sourceDigest(kind: String, identity: String): String {
     return digest.digest(identity.encodeToByteArray(throwOnInvalidSequence = true)).joinToString("") { "%02x".format(it) }
 }
 
-private val digestPattern = Regex("[0-9a-f]{64}")
+internal val digestPattern = Regex("[0-9a-f]{64}")
 private const val SELECTION_LIMIT = 65536
 
 // Keep the exact reviewed bytes for compare-and-swap. Invalid records may only be cleared.

@@ -551,7 +551,16 @@ final class ClashNextStore {
         didSet { updateLaunchLease() }
     }
     private(set) var pendingReplacementDiff: ProfileDiffV2?
-    private(set) var lastProfileDiff: ProfileDiffV2?
+    private(set) var lastComparison: (diff: ProfileDiffV2, source: String)?
+    var lastProfileDiff: ProfileDiffV2? { lastComparison?.diff }
+
+    var pendingComparisonSource: String {
+        if pendingUndoTicket != nil { return "编辑前版本" }
+        if pendingModule != nil { return "模块合成版本" }
+        if pendingSourceEdit { return "编辑草稿" }
+        if pendingManagedOpen { return "托管副本" }
+        return pendingImportURL == nil ? "导入配置" : "所选文件"
+    }
     private(set) var isCheckingProfile = false {
         didSet { updateLaunchLease() }
     }
@@ -568,6 +577,21 @@ final class ClashNextStore {
     private(set) var sourceFeedback = ""
     private(set) var pendingSourceEdit = false
     private static let sourceLimit = 256 * 1024
+
+    // Keep exactly one edit in memory. Re-inspect the bytes, never reuse a
+    // compiled rule cache that was removed when the replacement was installed.
+    private struct SourceUndo {
+        let bytes: Data
+        let name: String
+        let sourceID: String
+        let moduleBase: Data?
+        let sample: Bool
+    }
+    private var sourceUndo: SourceUndo?
+    private var pendingUndoTicket: ProfileSync.Ticket?
+    var pendingSourceUndo: Bool { pendingUndoTicket != nil }
+    var sourceUndoSession: UUID? { sourceUndo == nil ? nil : sessionRevision }
+    var canReviewSourceUndo: Bool { canOpenManaged && offlineForReview && preferences != nil && sourceUndo != nil }
 
     private let managedCopy: ManagedClashCopy
     let subscriptions: ProfileSubscriptions
@@ -935,7 +959,7 @@ final class ClashNextStore {
             }
             // Same actor turn as the last check and conditional rename. Unlike applyProfile,
             // this cannot reload a live listener, reject a swap, or suspend before install.
-            lastProfileDiff = review.diff
+            lastComparison = review.diff.map { ($0, review.comparisonSource) }
             installProfile(review.profile, sourceID: check.selections.sourceID, managedRevision: openedRevision,
                            derivedSample: false, saved: check.selections)
             syncUndo = undo
@@ -1269,6 +1293,7 @@ final class ClashNextStore {
             guard session == sessionRevision else { return }
             // Creating a copy does not turn an external import into an opened document.
             if expected != nil { openedRevision = revision }
+            sourceUndo = nil
             sessionRevision = UUID()
             syncReview = nil
             syncMessage = nil
@@ -1316,6 +1341,7 @@ final class ClashNextStore {
             } else {
                 guard await applyProfile(next, sourceID: PolicySelections.sourceID("managed"), managedRevision: next.report.profile_id) else { return }
                 syncSource = .managed
+                lastComparison = nil
                 statusBanner = "已离线打开托管副本。"
             }
         } catch {
@@ -1373,11 +1399,23 @@ final class ClashNextStore {
             sourceFeedback = "源文本编辑上限为 256 KiB。"
             return
         }
-        if let text, sourceDraft?.utf8.elementsEqual(text.utf8) == false {
-            lastProfileDiff = nil
+        if let text {
+            guard sourceDraft?.utf8.elementsEqual(text.utf8) == false else { return }
+            lastComparison = nil
         }
         sourceDraft = text
         sourceFeedback = ""
+    }
+
+    var canRestoreOriginalDraft: Bool {
+        guard !isCheckingProfile, offlineForEditing, let sourceDraft, let currentProfile else { return false }
+        return !sourceDraft.utf8.elementsEqual(currentProfile.bytes)
+    }
+
+    func restoreOriginalDraft(revision: UUID) {
+        guard revision == draftRevision, canRestoreOriginalDraft, let currentProfile else { return }
+        updateSourceDraft(String(decoding: currentProfile.bytes, as: UTF8.self))
+        sourceFeedback = "已恢复编辑前原文，未改动文件。"
     }
 
     func patchSourceDraft(key: String, value: String, revision: UUID) async {
@@ -1409,9 +1447,9 @@ final class ClashNextStore {
         sourceFeedback = "已撤销上次字段修改。"
     }
 
-    private func compareOffline(_ data: Data, base: InspectedProfile) async throws -> (InspectedProfile, ProfileDiffV2) {
+    private func compareOffline(_ data: Data, base: InspectedProfile, name: String? = nil) async throws -> (InspectedProfile, ProfileDiffV2) {
         try await Task.detached(priority: .userInitiated) {
-            let candidate = try ProfileInspector.inspectBytes(data, sourceName: "会话编辑 · \(base.format.shortBadge)",
+            let candidate = try ProfileInspector.inspectBytes(data, sourceName: name ?? "会话编辑 · \(base.format.shortBadge)",
                 format: base.format, cnrbOutputURL: nil)
             let diff = try ProfileInspector.diffProfiles(oldData: base.bytes, oldFormat: base.format,
                 newData: data, newFormat: base.format)
@@ -1423,6 +1461,50 @@ final class ClashNextStore {
         }.value
     }
 
+    func reviewSourceUndo(session: UUID) async {
+        guard session == sessionRevision, canReviewSourceUndo, let undo = sourceUndo,
+              undo.sourceID == currentSourceID, let base = currentProfile, let context = syncContext else { return }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        do {
+            try await Task.detached { try context.checkSource() }.value
+            let (previous, diff) = try await compareOffline(undo.bytes, base: base, name: undo.name)
+            try validateSync(context.ticket)
+            pendingUndoTicket = context.ticket
+            pendingSourceEdit = true
+            pendingReplacementProfile = previous
+            pendingReplacementDiff = diff
+            errorBanner = nil
+            statusBanner = "请核对编辑前的版本。确认后仅恢复当前会话，下次连接生效。"
+        } catch {
+            if !Task.isCancelled { errorBanner = "无法核对来源或编辑前的版本。已保留当前配置，请重新打开。" }
+        }
+    }
+
+    private func confirmSourceUndo(_ ticket: ProfileSync.Ticket, previous: InspectedProfile) async {
+        guard let undo = sourceUndo, let context = syncContext, let diff = pendingReplacementDiff else { return }
+        isCheckingProfile = true
+        let saved = await readSelections(undo.sourceID)
+        let checked = await Task.detached { (try? context.checkSource()) != nil }.value
+        defer { isCheckingProfile = false }
+        guard checked, !Task.isCancelled, offlineForReview, ticket == syncTicket,
+              undo.sourceID == currentSourceID, undo.bytes == previous.bytes,
+              diff.old_profile_id == currentProfile?.report.profile_id, diff.new_profile_id == previous.report.profile_id else {
+            clearPendingReplacement()
+            errorBanner = "来源、版本或连接已变化，未撤销编辑。请重新审阅。"
+            return
+        }
+        // No await or live reload between the final guards and the session swap.
+        clearPendingReplacement()
+        installProfile(previous, sourceID: undo.sourceID, managedRevision: openedRevision,
+                       derivedSample: undo.sample, saved: saved)
+        moduleBase = undo.moduleBase
+        lastComparison = (diff, "编辑前版本")
+        lastTrace = nil
+        errorBanner = nil
+        statusBanner = "已撤销本次会话的编辑。原文件未改动，下次连接生效。"
+    }
+
     func previewSourceEdit() async {
         guard !isCheckingProfile, offlineForEditing, let base = currentProfile,
               let text = sourceDraft, pendingReplacementProfile == nil else { return }
@@ -1432,11 +1514,12 @@ final class ClashNextStore {
             sourceFeedback = "配置不能为空。"
             return
         }
+        let revision = draftRevision
         isCheckingProfile = true
         defer { isCheckingProfile = false }
         do {
             let (candidate, diff) = try await compareOffline(data, base: base)
-            guard offlineForEditing, currentProfile == base, pendingReplacementProfile == nil,
+            guard !Task.isCancelled, revision == draftRevision, offlineForEditing, currentProfile == base, pendingReplacementProfile == nil,
                   sourceDraft?.utf8.elementsEqual(data) == true else {
                 sourceFeedback = "连接或配置已变化，请重新检查。"
                 return
@@ -2024,6 +2107,12 @@ final class ClashNextStore {
             try review.stage(preferences: preferences)
         }.value
         let choice = review.choice
+        let version = switch choice.copy {
+        case .candidate: staged
+        case .previous: choice.source.previous
+        case .confirmed: choice.source.confirmed
+        }
+        guard let version else { throw SubscriptionProblem.stale }
         do {
             guard !Task.isCancelled, offlineForReview, subscriptionMatches(review) else { throw SubscriptionProblem.stale }
             // No suspension from the final ticket/connection check through the index and session swap.
@@ -2035,8 +2124,8 @@ final class ClashNextStore {
             if let staged { try? choice.archive.delete(staged, source: choice.source.id) }
             throw error
         }
-        lastProfileDiff = review.diff
-        syncSource = .session("subscription:" + choice.source.id.uuidString)
+        lastComparison = review.diff.map { ($0, review.comparisonSource) }
+        syncSource = .subscription(choice.source.id, version, choice.archive)
         installProfile(review.profile, sourceID: choice.source.selectionID, managedRevision: nil,
                        derivedSample: false, saved: review.selections)
         errorBanner = nil
@@ -2074,7 +2163,7 @@ final class ClashNextStore {
             }.value
             pendingReplacementProfile = nil
             pendingReplacementDiff = nil
-            lastProfileDiff = result.1
+            lastComparison = result.1.map { ($0, "示例修订版") }
             guard await applyProfile(result.0, sourceID: PolicySelections.sourceID("sample")) else { return }
             syncSource = .session("remote")
             statusBanner = "已打开示例配置（\(result.0.report.counts?.rules ?? 0) 条规则）。示例节点是虚构的，不会连接。"
@@ -2133,7 +2222,6 @@ final class ClashNextStore {
                 pendingImportURL = url
                 pendingReplacementProfile = outcome.0
                 pendingReplacementDiff = diff
-                lastProfileDiff = diff
                 statusBanner = "请先核对差异，再决定是否替换当前配置。"
             } else {
                 let digest = outcome.0.report.profile_id ?? outcome.0.bytes.sha256Hex
@@ -2141,6 +2229,7 @@ final class ClashNextStore {
                 let key = url == nil ? source.identity : "file:" + source.identity
                 guard await applyProfile(outcome.0, sourceID: PolicySelections.sourceID(key)) else { return }
                 syncSource = source
+                lastComparison = nil
                 statusBanner = "已导入配置。"
             }
         } catch let err as ProfileInspectionError {
@@ -2155,6 +2244,10 @@ final class ClashNextStore {
               !isSystemTunnelConnected, !onDemandEnabled, let next = pendingReplacementProfile else { return }
         guard !(pendingSourceEdit || pendingManagedOpen) || offlineForEditing else {
             errorBanner = "请先断开连接再应用编辑。"
+            return
+        }
+        if let ticket = pendingUndoTicket {
+            await confirmSourceUndo(ticket, previous: next)
             return
         }
         if let pending = pendingModule {
@@ -2184,8 +2277,7 @@ final class ClashNextStore {
         let revision = pendingManagedOpen ? next.report.profile_id : (pendingSourceEdit ? openedRevision : nil)
         let derivedSample = pendingSourceEdit && sampleSession
         let renderedBase = pendingModule?.library.base
-        pendingModule = nil
-        if pendingSourceEdit || pendingManagedOpen { lastProfileDiff = pendingReplacementDiff }
+        let comparison = pendingReplacementDiff.map { ($0, pendingComparisonSource) }
         let source: ProfileSync.Source
         let sourceID: String
         if pendingManagedOpen {
@@ -2201,12 +2293,15 @@ final class ClashNextStore {
             source = .session("import:" + (next.report.profile_id ?? next.bytes.sha256Hex))
             sourceID = PolicySelections.sourceID(source.identity)
         } else { return }
-        pendingImportURL = nil
-        pendingManagedOpen = false
-        pendingSourceEdit = false
-        pendingReplacementProfile = nil
-        pendingReplacementDiff = nil
+        let undo: SourceUndo?
+        if pendingSourceEdit, renderedBase == nil, let previous = currentProfile {
+            undo = SourceUndo(bytes: previous.bytes, name: previous.sourceName, sourceID: sourceID,
+                              moduleBase: moduleBase, sample: sampleSession)
+        } else { undo = nil }
+        clearPendingReplacement()
         guard await applyProfile(next, sourceID: sourceID, managedRevision: revision, derivedSample: derivedSample) else { return }
+        sourceUndo = undo
+        lastComparison = comparison
         moduleBase = renderedBase
         syncSource = source
         statusBanner = "已替换当前配置。"
@@ -2214,26 +2309,32 @@ final class ClashNextStore {
 
     func discardPendingReplacement() {
         guard !isCheckingProfile else { return }
-        pendingModule = nil
-        pendingImportURL = nil
-        pendingManagedOpen = false
         if pendingReplacementProfile != nil { statusBanner = "已保留当前配置。" }
-        pendingSourceEdit = false
         if let path = pendingReplacementProfile?.compiledCnrbPath {
             try? FileManager.default.removeItem(atPath: path)
         }
+        clearPendingReplacement()
+    }
+
+    private func clearPendingReplacement() {
+        pendingModule = nil
+        pendingUndoTicket = nil
+        pendingImportURL = nil
+        pendingManagedOpen = false
+        pendingSourceEdit = false
         pendingReplacementProfile = nil
         pendingReplacementDiff = nil
     }
 
     func compareAgainstFile(at url: URL) async {
-        guard !isCheckingProfile else { return }
+        guard profileReadyToStart else { return }
         guard let base = currentProfile else {
             await importProfileFile(at: url)
             return
         }
         isCheckingProfile = true
         errorBanner = nil
+        lastComparison = nil
         defer { isCheckingProfile = false }
 
         do {
@@ -2246,7 +2347,8 @@ final class ClashNextStore {
                     newFormat: format
                 )
             }.value
-            lastProfileDiff = diff
+            guard !Task.isCancelled else { return }
+            lastComparison = (diff, "所选文件")
             statusBanner = "已对比所选文件与当前配置。"
         } catch let err as ProfileInspectionError {
             errorBanner = err.userMessage
@@ -2256,6 +2358,11 @@ final class ClashNextStore {
     }
 
     func compareWithSampleCanary() async {
+        guard profileReadyToStart else { return }
+        isCheckingProfile = true
+        errorBanner = nil
+        lastComparison = nil
+        defer { isCheckingProfile = false }
         let baseData = currentProfile?.bytes ?? Data(SampleProfiles.primaryClashYAML.utf8)
         let baseFormat = currentProfile?.format ?? .clash
         let canaryData = Data(SampleProfiles.canaryClashYAML.utf8)
@@ -2269,7 +2376,8 @@ final class ClashNextStore {
                     newFormat: .clash
                 )
             }.value
-            lastProfileDiff = diff
+            guard !Task.isCancelled else { return }
+            lastComparison = (diff, "示例修订版")
             statusBanner = "已完成示例配置对比。"
         } catch {
             errorBanner = "无法对比示例配置。"
@@ -2328,6 +2436,7 @@ final class ClashNextStore {
         dnsLookup.invalidate()
         syncReview = nil
         syncUndo = nil
+        sourceUndo = nil
         discardPreferenceReview()
         preferenceUndo = nil
         syncFormEdited()

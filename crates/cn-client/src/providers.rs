@@ -33,6 +33,12 @@ impl Metadata {
     pub fn age(&self) -> u64 {
         now().saturating_sub(self.fetched_at)
     }
+    pub fn current_for(&self, spec: &ProxyProviderSpec) -> bool {
+        let time = now();
+        self.fetched_at != 0 && self.fetched_at <= time && self.source_sha256 == providers::fingerprint(spec)
+            && self.subscription_userinfo.get("expire").is_none_or(|t| *t == 0 || *t > time)
+            && (spec.interval_secs == 0 || time - self.fetched_at < spec.interval_secs)
+    }
     pub fn load(state: &Path, name: &str, spec: &ProxyProviderSpec) -> Option<Self> {
         providers::validate(name, spec).ok()?;
         let dir = state.join("providers");
@@ -111,6 +117,33 @@ fn transport(error: reqwest::Error) -> FailureKind {
     }
 }
 
+/// A validated private address is not permission to issue a request. The
+/// host must supply the exact reviewed digest again for each download.
+#[cfg(feature = "remote-modules")]
+pub struct DownloadPlan {
+    url: reqwest::Url,
+    revision: String,
+}
+
+#[cfg(feature = "remote-modules")]
+impl DownloadPlan {
+    pub fn review(bytes: &[u8]) -> Result<Self, &'static str> {
+        let invalid = "expected one private HTTPS subscription address";
+        let raw = std::str::from_utf8(bytes).map_err(|_| invalid)?.trim_end_matches(['\r','\n']);
+        let url = crate::module_library::remote::subscription_endpoint(raw).map_err(|_| invalid)?;
+        let revision = hex::encode(digest(&SHA256, bytes));
+        Ok(Self { url, revision })
+    }
+
+    pub fn revision(&self) -> &str { &self.revision }
+
+    pub async fn fetch(&self, approved: &str) -> Result<String, &'static str> {
+        if approved != self.revision { return Err("subscription address changed or not approved"); }
+        tokio::time::timeout(Duration::from_secs(20), crate::module_library::remote::download(&self.url, true))
+            .await.map_err(|_| "subscription request timed out")?.map(|v| v.text).map_err(|_| "private subscription unavailable or expired")
+    }
+}
+
 /// Never propagate HTTP errors: reqwest diagnostics may include subscription credentials.
 pub async fn update(
     state: &Path,
@@ -118,7 +151,44 @@ pub async fn update(
     name: &str,
     spec: &ProxyProviderSpec,
 ) -> Result<Metadata, &'static str> {
+    commit_update(state, name, spec, fetch(base, spec), || true).await
+}
+
+/// Reviewed terminal refresh: never follow HTTP redirects or infer network
+/// permission from an imported file. Re-check the source before publishing.
+#[cfg(feature = "remote-modules")]
+pub async fn refresh_reviewed(
+    state: &Path, name: &str, spec: &ProxyProviderSpec,
+    local: impl FnOnce(&Path) -> Option<Vec<u8>>, current: impl Fn() -> bool,
+) -> Result<Metadata, &'static str> {
+    let fetch = async {
+        let mut meta = Metadata { source_sha256: providers::fingerprint(spec), ..Default::default() };
+        let bytes = match spec.kind {
+            ProxyProviderKind::File => {
+                let path = Path::new(spec.path.as_deref().ok_or(FailureKind::File)?);
+                if !path.file_name().is_some_and(|name| path.as_os_str() == name) { return Err(FailureKind::File); }
+                local(&state.join(path)).ok_or(FailureKind::File)?
+            }
+            ProxyProviderKind::Http => {
+                let raw = spec.url.as_deref().ok_or(FailureKind::Http)?;
+                let url = crate::module_library::remote::subscription_endpoint(raw).map_err(|_| FailureKind::Http)?;
+                let reply = tokio::time::timeout(Duration::from_secs(20), crate::module_library::remote::download(&url, true))
+                    .await.map_err(|_| FailureKind::Timeout)?.map_err(|_| FailureKind::Network)?;
+                meta.subscription_userinfo = userinfo(&reply.usage);
+                reply.text.into_bytes()
+            }
+        };
+        checked_payload(spec, meta, bytes)
+    };
+    commit_update(state, name, spec, fetch, current).await
+}
+
+async fn commit_update(
+    state: &Path, name: &str, spec: &ProxyProviderSpec,
+    fetch: impl std::future::Future<Output=Result<(Metadata, String), FailureKind>>, current: impl Fn() -> bool,
+) -> Result<Metadata, &'static str> {
     providers::validate(name, spec).map_err(|_| "invalid provider")?;
+    if !current() { return Err("profile changed before refresh"); }
     let dir = state.join("providers");
     fs::create_dir_all(&dir).map_err(|_| "cannot create provider directory")?;
     // Claim the provider before fetching so a slow response cannot replace a newer one.
@@ -135,7 +205,8 @@ pub async fn update(
             "cannot lock provider cache"
         }
     })?;
-    let result = fetch(base, spec).await;
+    let result = fetch.await;
+    if !current() { return Err("profile changed during refresh"); }
     let failure = format!("{name}.error");
     let result = result.and_then(|(meta, cache)| {
         publish(&dir, name, &failure, &meta, &cache).map_err(|_| FailureKind::Storage)?;
@@ -219,6 +290,11 @@ async fn fetch(base: &Path, spec: &ProxyProviderSpec) -> Result<(Metadata, Strin
             }
         }
     }
+    checked_payload(spec, meta, bytes)
+}
+
+fn checked_payload(spec: &ProxyProviderSpec, mut meta: Metadata, bytes: Vec<u8>) -> Result<(Metadata, String), FailureKind> {
+    if bytes.len() > LIMIT { return Err(FailureKind::TooLarge); }
     meta.sha256 = hex::encode(digest(&SHA256, &bytes).as_ref());
     let payload = String::from_utf8(bytes).map_err(|_| FailureKind::InvalidPayload)?;
     meta.node_count = providers::parse(spec, &payload)

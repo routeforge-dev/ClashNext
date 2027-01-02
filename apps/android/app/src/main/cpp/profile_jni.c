@@ -80,16 +80,30 @@ JNIEXPORT jbyteArray JNICALL METHOD(moduleRemote)(JNIEnv *env, jobject self, jby
     return moduleRequest(env, directory, profile, request, expected, JNI_TRUE);
 }
 
-JNIEXPORT jbyteArray JNICALL METHOD(nodeList)(JNIEnv *env, jobject self, jbyteArray request, jbyteArray expected) {
+typedef char *(*DocumentRequest)(const uint8_t *, size_t, const uint8_t *, size_t);
+
+static jbyteArray reviewedDocument(JNIEnv *env, jbyteArray request, jbyteArray expected, DocumentRequest process) {
     Bytes data = borrow(env, request, 16 * 1024 * 1024);
     Bytes rev = data.ptr ? borrow(env, expected, 64) : (Bytes){0};
     char *json = NULL;
     if (data.ptr && (!expected || (rev.ptr && rev.len == 64))) {
-        json = cn_node_list_json(data.ptr, data.len, rev.ptr, rev.len);
+        json = process(data.ptr, data.len, rev.ptr, rev.len);
     }
     release(env, rev);
     release(env, data);
     return result(env, json);
+}
+
+JNIEXPORT jbyteArray JNICALL METHOD(nodeList)(JNIEnv *env, jobject self, jbyteArray request, jbyteArray expected) {
+    return reviewedDocument(env, request, expected, cn_node_list_json);
+}
+
+JNIEXPORT jbyteArray JNICALL METHOD(subArtifact)(JNIEnv *env, jobject self, jbyteArray request, jbyteArray expected) {
+    return reviewedDocument(env, request, expected, cn_sub_artifact_json);
+}
+
+JNIEXPORT jbyteArray JNICALL METHOD(profileConversion)(JNIEnv *env, jobject self, jbyteArray request, jbyteArray expected) {
+    return reviewedDocument(env, request, expected, cn_profile_conversion_json);
 }
 
 JNIEXPORT jbyteArray JNICALL METHOD(manageCa)(JNIEnv *env, jobject self, jbyteArray directory, jbyteArray request) {

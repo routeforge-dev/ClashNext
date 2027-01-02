@@ -1,4 +1,9 @@
 //! The converter owns local snapshots only. It has no profile, subscription store or runtime.
+#[path = "reviewed_documents.rs"]
+mod documents;
+use documents::Document;
+#[path = "node_recipe.rs"]
+mod recipe;
 #[cfg(test)]
 #[path = "node_conversion_tests.rs"]
 mod tests;
@@ -29,18 +34,23 @@ struct Source {
 }
 
 fn load(id: usize, path: PathBuf, remaining: usize) -> Result<Source, &'static str> {
-    check_path(&path)?;
+    let text = read_local(&path, remaining, SIZE)?;
+    Ok(Source { id, path, text })
+}
+
+fn read_local(path: &std::path::Path, remaining: usize, too_large: &'static str) -> Result<Zeroizing<String>, &'static str> {
+    check_path(path)?;
     let file = OpenOptions::new().read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(&path).map_err(|_| READ)?;
+        .open(path).map_err(|_| READ)?;
     let meta = file.metadata().map_err(|_| READ)?;
     if !meta.is_file() || meta.len() == 0 { return Err(READ); }
-    if meta.len() > remaining as u64 { return Err(SIZE); }
+    if meta.len() > remaining as u64 { return Err(too_large); }
     if descriptor(&file).read_link().map_err(|_| PATH)? != path { return Err(PATH); }
     let mut text = Zeroizing::new(String::with_capacity(meta.len() as usize));
     file.take(meta.len() + 1).read_to_string(&mut text).map_err(|_| READ)?;
     if text.len() as u64 != meta.len() { return Err(READ); }
-    Ok(Source { id, path, text })
+    Ok(text)
 }
 
 #[derive(Clone, Serialize)]
@@ -51,14 +61,18 @@ struct Options {
     filter: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     exclude: String,
+    #[serde(skip)]
     sort: bool,
+    #[serde(skip)]
     deduplicate: bool,
+    #[serde(skip)]
+    chain: recipe::Editor,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self { from: "uri-list", to: "clash", filter: String::new(), exclude: String::new(),
-            sort: false, deduplicate: false }
+            sort: false, deduplicate: false, chain: recipe::Editor::default() }
     }
 }
 
@@ -71,6 +85,8 @@ struct Review {
 fn refusal(reply: &Value) -> String {
     if reply["status"] == "conflict" { return STALE.into(); }
     let reason = match reply["reason"].as_str() {
+        Some("recipe") if reply["step"] == 0 => "处理链格式无效，请使用版本 1 和 1 至 32 个步骤。",
+        Some("recipe") => "处理链无法执行，请检查条件、名称冲突或节点依赖。",
         Some("filter") => "包含或排除的正则表达式无效。",
         Some("size") => SIZE,
         Some("link") => "分享链接无效或暂不支持。",
@@ -83,6 +99,7 @@ fn refusal(reply: &Value) -> String {
         _ => FAILED,
     };
     let mut message = String::new();
+    if let Some(n) = reply["step"].as_u64().filter(|n| *n > 0) { message.push_str(&format!("第 {n} 步：")); }
     for (key, label) in [("input", "份"), ("line", "行"), ("node", "个节点")] {
         if let Some(n) = reply[key].as_u64() { message.push_str(&format!("第 {n} {label} ")); }
     }
@@ -95,20 +112,28 @@ fn preview(options: &Options, sources: &[Arc<Source>]) -> Result<Review, String>
     struct Request<'a> {
         #[serde(flatten)]
         options: &'a Options,
+        sort: bool,
+        deduplicate: bool,
         inputs: Vec<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        recipe: Option<&'a recipe::Recipe>,
     }
     if options.from == "uri-list" && sources.iter().any(|s| s.text.len() > LIMIT / 2) {
         return Err(SIZE.into());
     }
     let inputs = sources.iter().map(|source| source.text.as_str()).collect();
-    let raw = Zeroizing::new(serde_json::to_vec(&Request { options, inputs }).map_err(|_| FAILED)?);
+    let recipe = options.chain.active()?;
+    let sort = recipe.is_none() && options.sort;
+    let request = Request { options, sort, deduplicate: options.deduplicate, inputs, recipe };
+    let raw = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| FAILED)?);
     if raw.len() > node_list::REQUEST_LIMIT { return Err("转换请求超过 16 MiB，请减少列表或筛选内容。".into()); }
     let mut reply = node_list::request(&raw, None);
     if reply["status"] != "preview" { return Err(refusal(&reply)); }
     let Value::String(revision) = reply["revision"].take() else { return Err(FAILED.into()); };
     let count = |key: &str| reply[key].as_u64().ok_or(FAILED);
-    let summary = format!("来源 {}  /  节点 {}  /  已过滤 {}  /  去重 {}  /  {} 字节",
+    let mut summary = format!("来源 {}  /  节点 {}  /  已过滤 {}  /  去重 {}  /  {} 字节",
         count("sources")?, count("nodes")?, count("filtered")?, count("duplicates")?, count("bytes")?);
+    if let Some(recipe) = recipe { recipe.append_counts(&reply["steps"], &mut summary)?; }
     Ok(Review { raw, revision: Zeroizing::new(revision), summary })
 }
 
@@ -127,6 +152,8 @@ impl Export {
 
 #[derive(Default)]
 pub(super) struct Form {
+    document: Option<Document>,
+    picker: Option<tokio::sync::oneshot::Sender<()>>,
     options: Options,
     source_path: String,
     sources: Vec<Arc<Source>>,
@@ -140,9 +167,12 @@ pub(super) struct Form {
 
 #[derive(Clone)]
 enum Outcome {
+    Selected(String, Option<Arc<Review>>),
     Added(Arc<Source>),
     Preview(Arc<Review>),
     Prepared(Arc<Export>),
+    SavedRecipe(Arc<Export>),
+    LoadedRecipe(recipe::Recipe),
 }
 
 #[derive(Clone)]
@@ -150,7 +180,8 @@ pub(super) struct Reply(Result<Outcome, String>);
 
 #[derive(Clone)]
 pub(super) enum Event {
-    Open, Close, Cancel,
+    Open, OpenTemplate, OpenProfile, Pick, Close, Cancel,
+    Recipe(recipe::Edit),
     Source(String), Add, Remove(usize), Earlier(usize), Clear,
     From(&'static str), To(&'static str), Filter(String), Exclude(String), Sort(bool), Deduplicate(bool),
     Preview, Destination(String), Confirm(Weak<()>), Finished(Weak<()>, Reply),
@@ -163,19 +194,24 @@ impl fmt::Debug for Event {
 impl Form {
     fn invalidate(&mut self) {
         if self.pending || self.review.is_some() { self.generation = Arc::new(()); }
+        self.picker = None;
         self.review = None;
         self.destination.clear();
         self.pending = false;
         self.note.clear();
     }
 
-    fn start(&mut self, note: &str, job: impl FnOnce(&Weak<()>) -> Result<Outcome, String> + Send + 'static) -> Task<Message> {
+    fn begin(&mut self, note: &str) -> Weak<()> {
         self.invalidate();
         // A fresh ticket also separates consecutive jobs after success or failure.
         self.generation = Arc::new(());
         self.pending = true;
         self.note.push_str(note);
-        let ticket = Arc::downgrade(&self.generation);
+        Arc::downgrade(&self.generation)
+    }
+
+    fn start(&mut self, note: &str, job: impl FnOnce(&Weak<()>) -> Result<Outcome, String> + Send + 'static) -> Task<Message> {
+        let ticket = self.begin(note);
         Task::perform(async move {
             let worker = ticket.clone();
             let result = tokio::task::spawn_blocking(move || job(&worker)).await.unwrap_or_else(|_| Err(FAILED.into()));
@@ -191,16 +227,32 @@ impl Form {
         self.pending = false;
         self.note.clear();
         match result {
+            Ok(Outcome::Selected(path, review)) => {
+                self.review = review;
+                if self.review.is_some() { self.destination = path; } else { self.source_path = path; }
+            }
             Ok(Outcome::Added(source)) => {
                 self.source_path.clear();
                 self.last_id = source.id;
                 self.sources.push(source);
             }
             Ok(Outcome::Preview(review)) => self.review = Some(review),
+            Ok(Outcome::SavedRecipe(file)) => {
+                self.note = file.publish().map_or_else(String::from, |_| "已在本机新建处理链。".into());
+            }
+            Ok(Outcome::LoadedRecipe(recipe)) => {
+                self.options.chain.replace(recipe);
+                self.note = "已载入并启用。请核对步骤，返回转换后重新预览。".into();
+            }
             Ok(Outcome::Prepared(export)) => match export.publish() {
                 Ok(()) => {
-                    *self = Self::default();
-                    self.note = "已新建节点文件，未应用到配置。已清空本次列表。".into();
+                    if self.document.is_some() {
+                        self.source_path.clear();
+                        self.note = "已新建私有文件，未应用到配置。".into();
+                    } else {
+                        *self = Self::default();
+                        self.note = "已新建节点文件，未应用到配置。已清空本次列表。".into();
+                    }
                 }
                 Err(note) => self.note = note.into(),
             },
@@ -212,13 +264,28 @@ impl Form {
         match event {
             Event::Finished(ticket, Reply(result)) => {
                 if !self.pending || !self.current(&ticket) { return Task::none(); }
+                self.picker = None;
                 self.finish(result);
                 return hub::top();
             }
-            Event::Cancel => {
+            Event::Destination(value) if self.review.is_some() => {
+                self.generation = Arc::new(());
+                self.destination = value;
+                self.note.clear();
+            }
+            Event::Cancel if !self.options.chain.open || self.pending => {
                 self.invalidate();
                 self.note = "已取消，未导出。".into();
                 return hub::top();
+            }
+            event if self.document.is_some() => return self.update_document(event),
+            Event::Recipe(edit) => {
+                self.invalidate();
+                return self.edit_recipe(edit);
+            }
+            Event::Cancel => {
+                self.invalidate();
+                return self.edit_recipe(recipe::Edit::Back);
             }
             Event::Add if !self.pending && !self.source_path.is_empty() => {
                 let path = PathBuf::from(&self.source_path);
@@ -230,11 +297,6 @@ impl Form {
                 let sources = self.sources.clone();
                 let options = self.options.clone();
                 return self.start("正在本地预览…", move |_| Ok(Outcome::Preview(Arc::new(preview(&options, &sources)?))));
-            }
-            Event::Destination(value) if self.review.is_some() => {
-                self.generation = Arc::new(());
-                self.destination = value;
-                self.note.clear();
             }
             Event::Confirm(ticket) if self.current(&ticket) && !self.destination.is_empty() => {
                 let Some(review) = self.review.take() else { return Task::none(); };
@@ -248,7 +310,8 @@ impl Form {
                     Ok(Outcome::Prepared(Arc::new(Export::prepare(&review, target, ticket)?)))
                 });
             }
-            Event::Open | Event::Close | Event::Confirm(_) | Event::Destination(_) | Event::Add | Event::Preview => (),
+            Event::Open | Event::OpenTemplate | Event::OpenProfile | Event::Pick | Event::Close
+                | Event::Confirm(_) | Event::Destination(_) | Event::Add | Event::Preview => (),
             edit => {
                 self.invalidate();
                 match edit {
@@ -270,6 +333,8 @@ impl Form {
     }
 
     pub(super) fn view(&self, close: &'static str) -> Column<'_, Message> {
+        if let Some(document) = self.document { return self.document_view(document, close); }
+        if self.options.chain.open && !self.pending { return self.options.chain.view(&self.note); }
         let send = |event| Some(Message::Convert(event));
         let mut body = column![
             row![Page::Profile.heading("NODE CONVERSION", "节点转换", 20).width(Length::Fill),
@@ -284,7 +349,12 @@ impl Form {
             return column![panel(body
                 .push(record(title(&review.summary, 16)))
                 .push(caption("新文件绝对路径。只新建，不覆盖来源或已有文件。"))
-                .push(input(match self.options.to { "clash" => "/…/nodes.yaml", "uri-list" => "/…/nodes.txt", "surge-list" => "/…/nodes.list", _ => "/…/nodes.json" }, &self.destination)
+                .push(input(match self.options.to {
+                    "uri-list" | "v2ray" => "/…/nodes.txt",
+                    "surge-list" | "surge-mac" | "qx" | "loon" | "surfboard" => "/…/nodes.list",
+                    "singbox" | "json" => "/…/nodes.json",
+                    _ => "/…/nodes.yaml",
+                }, &self.destination)
                     .on_input(|value| Message::Convert(Event::Destination(value))))
                 .push(title("导出文件含明文凭据，请保存到只有你能访问的目录。", 16))
                 .push(row![action("取消并修改", Tone::Panel, send(Event::Cancel)),
@@ -298,7 +368,8 @@ impl Form {
         let add = (!self.source_path.is_empty()).then_some(Message::Convert(Event::Add));
         body = body.push(caption(format!("来源格式：{} / 混合格式请选择逐文件自动识别，URI 列表支持 Base64。", options.from)))
             .push(row![from("uri-list", "URI 列表"), from("clash", "Clash"), from("surge-list", "Surge 列表"),
-                from("singbox", "sing-box"), from("auto", "逐文件自动识别")].spacing(6))
+                from("singbox", "sing-box"), from("auto", "逐文件自动识别"), from("qx", "Quantumult X"),
+                from("loon", "Loon")].spacing(6).wrap())
             .push(caption("UTF-8 文件绝对路径 / 每次添加一份，按顺序合并。"))
             .push(row![ui::with_submit(input("本地列表文件", &self.source_path)
                 .on_input(|value| Message::Convert(Event::Source(value))), add.clone()),
@@ -309,32 +380,67 @@ impl Form {
                 action("移除", Tone::Panel, send(Event::Remove(index)))].spacing(8).align_y(Alignment::Center)));
         }
         let ready = !self.sources.is_empty() && self.source_path.is_empty();
+        const EXTRA: [&str; 10] = ["surge-mac", "qx", "loon", "surfboard", "egern", "mihomo", "stash", "shadowrocket", "json", "v2ray"];
+        let extras = iced::widget::pick_list(EXTRA.as_slice(), EXTRA.contains(&options.to).then_some(options.to),
+            |value| Message::Convert(Event::To(value))).placeholder("更多目标格式").font(CJK).text_size(14).padding(10);
+        let chain = &options.chain;
+        let sort = if chain.enabled {
+            action("仅按处理链执行", Tone::PanelChoice(false), None)
+        } else {
+            action(if options.sort { "按名称排序：开" } else { "按名称排序：关" },
+                Tone::PanelChoice(options.sort), send(Event::Sort(!options.sort)))
+        };
         column![panel(body
             .push(caption(format!("目标格式：{}", options.to)))
-            .push(row![to("clash", "Clash YAML"), to("singbox", "sing-box JSON"), to("uri-list", "URI 列表"), to("surge-list", "Surge 列表")].spacing(8))
+            .push(row![to("clash", "Clash YAML"), to("singbox", "sing-box JSON"), to("uri-list", "URI 列表"),
+                to("surge-list", "Surge 列表"), extras].spacing(8).align_y(Alignment::Center).wrap())
             .push(row![
                 column![caption("名称包含 / 正则表达式"),
                     input("可留空", &options.filter).on_input(|value| Message::Convert(Event::Filter(value)))].spacing(4),
                 column![caption("名称排除 / 正则表达式"),
                     input("可留空", &options.exclude).on_input(|value| Message::Convert(Event::Exclude(value)))].spacing(4),
             ].spacing(8))
-            .push(row![action(if options.sort { "按名称排序：开" } else { "按名称排序：关" },
-                    Tone::PanelChoice(options.sort), send(Event::Sort(!options.sort))),
+            .push(row![sort,
                 action(if options.deduplicate { "相同节点去重：开" } else { "相同节点去重：关" },
                     Tone::PanelChoice(options.deduplicate), send(Event::Deduplicate(!options.deduplicate)))].spacing(8))
             .push(row![action("清空", Tone::Panel, send(Event::Clear)),
-                action("预览转换", Tone::Primary, ready.then_some(Message::Convert(Event::Preview)))].spacing(8)))]
+                action("预览转换", Tone::Primary, ready.then_some(Message::Convert(Event::Preview))),
+                action(chain.label(), Tone::Panel, send(Event::Recipe(recipe::Edit::Open)))].spacing(8)))]
     }
 }
 
 impl Dashboard {
+    pub(super) fn document_controls(&self) -> iced::Subscription<Message> {
+        use iced::keyboard::{key::Named, Event::KeyPressed, Key};
+        if !self.conversion.as_ref().is_some_and(|form| form.document.is_some()) {
+            return iced::Subscription::none();
+        }
+        // A focused text input may consume Escape just to relinquish focus.
+        // The ordinary window shortcut only receives ignored key events.
+        iced::event::listen_with(|event, status, _| match (event, status) {
+            (iced::Event::Keyboard(KeyPressed { key: Key::Named(Named::Escape), .. }),
+                iced::event::Status::Captured) => Some(Message::Convert(Event::Cancel)),
+            _ => None,
+        })
+    }
+
     pub(super) fn conversion_event(&mut self, event: Event) -> Task<Message> {
         match event {
-            Event::Open if self.can_choose_file() => {
+            Event::Open | Event::OpenTemplate | Event::OpenProfile if self.can_choose_file() => {
                 self.leave_sync();
                 self.feeds.leave();
                 self.health.reset();
-                self.conversion = Some(Form::default());
+                let document = match event {
+                    Event::OpenTemplate => Some(Document::Template),
+                    Event::OpenProfile => Some(Document::Profile { from: "clash", to: "clash" }),
+                    _ => None,
+                };
+                self.conversion = Some(Form { document, ..Form::default() });
+                hub::top()
+            }
+            Event::Cancel if self.conversion.as_ref().is_some_and(|form|
+                form.document.is_some() && !form.pending && form.review.is_none()) => {
+                self.conversion = None;
                 hub::top()
             }
             Event::Close => {

@@ -108,9 +108,9 @@ public sealed partial class MainWindow
             await UndoManagedSave(async message =>
             {
                 var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
-                    Title = "撤销本次保存", Content = message, PrimaryButtonText = "确认撤销",
+                    Title = "撤销本次保存", Content = ReviewText(message), PrimaryButtonText = "确认撤销",
                     CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
-                return await dialog.ShowAsync() == ContentDialogResult.Primary;
+                return await ShowProfileDialog(dialog) == ContentDialogResult.Primary;
             });
         }
         catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or OperationCanceledException)
@@ -125,9 +125,15 @@ public sealed partial class MainWindow
     {
         if (!CanUndoManaged || managedVersions is not (string saved, string applied)) throw new InvalidOperationException();
         RequireDnsReviewed();
-        if (!await confirm($"撤销托管版本 {saved[..12]} → {applied[..12]}\n将放弃上次生效后保存的所有修改，无法找回。恢复后不会自动连接。"))
-            return false;
-        if (!CanUndoManaged || managedVersions != (saved, applied)) throw new InvalidOperationException();
+        var scope = selections;
+        var generation = profileReviewGeneration;
+        var report = await Tool("profile", "revisions", "--state-dir", ManagedDirectory, "--compare-source");
+        if (generation != profileReviewGeneration || !ReferenceEquals(scope, selections)) return false;
+        if ((string?)report["saved"] != saved || (string?)report["last_applied"] != applied) return RefuseChangedVersion();
+        if (!await confirm($"托管副本 {saved[..12]} → 上次生效 {applied[..12]}\n{ManagedComparison(report)}\n" +
+            "将放弃上次生效后保存的所有修改，无法找回。恢复后待重连生效。")) return false;
+        if (generation != profileReviewGeneration || !ReferenceEquals(scope, selections) || !CanUndoManaged ||
+            managedVersions != (saved, applied)) return false;
         RequireDnsReviewed();
         JsonObject result;
         try
@@ -142,10 +148,7 @@ public sealed partial class MainWindow
                 Notice.Text = "未能撤销，托管副本未改变。请检查文件权限或占用情况后重试。";
                 return false;
             }
-            managedVersions = default;
-            UndoManaged.Visibility = Visibility.Collapsed;
-            ManagedStatus.Text = "托管版本已变化，未撤销。请重新打开托管副本核对版本。";
-            return false;
+            return RefuseChangedVersion();
         }
         if ((string?)result["status"] != "rolled_back" || (string?)result["revision"] != applied || (bool?)result["applied"] != false)
             throw new InvalidDataException();
@@ -154,6 +157,14 @@ public sealed partial class MainWindow
         if (managedVersions != (applied, applied)) throw new InvalidDataException();
         ManagedStatus.Text = $"已撤销本次保存，托管副本已恢复到上次生效的版本 {applied[..12]}。待重连生效。";
         return true;
+
+        bool RefuseChangedVersion()
+        {
+            managedVersions = default;
+            UndoManaged.Visibility = Visibility.Collapsed;
+            ManagedStatus.Text = "托管版本已变化，未撤销。请重新打开托管副本核对版本。";
+            return false;
+        }
     }
 
     private static string Format(string path) => Path.GetExtension(path).ToLowerInvariant() switch
@@ -174,32 +185,45 @@ public sealed partial class MainWindow
 
     private async Task<bool> Preview(string path, bool owned = false, Func<string, Task<bool>>? confirm = null,
         bool editing = false, SubscriptionReview? subscription = null, string? restoredRevision = null,
-        string? compareWith = null, System.Action<string>? publishSync = null)
+        string? compareWith = null, System.Action<string>? publishSync = null, string? candidateLabel = null)
     {
         if (hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
         RequireDnsReviewed();
-        using var baseline = editing ? File.OpenRead(profilePath!) : null;
-        if (baseline != null && (baseline.Length > EditLimit ||
+        var generation = profileReviewGeneration;
+        var scope = selections;
+        var original = compareWith ?? profilePath;
+        // Sync and backup recheck their own snapshots after the dialog. Keep local files
+        // stable through review, but never compare a replaced file to itself as the old version.
+        using var baseline = original != null && restoredRevision == null && publishSync == null ? File.OpenRead(original) : null;
+        if (baseline != null && original == profilePath && (baseline.Length > (editing ? EditLimit : 8388608) ||
             Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(baseline)) != reviewedHash))
-            throw new SourceReplaced("配置文件已在应用外被替换，草稿未保存。请点“放弃编辑”放弃草稿，再重新打开编辑器读取当前内容。");
+        {
+            if (editing) throw new SourceReplaced("配置文件已在应用外被替换，草稿未保存。请点“放弃编辑”放弃草稿，再重新打开编辑器读取当前内容。");
+            original = null;
+        }
         using var stable = File.OpenRead(path);
         if (stable.Length is < 1 or > 8388608) throw new InvalidDataException();
         var check = await Tool("profile", "inspect", "--profile", path, "--format", Format(path));
         if ((string?)check["status"] != "ok") throw new InvalidDataException();
         var counts = check["counts"];
         string summary = $"{FormatLabel(path)} · {Number(counts?["nodes"])} 个节点 · {Number(counts?["groups"])} 个组 · {Number(counts?["rules"])} 条规则";
-        var original = compareWith ?? profilePath;
+        var candidate = candidateLabel ?? (editing ? "编辑草稿" : subscription?.Source.Current.ToString() ?? ProfileSource(path));
         if (original != null && restoredRevision == null)
         {
             var diff = await Tool("profile", "diff", "--old", original, "--new", path, "--old-format", Format(original), "--new-format", Format(path), "--json");
-            if ((string?)diff["status"] != "ok") throw new InvalidDataException();
-            if ((string?)diff["old_mode"] != (string?)diff["new_mode"])
+            if ((string?)diff["status"] != "ok" || (string?)diff["origin"] != "offline_profile") throw new InvalidDataException();
+            var from = original == profilePath ? ProfileSource(original) : "本机副本";
+            var range = diff["source_range"] as JsonObject;
+            var comparison = SourceRangeText(range);
+            summary += $"\n来源：{from} → {candidate}\n{comparison}";
+            bool modeChanged = (string?)diff["old_mode"] != (string?)diff["new_mode"];
+            if (modeChanged)
                 summary += $"\n路由模式 {ModeLabel((string?)diff["old_mode"])} → {ModeLabel((string?)diff["new_mode"])}";
             if (diff["setting_changes"] is JsonObject settings)
                 foreach (var (key, label) in new[] { ("mixed-port", "混合端口"), ("allow-lan", "允许局域网访问"), ("ipv6", "IPv6"), ("log-level", "日志级别"),
                     ("dns.enable", "启用 DNS"), ("dns.ipv6", "DNS IPv6"), ("dns.enhanced-mode", "DNS 解析模式") })
                     if (settings[key] is JsonArray { Count: 2 } change)
-                        summary += $"\n{label} {change[0]} → {change[1]}";
+                        summary += $"\n{label} {SettingValue(key, change[0])} → {SettingValue(key, change[1])}";
             if (diff["rules"] is not JsonObject rules || (bool?)rules["equal"] is not bool same ||
                 (bool?)rules["order_changed"] is not bool reordered || rules["added_lines"] is not JsonArray added ||
                 rules["removed_lines"] is not JsonArray removed) throw new InvalidDataException();
@@ -207,15 +231,27 @@ public sealed partial class MainWindow
             bool edited = added.Count != 0 || removed.Count != 0 || (int?)rules["old_count"] != (int?)rules["new_count"];
             if (same && (edited || reordered)) throw new InvalidDataException();
             string ruleChange = same ? "未变" : !reordered ? "内容已变" : edited ? "内容和顺序已变" : "顺序已变";
-            summary += $"\n节点 +{diff["nodes"]!["added"]!.AsArray().Count} / −{diff["nodes"]!["removed"]!.AsArray().Count} · 规则 {Number(rules["old_count"])} → {Number(rules["new_count"])}（{ruleChange}）";
-            if (publishSync != null)
-            {
-                summary += $"\n修改节点 {diff["nodes"]!["changed"]!.AsArray().Count} · " +
-                    $"组 +{diff["groups"]!["added"]!.AsArray().Count} / −{diff["groups"]!["removed"]!.AsArray().Count} / 修改 {diff["groups"]!["changed"]!.AsArray().Count}";
-            }
+            static (int Added, int Removed, int Changed) Counts(JsonNode? section) =>
+                section is JsonObject obj && obj["added"] is JsonArray a && obj["removed"] is JsonArray r && obj["changed"] is JsonArray c
+                    ? (a.Count, r.Count, c.Count) : throw new InvalidDataException();
+            var nodes = Counts(diff["nodes"]);
+            var groups = Counts(diff["groups"]);
+            summary += $"\n节点 +{nodes.Added} / −{nodes.Removed} · 规则 {Number(rules["old_count"])} → {Number(rules["new_count"])}（{ruleChange}）";
+            summary += $"\n修改节点 {nodes.Changed} · 组 +{groups.Added} / −{groups.Removed} / 修改 {groups.Changed}";
+            if (comparison != RangeUnavailable && range?["first_line"] != null && same && !modeChanged &&
+                diff["setting_changes"] is null or JsonObject { Count: 0 } && nodes == (0, 0, 0) && groups == (0, 0, 0))
+                summary += "\n上述项目未变，但原文不同。请核对注释、换行或其他未列出的设置。";
         }
+        else if (restoredRevision == null)
+            summary += $"\n来源：{candidate}\n原文对照：" + (profilePath == null ? "尚无旧版。" : "旧版已被替换，无法对照。");
         var composed = await ComposeDns(path, dns.Encode());
-        if (restoredRevision == null && !await (confirm ?? ConfirmProfile)(summary + "\n" + composed.Description)) return false;
+        if (restoredRevision == null)
+        {
+            if (generation != profileReviewGeneration || !ReferenceEquals(scope, selections) ||
+                !await (confirm ?? ConfirmProfile)(summary + "\n" + composed.Description)) return false;
+            if (generation != profileReviewGeneration || !ReferenceEquals(scope, selections)) throw new InvalidOperationException();
+            RequireDnsReviewed();
+        }
         var inherited = editing ? managedBase : null;
         await PickProfile(path, requiredHash: restoredRevision, subscription: subscription, editing: editing, publishSync: publishSync);
         reviewedDns = composed;
@@ -409,7 +445,7 @@ public sealed partial class MainWindow
         {
             await ModuleRequest(request, token, output);
             created = true;
-            return await Preview(output, owned: true, editing: true, confirm: async diff =>
+            return await Preview(output, owned: true, editing: true, candidateLabel: "模块候选", confirm: async diff =>
             {
                 if (!await (compare ?? ConfirmProfile)(diff)) return false;
                 if (ModuleRevision(await ModuleRequest(request)) != token) throw new InvalidDataException();
@@ -691,9 +727,10 @@ public sealed partial class MainWindow
     });
     private async Task<bool> ConfirmProfile(string summary)
     {
-        var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "配置导入预览", Content = summary,
+        var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "配置导入预览",
+            Content = ReviewText(summary + "\n确认后待重连生效，不会自动连接。"),
             PrimaryButtonText = "使用此配置", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        return await ShowProfileDialog(dialog) == ContentDialogResult.Primary;
     }
 
     // The teaching sample (fictional nodes, no secrets) is written to its own file and goes

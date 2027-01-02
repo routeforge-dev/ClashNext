@@ -1031,6 +1031,90 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testOfflineTemplateAndWholeProfileReviewWithoutSubscription() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--temporary-subscriptions-test", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        try selectTab("配置", in: app)
+        try tapEnabled("profile-subscriptions", in: app)
+        exerciseReviewedDocuments(in: app)
+        try tapEnabled("subscriptions-close", in: app)
+        XCTAssertTrue(readyForTouch(app.buttons["profile-subscriptions"].firstMatch, in: app))
+        XCTAssertFalse(app.staticTexts["profile-counts-summary"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testNodeSourcesAndRecipeControlsInBothAppearances() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        for (theme, appearance) in [("light", "浅色"), ("dark", "深色")] {
+            app.launchArguments = ["--temporary-subscriptions-test", "-client.appearance", appearance]
+            app.launch()
+            defer { app.terminate() }
+            try selectTab("配置", in: app)
+            try tapEnabled("profile-subscriptions", in: app)
+            let convert = app.buttons["subscriptions-convert"].firstMatch
+            XCTAssertTrue(readyForTouch(convert, in: app))
+            convert.tap()
+            let options = app.scrollViews.containing(.button, identifier: "node-conversion-add").firstMatch
+            XCTAssertTrue(readyForTouch(app.buttons["node-conversion-add"].firstMatch, in: app))
+            var previous = app.buttons["来源格式，URI / Base64"].firstMatch
+            XCTAssertTrue(previous.isSelected)
+            for title in ["Quantumult X", "Loon", "逐文件自动识别"] {
+                let source = app.buttons["来源格式，" + title].firstMatch
+                XCTAssertTrue(readyForTouch(source, in: app))
+                XCTAssertTrue(options.frame.contains(source.frame))
+                source.tap()
+                XCTAssertTrue(source.isSelected)
+                XCTAssertFalse(previous.isSelected)
+                XCTAssertTrue(app.buttons["目标格式，Clash YAML"].firstMatch.isSelected)
+                previous = source
+            }
+            let recipe = app.buttons["node-conversion-recipe"].firstMatch
+            XCTAssertTrue(readyForTouch(recipe, in: app))
+            recipe.tap()
+            let editor = app.scrollViews.containing(.button, identifier: "node-recipe-load").firstMatch
+            for (operation, initial, alternative) in [("flag", "添加旗帜前缀", "移除旗帜前缀"),
+                                                       ("deduplicate", "保留首个", "保留末个"),
+                                                       ("keep", "端点格式有效，不限", "端点格式有效，是")] {
+                let add = app.buttons["node-recipe-add-" + operation].firstMatch
+                XCTAssertTrue(readyForTouch(add, in: app))
+                XCTAssertTrue(editor.frame.contains(add.frame))
+                add.tap()
+                let choice = app.buttons[alternative].firstMatch
+                XCTAssertTrue(readyForTouch(choice, in: app))
+                XCTAssertTrue(editor.frame.contains(choice.frame))
+                let original = app.buttons[initial].firstMatch
+                XCTAssertTrue(original.isSelected)
+                choice.tap()
+                XCTAssertTrue(choice.isSelected)
+                XCTAssertFalse(original.isSelected)
+            }
+            let regions = app.textFields["地区代码（英文逗号分隔）"].firstMatch
+            XCTAssertTrue(regions.exists && regions.isHittable && editor.frame.contains(regions.frame))
+            regions.tap()
+            regions.typeText("hk,JP")
+            XCTAssertTrue(regions.value as? String == "hk,JP")
+            let back = app.buttons["node-recipe-back"].firstMatch
+            XCTAssertTrue(readyForTouch(back, in: app))
+            back.tap()
+            XCTAssertTrue(readyForTouch(previous, in: app))
+            XCTAssertTrue(previous.isSelected)
+            XCTAssertTrue(app.staticTexts["处理链已启用 / 3 步。仅按步骤排序。"].exists)
+            XCTAssertFalse(app.buttons["node-conversion-preview"].firstMatch.isEnabled)
+            XCTAssertFalse(app.buttons["node-conversion-confirm"].exists)
+            let close = app.buttons["关闭节点转换"].firstMatch
+            XCTAssertTrue(readyForTouch(close, in: app))
+            close.tap()
+            XCTAssertTrue(readyForTouch(app.buttons["subscriptions-convert"].firstMatch, in: app))
+            print("CN_IOS_NODE_FILTERS_MENU_OK \(theme)")
+        }
+    }
+
+    @MainActor
     func testSubscriptionAddressPrivacySwitchRemovalAndProbeConsent() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -1067,6 +1151,18 @@ final class InspectorTests: XCTestCase {
         XCTAssertFalse(app.buttons["选择本地导出文件夹…"].exists)
         XCTAssertFalse(app.buttons["node-conversion-confirm"].exists)
         capture("Node-conversion-preview-disabled", app: app)
+        let recipe = app.buttons["node-conversion-recipe"].firstMatch
+        XCTAssertTrue(readyForTouch(recipe, in: app))
+        recipe.tap()
+        XCTAssertTrue(readyForTouch(app.buttons["node-recipe-load"].firstMatch, in: app))
+        XCTAssertFalse(app.buttons["node-recipe-clear"].firstMatch.isEnabled)
+        let back = app.buttons["node-recipe-back"].firstMatch
+        XCTAssertTrue(readyForTouch(back, in: app))
+        back.tap()
+        XCTAssertTrue(readyForTouch(links, in: app))
+        XCTAssertTrue(links.isSelected)
+        XCTAssertFalse(preview.isEnabled)
+        print("CN_APPLE_NODE_RECIPE_UI_OK")
         let close = app.buttons["关闭节点转换"].firstMatch
         XCTAssertTrue(readyForTouch(close, in: app))
         close.tap()
@@ -1244,6 +1340,59 @@ final class InspectorTests: XCTestCase {
         capture("Module-after-removal", app: app)
         print("CN_MODULE_SINGLE_TAP_REVIEW_CANCEL_RELOAD_REMOVE_OK")
         XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testSourceRestoreReviewCancelAndUndoFromProfilePage() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--load-sample", "-client.appearance", "深色"]
+        app.launch()
+        try selectTab("配置", in: app)
+        try tapEnabled("edit-profile-source", in: app)
+        let text = app.textViews["source-text"].firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 10))
+        let initial = try XCTUnwrap(text.value as? String)
+        XCTAssertFalse(initial.isEmpty)
+        text.tap()
+        text.typeText("changed")
+        let restore = app.buttons["source-restore-original"].firstMatch
+        XCTAssertTrue(readyForTouch(restore, in: app))
+        XCTAssertFalse(text.value as? String == initial)
+        restore.tap()
+        XCTAssertTrue(restore.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(text.value as? String == initial)
+        try tapEnabled("source-toggle-rules", in: app)
+        let field = app.textFields["rule-input"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("DOMAIN,example.test,REJECT")
+        try tapEnabled("rule-insert", in: app)
+        XCTAssertTrue(app.buttons["rule-row-7"].firstMatch.waitForExistence(timeout: 10))
+        try tapEnabled("source-preview", in: app)
+        let range = app.staticTexts["profile-source-range"].firstMatch
+        let origin = app.staticTexts["profile-source-origin"].firstMatch
+        let confirm = app.buttons["confirm-import-replacement"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        XCTAssertEqual(origin.label, "原文对照 / 编辑草稿")
+        XCTAssertTrue(range.label.contains("原版共") && range.label.contains("新版共"))
+        XCTAssertFalse(range.label.contains("example.test"))
+        XCTAssertLessThanOrEqual(range.frame.maxX, app.frame.maxX)
+        try tapEnabled("confirm-import-replacement", in: app)
+        let counts = app.staticTexts["profile-counts-summary"].firstMatch
+        for cancel in [true, false] {
+            try tapEnabled("source-undo-review", in: app)
+            XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+            XCTAssertEqual(confirm.label, "确认撤销编辑")
+            XCTAssertEqual(origin.label, "原文对照 / 编辑前版本")
+            XCTAssertTrue(counts.label.contains("8 条规则"))
+            try tapEnabled(cancel ? "discard-import-replacement" : "confirm-import-replacement", in: app)
+            XCTAssertTrue(confirm.waitForNonExistence(timeout: 10))
+        }
+        XCTAssertEqual(counts.label, "5 个节点，4 个策略组，7 条规则")
+        XCTAssertFalse(app.buttons["source-undo-review"].firstMatch.exists)
+        print("CN_APPLE_PROFILE_REVIEW_UNDO_UI_OK")
     }
 
     @MainActor

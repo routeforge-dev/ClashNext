@@ -136,7 +136,10 @@ cn capture sample --mode fake-ip --output example.pcap
 
 从订阅或配置页打开「节点转换」，也可以运行 `cn cui --convert` 或 `cn tui --convert`，已连接时按 F9。选「逐文件自动识别」可按文件顺序合并明文或 Base64 编码的 URI 列表、Surge 节点行、Clash `proxies` 和 sing-box `outbounds`。这里只转换节点列表，不拉取订阅、不连接，也不应用结果。完整配置请用 `cn profile convert`。
 
+CLI 还支持 QX 和 Loon 节点行。第一条命令检查 14 个目标能否无损转换，不写文件；第二条预览指定格式。
+
 ```bash
+cn sub convert --from auto --input nodes.txt --input proxies.yaml --target-report
 cn sub convert --from auto --input nodes.txt --input proxies.yaml --to singbox --preview
 ```
 
@@ -151,7 +154,7 @@ cn profile inspect --profile profile.yaml
 cn rules explain example.org --profile profile.yaml
 cn rules compile --profile profile.yaml --output rules.cnrb
 cn rules explain example.org --cnrb rules.cnrb
-cn profile convert --profile profile.yaml --from clash --to singbox --output config.json
+cn profile convert --profile profile.yaml --from clash --to singbox --preview
 ```
 
 `profile inspect` 以 JSON 输出配置标识、来源及规则、策略组和节点数量。`rules explain --profile` 在同一对象内增加 `decision` 字段。两条命令均支持 `--format clash`、`surge` 或 `singbox`。契约错误以 JSON 写入标准输出，退出码非零。规则解释在本地进行，遇到需要地址的 IP 规则时可传 `--ip`。使用 `--cnrb` 时，结果只包含通过 SHA-256 校验的规则表命中信息。`profile convert` 可输出 Clash YAML 或 Sing-box JSON。

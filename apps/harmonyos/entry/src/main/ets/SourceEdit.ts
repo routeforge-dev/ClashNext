@@ -180,6 +180,36 @@ function changeSummary(label: string, items?: ChangeSet): string {
   return `\n${label}：新增 ${items.added.length} / 移除 ${items.removed.length} / 修改 ${items.changed.length}`;
 }
 
+interface SourceRange {
+  old_lines: number;
+  new_lines: number;
+  first_line: number | null;
+  old_span: number;
+  new_span: number;
+}
+
+// The native comparison includes comments and line terminators. Do not split the
+// decoded text again: that would both lose byte distinctions and expose private lines.
+function sourceSummary(range: SourceRange | undefined, before: ArrayBuffer, after: ArrayBuffer): string {
+  if (range === undefined) return '原文对照：未提供行范围';
+  if (!range || !Number.isSafeInteger(range.old_lines) || range.old_lines < 1 || range.old_lines > before.byteLength ||
+      !Number.isSafeInteger(range.new_lines) || range.new_lines < 1 || range.new_lines > after.byteLength ||
+      !Number.isSafeInteger(range.old_span) || range.old_span < 0 || range.old_span > range.old_lines ||
+      !Number.isSafeInteger(range.new_span) || range.new_span < 0 || range.new_span > range.new_lines ||
+      range.old_lines - range.old_span !== range.new_lines - range.new_span) throw new Error('invalid diff');
+  const first = range.first_line;
+  if (first === null) {
+    if (range.old_span || range.new_span || !sameBytes(before, after)) throw new Error('invalid diff');
+    return `原文对照：一致，共 ${range.old_lines} 行`;
+  }
+  // The unchanged prefix and suffix have the same lengths on both sides.
+  // At EOF the insertion point can be one past the final line of the old file.
+  if (!Number.isSafeInteger(first) || first < 1 || first - 1 > range.old_lines - range.old_span ||
+      (!range.old_span && !range.new_span)) throw new Error('invalid diff');
+  return `原文对照：${range.old_lines} 行 → ${range.new_lines} 行\n首处差异：第 ${first} 行` +
+    `\n原范围 ${range.old_span} 行 → 新范围 ${range.new_span} 行\n范围含注释和换行，不代表改动行数。`;
+}
+
 interface Comparison {
   schema_version: number;
   origin: string;
@@ -187,6 +217,7 @@ interface Comparison {
   old_mode: string;
   new_mode: string;
   rules: RuleCounts;
+  source_range?: SourceRange;
   nodes?: ChangeSet;
   groups?: ChangeSet;
   setting_changes?: Record<string, string[]>;
@@ -790,25 +821,16 @@ export function editFailure(error: Error, managed: boolean): string {
   }
 }
 
-export class DraftUndo {
-  private before: string;
-  private after: string;
-
-  constructor(before: string, after: string) {
-    this.before = before;
-    this.after = after;
-  }
-
-  restore(current: string): string {
-    if (current !== this.after) throw new Error('stale undo');
-    return this.before;
-  }
+interface DraftChange {
+  before: string;
+  after: string;
 }
 
 export class SourceEdit {
   private base: ArrayBuffer;
   private sample: boolean;
   private candidate: ArrayBuffer | null = null;
+  private change: DraftChange | null = null;
   private revision: number = 0;
   private pageText: string = '';
   private paths: string[] = [];
@@ -825,6 +847,30 @@ export class SourceEdit {
   invalidate(): void {
     this.candidate = null;
     this.clearPage();
+  }
+
+  // Keep one transition per editor, not per field page. Text input can be
+  // temporarily invalid (including an empty draft) and must still be reversible.
+  replaceDraft(before: string, after: string): void {
+    if (before === after) return;
+    this.invalidate();
+    this.change = { before: before, after: after };
+  }
+
+  private checkSource(offline: boolean, current: ArrayBuffer | undefined, read: () => ArrayBuffer): void {
+    if (!offline || current !== this.base) throw new Error('stale edit');
+    if (!this.sample && !sameBytes(this.base, read())) throw new Error('stale source');
+  }
+
+  undoDraft(text: string, offline: boolean, current: ArrayBuffer | undefined, read: () => ArrayBuffer): string {
+    const change = this.change;
+    const revision = this.revision;
+    if (!change || text !== change.after) throw new Error('stale undo');
+    this.checkSource(offline, current, read);
+    if (revision !== this.revision || this.change !== change) throw new Error('stale undo');
+    this.invalidate();
+    this.change = null;
+    return change.before;
   }
 
   clearPage(): void {
@@ -962,13 +1008,13 @@ export class SourceEdit {
     if (!data.byteLength || data.byteLength > EDIT_LIMIT || sameBytes(this.base, data)) {
       throw new Error('invalid draft');
     }
-    const summary = SourceEdit.describe(compare(this.base, data));
+    const summary = SourceEdit.describe(compare(this.base, data), this.base, data);
     if (revision !== this.revision) throw new Error('stale edit');
     this.candidate = data;
     return summary;
   }
 
-  static describe(json: string): string {
+  static describe(json: string, before: ArrayBuffer, after: ArrayBuffer): string {
     const result = JSON.parse(json) as Comparison;
     if (result.origin !== 'offline_profile' || result.status !== 'ok' ||
         (result.schema_version !== 2 && result.schema_version !== 3)) throw new Error('invalid diff');
@@ -977,7 +1023,8 @@ export class SourceEdit {
         result.rules.old_count < 0 || result.rules.new_count < 0) {
       throw new Error('invalid diff');
     }
-    let summary = `路由模式：${routingLabel(result.old_mode)} → ${routingLabel(result.new_mode)}` +
+    let summary = sourceSummary(result.source_range, before, after) +
+      `\n路由模式：${routingLabel(result.old_mode)} → ${routingLabel(result.new_mode)}` +
       ` │ 规则数：${result.rules.old_count} → ${result.rules.new_count}`;
     summary += ruleChange(result.rules);
     summary += changeSummary('策略组', result.groups) + changeSummary('节点', result.nodes);
@@ -989,11 +1036,13 @@ export class SourceEdit {
         if (pair === undefined) continue;
         if (!Array.isArray(pair) || pair.length !== 2) throw new Error('invalid diff');
         for (const scalar of pair) {
-          if (typeof scalar !== 'string' || (!validScalar(key, scalar) && !(key === 'mixed-port' && scalar === '0'))) {
+          if (typeof scalar !== 'string' || (!validScalar(key, scalar) && !(key === 'mixed-port' && scalar === '0') &&
+              !(key === 'log-level' && scalar === 'unknown'))) {
             throw new Error('invalid diff');
           }
         }
         if (pair[0] !== pair[1]) summary += `\n${key}  ${pair[0]} → ${pair[1]}`;
+        else if (key === 'log-level' && pair[0] === 'unknown') summary += '\nlog-level  未识别的级别有变化';
       }
     }
     return summary;
@@ -1004,11 +1053,12 @@ export class SourceEdit {
     if (apply) {
       const candidate = this.candidate;
       const revision = this.revision;
-      if (!offline || !candidate || current !== this.base) throw new Error('stale edit');
-      if (!this.sample && !sameBytes(this.base, read())) throw new Error('stale source');
+      if (!candidate) throw new Error('stale edit');
+      this.checkSource(offline, current, read);
       if (revision !== this.revision || candidate !== this.candidate) throw new Error('stale edit');
       publish(candidate, !this.sample);
     }
+    this.change = null;
     this.invalidate();
   }
 }
