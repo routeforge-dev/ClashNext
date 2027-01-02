@@ -342,7 +342,7 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
     var moreFrom by rememberSaveable { mutableStateOf(Page.Profile) }
     var menu by rememberSaveable { mutableStateOf(Menu.Settings) }
     var directNetwork by rememberSaveable { mutableStateOf(false) }
-    val parentMenu = menu.parent.takeUnless { directNetwork && menu == Menu.Network }
+    fun menuParent(): Menu? = menu.parent.takeUnless { directNetwork && menu == Menu.Network }
     var unavailable by rememberSaveable { mutableStateOf(false) }
     var requestRule by remember(vpn.sessionId) { mutableStateOf<Long?>(null) }
     val session = Tunnel.session
@@ -369,7 +369,10 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
         page = Page.More
     }
     fun back() {
-        if (parentMenu == null) navigate(moreFrom) else menu = parentMenu
+        // BackHandler is retained across subpages and foreground transitions.
+        // Resolve the parent from the current navigation state at dispatch.
+        val parent = menuParent()
+        if (parent == null) navigate(moreFrom) else menu = parent
     }
     androidx.activity.compose.BackHandler(enabled = page == Page.More, onBack = ::back)
     LaunchedEffect(session, vpn.phase) {
@@ -394,7 +397,7 @@ private enum class Menu(val title: String, val icon: MobileIcon, val parent: Men
                             ?.let { "$it 个活动连接" } ?: "活动连接 / 未采样")
                         Page.Enhance -> if (caps != null) Reading(enhancementNames(caps))
                         Page.More -> {
-                            parentMenu?.let { parent -> TextButton(onClick = ::back) { Text("返回${parent.title}") } }
+                            menuParent()?.let { parent -> TextButton(onClick = ::back) { Text("返回${parent.title}") } }
                             TextButton(onClick = { navigate(moreFrom) }) {
                                 Text(if (moreFrom == Page.Profile) "返回配置" else "返回首页")
                             }
