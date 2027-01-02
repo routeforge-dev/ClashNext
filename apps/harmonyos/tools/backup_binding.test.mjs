@@ -9,6 +9,7 @@ import { closeSync, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtemp
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { BackupDocuments, PreferenceDocuments } from '../entry/src/main/ets/BackupDocuments.ts';
 import { guardStatus, kernelGuard } from '../entry/src/main/ets/ConnectionState.ts';
@@ -20,6 +21,7 @@ import { DnsLab } from '../entry/src/main/ets/DnsLab.ts';
 import { headerFile, TunCapture, verifyCaptureLease } from '../entry/src/main/ets/TunCapture.ts';
 import { ProfileSession } from '../entry/src/main/ets/SourceEdit.ts';
 import { NodeLists, NodeOptions, recipeFilename } from '../entry/src/main/ets/NodeLists.ts';
+import { documentReply, documentRequest, ReviewedDocuments } from '../entry/src/main/ets/ReviewedDocuments.ts';
 
 // Node supplies the host N-API environment only. The registration table, C
 // callbacks, Rust store library and review transaction are the application code.
@@ -39,6 +41,177 @@ function nodeFolder(t) {
   t.after(() => { closeSync(fd); rmSync(dir, { recursive: true, force: true }); });
   return { dir, fd };
 }
+
+// Drive the same picker, format, review and approval transitions as the ArkUI page.
+// Use real files and the application binding; never print paths, tokens or wire data.
+const ruleTemplate = JSON.stringify({ version: 1, artifact: { kind: 'rule-set', format: 'text', behavior: 'classical',
+  rules: ['DOMAIN,private.test'] } });
+const fullProfile = 'proxies: [{name: Edge, type: socks5, server: private.test, port: 1080, username: reader, password: local-only}]\n' +
+  'proxy-groups: [{name: Main, type: select, proxies: [Edge]}]\nrules: ["DOMAIN,private.test,Main", "MATCH,DIRECT"]\n';
+
+function documentSession(t, artifact, text) {
+  const { dir, fd } = nodeFolder(t);
+  const input = join(dir, 'private-source');
+  const state = { now: 1000, views: [], outputs: [], reads: 0, conflicts: 0, blocked: 0 };
+  const tool = new ReviewedDocuments(artifact, () => state.now, view => state.views.push(view));
+  state.view = () => state.views.at(-1);
+  state.tool = tool;
+  state.replace = source => writeFileSync(input, source, { mode: 0o600 });
+  state.replace(text);
+  state.source = async () => pathToFileURL(input).href;
+  state.folder = async () => pathToFileURL(dir).href;
+  state.read = async (uri, template, from, to, expected) => {
+    state.reads++;
+    const source = readFileSync(new URL(uri), 'utf8');
+    const request = bytes(documentRequest(source, template, from, to));
+    const raw = template ? core.subArtifact(request, expected) : core.profileConversion(request, expected);
+    if (!expected) assert.ok(!/document|reader|private\.test|local-only/.test(raw));
+    const reply = documentReply(raw, template ? source : '');
+    if (reply.status === 'conflict') state.conflicts++;
+    return reply;
+  };
+  state.write = async (folder, name, document, size, expires) => {
+    if (folder !== pathToFileURL(dir).href || Buffer.byteLength(document) !== size || expires <= state.now) {
+      throw new Error('invalid private publication');
+    }
+    core.publishNodes(fd, name, bytes(document));
+    const path = join(dir, name);
+    const stored = readFileSync(path, 'utf8');
+    try { core.publishNodes(fd, name, bytes('rejected')); } catch { state.blocked++; }
+    if ((lstatSync(path).mode & 0o077) === 0 && stored === document && readFileSync(path, 'utf8') === stored) {
+      state.outputs.push({ name, stored });
+    }
+  };
+  t.after(() => {
+    tool.cancel();
+    assert.ok(!/file:|private-source|private\.test|reader|local-only|ClashNext-|[a-f0-9]{64}/.test(JSON.stringify(state.views)));
+    assert.equal(state.blocked, state.outputs.length);
+  });
+  return state;
+}
+
+test('CN73 Harmony N-API: typed artifacts, redacted review, explicit approval and exclusive private files', async t => {
+  const nodes = { from: 'uri-list', to: 'clash', inputs: ['socks5://reader:local-only@private.test:1080#Edge'] };
+  for (const [artifact, kind, extension, marker] of [
+    [JSON.parse(ruleTemplate).artifact, '规则集（文本）', '.txt', 'DOMAIN,private.test'],
+    [{ kind: 'rule-set', behavior: 'domain', format: 'json', rules: ['private.test'] }, '规则集（JSON）', '.json', 'payload'],
+    [{ kind: 'module', name: 'Local', rules: ['DOMAIN,private.test,REJECT'] }, '模块', '.sgmodule', '[Rule]'],
+    [{ kind: 'subscription', selector: 'Main', nodes, rules: ['DOMAIN,private.test,Main'] }, 'Clash 订阅', '.yaml', 'local-only']
+  ]) {
+    const source = JSON.stringify({ version: 1, artifact }, null, 2) + '\r\n';
+    const s = documentSession(t, true, source);
+    await s.tool.preview(s.source, s.read);
+    assert.ok(s.view().summary.startsWith(kind) && /规则 1 .* 字节/.test(s.view().summary));
+    await s.tool.confirm(s.read, s.write);
+    assert.equal(s.reads, 1);
+    await s.tool.destination(s.folder);
+    assert.ok(s.view().ready && !s.outputs.length);
+    await s.tool.confirm(s.read, s.write);
+    assert.ok(!s.view().ready && !s.view().summary && s.view().message.includes('已新建'));
+    assert.ok(s.outputs.length === 1 && s.outputs[0].name.endsWith(extension) && s.outputs[0].stored.includes(marker));
+    await s.tool.confirm(s.read, s.write);
+    assert.equal(s.reads, 2);
+  }
+});
+
+test('CN75 Harmony N-API: standalone Clash, sing-box and Surge inputs preserve groups and routing', async t => {
+  const surge = '[Proxy]\nEdge = socks5, private.test, 1080\n[Proxy Group]\nMain = select, Edge\n' +
+    '[Rule]\nDOMAIN,private.test,Main\nFINAL,DIRECT\n';
+  let source = fullProfile;
+  for (const [from, to] of [['clash', 'singbox'], ['singbox', 'clash'], ['surge', 'clash']]) {
+    const s = documentSession(t, false, from === 'surge' ? surge : source);
+    s.tool.format(true, from);
+    s.tool.format(false, to);
+    await s.tool.preview(s.source, s.read);
+    assert.ok(/节点 \d+ .*策略组 1 .*规则 2 .* 字节/.test(s.view().summary));
+    await s.tool.destination(s.folder);
+    assert.ok(s.view().ready);
+    await s.tool.confirm(s.read, s.write);
+    assert.ok(s.view().message.includes('已新建'));
+    assert.equal(s.outputs.length, 1);
+    const output = s.outputs[0];
+    source = output.stored;
+    assert.ok(output.name.endsWith(to === 'singbox' ? '.json' : '.yaml') && source.includes('private.test'));
+    if (to === 'singbox') assert.ok(output.stored.includes('local-only') && output.stored.includes('selector'));
+    else assert.ok(output.stored.includes('proxy-groups') && output.stored.includes('MATCH,DIRECT'));
+  }
+});
+
+test('CN73 CN75 Harmony N-API: refuse changed bytes, wrong versions, unsupported options and unsafe revisions', async t => {
+  for (const artifact of [true, false]) {
+    const text = artifact ? ruleTemplate : fullProfile;
+    const s = documentSession(t, artifact, text);
+    if (!artifact) s.tool.format(false, 'clash');
+    await s.tool.preview(s.source, s.read);
+    await s.tool.destination(s.folder);
+    s.replace(text + '\n');
+    await s.tool.confirm(s.read, s.write);
+    assert.ok(s.conflicts === 1 && !s.view().ready && s.view().message.includes('失效'));
+    const method = artifact ? core.subArtifact : core.profileConversion;
+    for (const revision of ['1', 'G'.repeat(64), 'a'.repeat(63) + '\0']) {
+      assert.throws(() => method(bytes('{}'), revision), /Invalid offline document request/);
+    }
+    assert.throws(() => method(new ArrayBuffer(0), ''), /Invalid offline document request/);
+    assert.throws(() => method(new ArrayBuffer(16 * 1024 * 1024 + 1), ''), /Invalid offline document request/);
+    if (artifact) {
+      s.replace(JSON.stringify({ version: 2, artifact: JSON.parse(text).artifact }));
+      await s.tool.preview(s.source, s.read);
+      assert.ok(!s.view().summary && s.view().message.includes('模板无效'));
+    } else {
+      s.tool.format(true, 'surge');
+      s.replace('[General]\nhttp-listen = 127.0.0.1:7890\n[Rule]\nFINAL,DIRECT\n');
+      await s.tool.preview(s.source, s.read);
+      assert.ok(!s.view().summary && s.view().message.includes('Surge 来源选项'));
+      s.tool.format(true, 'clash');
+      s.replace('rule-providers:\n  lan: {type: file, behavior: ipcidr, format: text, path: ./rules/lan.txt}\n' +
+        'rules: ["RULE-SET,lan,DIRECT", "MATCH,REJECT"]\n');
+      await s.tool.preview(s.source, s.read);
+      assert.ok(!s.view().summary && s.view().message.includes('提供方'));
+    }
+    await s.tool.destination(s.folder);
+    await s.tool.confirm(s.read, s.write);
+    assert.equal(s.outputs.length, 0);
+  }
+});
+
+test('CN73 CN75 Harmony controller: cancellation, edits, timeout and late picker or render cannot publish', async t => {
+  const s = documentSession(t, false, fullProfile);
+  s.tool.format(false, 'clash');
+  const preview = () => s.tool.preview(s.source, s.read);
+  const ready = async () => {
+    await preview();
+    await s.tool.destination(s.folder);
+    assert.ok(s.view().ready);
+  };
+  await preview();
+  await s.tool.destination(async () => '');
+  assert.ok(!s.view().summary && !s.view().ready);
+  await s.tool.confirm(s.read, s.write);
+  await ready();
+  s.tool.format(false, 'singbox');
+  s.tool.format(false, 'clash');
+  await s.tool.confirm(s.read, s.write);
+  await ready();
+  s.now += 120000;
+  await s.tool.confirm(s.read, s.write);
+  assert.ok(s.view().message.includes('失效'));
+  await preview();
+  const lateFolder = s.tool.destination(s.folder);
+  assert.ok(s.tool.inPicker());
+  s.tool.cancel();
+  await lateFolder;
+  assert.ok(!s.view().ready && !s.view().summary);
+  await ready();
+  const rendering = s.tool.confirm(s.read, s.write);
+  s.tool.cancel();
+  await rendering;
+  await ready();
+  const expired = s.tool.confirm(s.read, s.write);
+  s.now += 120000;
+  await expired;
+  assert.ok(s.view().message.includes('失效'));
+  assert.equal(s.outputs.length, 0);
+});
 
 test('CN37-C Harmony N-API: redacted merge, exact review, sorted sing-box export and Clash readback', async t => {
   const { dir, fd } = nodeFolder(t);

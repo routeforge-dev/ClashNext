@@ -34,7 +34,8 @@ grep -Eq 'Type: +DYN ' "$out/elf.txt"
 nm -D --defined-only --format=just-symbols "$so" > "$out/exports.txt"
 for symbol in RegisterClashNext cn_ca_manage_json cn_module_library_json cn_module_remote_json cn_profile_inspect_json cn_profile_runtime_json cn_profile_settings_json cn_profile_trace_json cn_profile_sample cn_json_free \
     cn_profile_backup cn_preferences_backup cn_preferences_sync_json cn_runtime_open_with_selections cn_runtime_snapshot_json cn_runtime_close cn_tun_set_health_probes \
-    cn_tun_history_dir cn_node_list_json cn_dns_lab_json cn_tun_capture_json cn_tun_network_json cn_tun_measurements_json \
+    cn_tun_history_dir cn_node_list_json cn_sub_artifact_json cn_profile_conversion_json \
+    cn_dns_lab_json cn_tun_capture_json cn_tun_network_json cn_tun_measurements_json \
     cn_tun_open_with_protect_and_selections cn_tun_send_packet cn_tun_recv_packet cn_tun_snapshot_json cn_tun_set_request_capture cn_tun_select_group cn_tun_trace_json cn_tun_dns_query_json cn_tun_clear_dns_cache cn_tun_close; do
   grep -Fx "$symbol" "$out/exports.txt"
 done

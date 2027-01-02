@@ -36,7 +36,8 @@ import systemDateTime from '@ohos.systemDateTime';
 import { backupWorker, certificateWorker, PrivateSyncFiles, readBackupWorker, remoteModuleWorker, rewriteWorker,
   PreferenceFile, preferenceSyncWorker, readPreferenceWorker, syncWorker, writeBackupWorker,
   dnsLabWorker, measurementWorker, networkWorker, nodeListWorker, nodeRecipeWorker, readNodesWorker, tunCaptureWorker,
-  writeNewFileWorker } from '../ProfileSync';
+  reviewedDocumentWorker, writeNewFileWorker } from '../ProfileSync';
+import { DocumentReply, DocumentView, ReviewedDocuments } from '../ReviewedDocuments';
 import { MEASUREMENT_PAGE, measurementLabel, MeasurementRow, Measurements, MeasurementView } from '../Measurements';
 import { CloudInput, CloudReview, PreferenceCloud, SyncTarget } from '../PreferenceCloud';
 import { BackupDocuments, BackupReview, BackupSource, PreferenceDocuments, PreferenceReview } from '../BackupDocuments';
@@ -751,7 +752,7 @@ struct TunCapturePanel {
         this.picking = false;
       }
     }, this.current, async (directory: string, name: string, file: ArrayBuffer, lease: CaptureLease): Promise<void> => {
-      const task = new taskpool.Task(writeNewFileWorker, directory, name, file, file.byteLength, this.cache, lease);
+      const task = new taskpool.Task(writeNewFileWorker, directory, name, file, file.byteLength, 0, this.cache, lease);
       this.publishing = task;
       try {
         await taskpool.execute(task);
@@ -922,6 +923,8 @@ interface ListFormat extends SelectOption {
   code: string;
 }
 
+const PROFILE_TARGETS: ListFormat[] = [{ value: 'Clash', code: 'clash' }, { value: 'sing-box', code: 'singbox' }];
+const PROFILE_SOURCES: ListFormat[] = [PROFILE_TARGETS[0], { value: 'Surge', code: 'surge' }, PROFILE_TARGETS[1]];
 const LIST_SOURCES: ListFormat[] = [
   { value: 'URI 列表（含 Base64）', code: 'uri-list' },
   { value: 'Clash', code: 'clash' },
@@ -1605,13 +1608,77 @@ struct Index {
   @State refreshingFeed: boolean = false;
   @State subscriptionInput: string = '';
   @State subscriptionMessage: string = '';
-  @State converting: boolean = false;
+  @State converting: string = '';
   @State hiddenEpoch: number = 0;
+  @State exportView: DocumentView = new DocumentView();
+  private exporter?: ReviewedDocuments;
+  private exportTask?: taskpool.Task;
 
   onBackPress(): boolean {
     if (!this.converting) return false;
-    this.converting = false;
+    this.closeConverter();
     return true;
+  }
+
+  private openConverter(mode: string): void {
+    this.subscriptionInput = '';
+    this.converting = mode;
+    if (mode !== 'nodes') {
+      this.exportView = new DocumentView();
+      this.exporter = new ReviewedDocuments(mode === 'artifact', uptime, (view: DocumentView) => {
+        this.exportView = view;
+      });
+    }
+  }
+
+  private cancelExport(): void {
+    this.exporter?.cancel();
+    if (this.exportTask) {
+      try { taskpool.cancel(this.exportTask); } catch { /* Already finished. */ }
+      this.exportTask = undefined;
+    }
+  }
+
+  private closeConverter(restoreFocus: boolean = true): void {
+    const mode = this.converting;
+    this.cancelExport();
+    this.exporter = undefined;
+    this.converting = '';
+    if (restoreFocus && mode) {
+      setTimeout(() => {
+        if (this.active === this.profileTab && !this.converting) focusControl.requestFocus('convert-' + mode);
+      }, 0);
+    }
+  }
+
+  private async pickExport(folder: boolean): Promise<string> {
+    const chooser = new picker.DocumentViewPicker(this.context);
+    const selected = await chooser.select({ maxSelectNumber: 1,
+      selectMode: folder ? picker.DocumentSelectMode.FOLDER : picker.DocumentSelectMode.FILE });
+    return selected.length === 1 ? selected[0] : '';
+  }
+
+  private async executeExport(task: taskpool.Task): Promise<Object> {
+    this.exportTask = task;
+    try {
+      return await taskpool.execute(task);
+    } finally {
+      if (this.exportTask === task) this.exportTask = undefined;
+    }
+  }
+
+  private runExport(confirm: boolean): void {
+    const read = async (uri: string, artifact: boolean, from: string, to: string, expected: string): Promise<DocumentReply> => {
+      return await this.executeExport(new taskpool.Task(reviewedDocumentWorker, uri, artifact, from, to, expected)) as DocumentReply;
+    };
+    if (!confirm) {
+      this.exporter?.preview((): Promise<string> => this.pickExport(false), read);
+      return;
+    }
+    this.exporter?.confirm(read,
+      async (folder: string, name: string, document: string, size: number, expires: number): Promise<void> => {
+        await this.executeExport(new taskpool.Task(writeNewFileWorker, folder, name, document, size, expires));
+      });
   }
 
   aboutToAppear(): void {
@@ -1643,6 +1710,7 @@ struct Index {
   private openCard(): void {
     if (!this.openRouting) return;
     this.openRouting = false;
+    if (this.converting) this.closeConverter(false);
     this.policyPage = 'groups';
     this.exitMap = false;
     this.routingFirst = true;
@@ -1674,6 +1742,7 @@ struct Index {
 
   onPageHide(): void {
     if (this.converting || this.showTools) this.hiddenEpoch++;
+    if (this.exporter && !this.exporter.inPicker()) this.closeConverter(false);
     this.hideSubscriptions();
     this.clearRequests();
     this.resetCertificate();
@@ -1684,6 +1753,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.documentPicker = undefined;
+    this.cancelExport();
     this.documents.reset();
     this.preferenceDocuments.reset();
     this.hideSubscriptions();
@@ -2927,6 +2997,7 @@ struct Index {
 
   private blurPreferences(): void {
     this.cancelNetwork();
+    if (this.exporter && !this.exporter.inPicker()) this.closeConverter(false);
     if (!this.preferenceContext) return;
     this.cancelPreferences();
   }
@@ -6198,12 +6269,71 @@ struct Index {
   }
 
   @Builder
+  profileFormat(source: boolean, choices: ListFormat[], index: number) {
+    Detail({ value: source ? '来源格式' : '目标格式' })
+    Select(choices).menuStyle().selected(index).value(choices[index].value)
+      .width('100%').constraintSize({ minHeight: 48 }).borderRadius(0)
+      .backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
+      .accessibilityText((source ? '完整配置来源格式，' : '完整配置目标格式，') + choices[index].value)
+      .enabled(!this.exportView.busy).onSelect((next: number) => {
+        this.exporter?.format(source, choices[next].code);
+      })
+  }
+
+  @Builder
+  reviewedExport() {
+    Column({ space: 12 }) {
+      EfAction({ label: '返回配置', onPress: () => this.closeConverter() })
+      if (this.converting === 'artifact') {
+        SectionTitle({ title: '模板产物', label: 'TEMPLATE ARTIFACT', category: 'PROFILE' })
+        Detail({ value: '选择一份本地 UTF-8 JSON 模板，最多 16 MiB。version 为 1，artifact.kind 决定产物类型。' })
+        Detail({ value: '规则集 / rule-set：提供 behavior、format 和不带策略的 rules，生成文本或 JSON。' })
+        Detail({ value: '模块 / module：提供 name 和带策略的 rules，可添加 hosts。不接受脚本。' })
+        Detail({ value: '订阅 / subscription：提供 selector、目标为 Clash 的 nodes 和有序 rules，生成 Clash 配置。' })
+      } else {
+        SectionTitle({ title: '完整配置转换', label: 'PROFILE CONVERSION', category: 'PROFILE' })
+        Detail({ value: '选择一份独立的本地 UTF-8 配置，最多 8 MiB。核对节点、策略组、路由和 DNS 等设置，无法无损转换时停止。' })
+        this.profileFormat(true, PROFILE_SOURCES, PROFILE_SOURCES.findIndex((item: ListFormat): boolean => item.code === this.exportView.from))
+        this.profileFormat(false, PROFILE_TARGETS, PROFILE_TARGETS.findIndex((item: ListFormat): boolean => item.code === this.exportView.to))
+      }
+      Divider().color($r('app.color.outline'))
+      Detail({ value: '仅在本机处理，不联网、不应用。退出后清空预览。' })
+      EfAction({ label: this.converting === 'artifact' ? '选择模板并预览' : '选择配置并预览',
+        primary: !this.exportView.summary, actionEnabled: !this.exportView.busy, onPress: () => this.runExport(false) })
+      if (this.exportView.summary) {
+        SectionTitle({ title: '导出预览', label: 'PREVIEW', category: 'PROFILE' })
+        Text(this.exportView.summary).fontFamily(DISPLAY).fontSize(16).fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.ink')).width('100%').padding(12).backgroundColor($r('app.color.tint'))
+        Detail({ value: '文件可能含明文凭据。请选择私密的本地文件夹，2 分钟内确认。自动命名，不覆盖已有文件。' })
+        EfAction({ label: this.exportView.ready ? '更换文件夹' : '选择本地文件夹', primary: !this.exportView.ready,
+          actionEnabled: !this.exportView.busy, onPress: () => {
+            this.exporter?.destination((): Promise<string> => this.pickExport(true));
+          } })
+      }
+      if (this.exportView.message) { Detail({ value: this.exportView.message }) }
+      if (this.exportView.ready) {
+        EfAction({ label: '确认明文导出到新文件', primary: true, onPress: () => this.runExport(true) })
+      }
+      if (this.exportView.summary || this.exportView.busy) {
+        EfAction({ label: '取消导出', onPress: () => this.cancelExport() })
+      }
+    }.width('100%').constraintSize({ maxWidth: 720 }).padding(16).alignItems(HorizontalAlign.Start)
+      .onKeyEvent((event: KeyEvent): boolean => {
+        if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_ESCAPE) return false;
+        this.closeConverter();
+        return true;
+      })
+  }
+
+  @Builder
   profilePage() {
     Column({ space: 16 }) {
-      EfAction({ label: '节点转换', onPress: () => {
-        this.subscriptionInput = '';
-        this.converting = true;
-      } })
+      Column({ space: 8 }) {
+        SectionTitle({ title: '离线转换', label: 'OFFLINE CONVERSION', category: 'PROFILE' })
+        EfAction({ label: '节点转换', onPress: () => this.openConverter('nodes') }).id('convert-nodes')
+        EfAction({ label: '模板产物', onPress: () => this.openConverter('artifact') }).id('convert-artifact')
+        EfAction({ label: '完整配置转换', onPress: () => this.openConverter('profile') }).id('convert-profile')
+      }.width('100%').alignItems(HorizontalAlign.Start)
       if (this.subsFirst) { this.subscriptionPanel() }
       if (!this.imported) {
         Column({ space: 12 }) {
@@ -6989,10 +7119,12 @@ struct Index {
           }.tabBar(this.tab(3, '增强', 'ENHANCE'))
         }
         TabContent() {
-          if (this.converting) {
+          if (this.converting === 'nodes') {
             Scroll() {
-              NodeConverter({ hiddenEpoch: this.hiddenEpoch, close: () => { this.converting = false; } })
+              NodeConverter({ hiddenEpoch: this.hiddenEpoch, close: () => this.closeConverter() })
             }.align(Alignment.Top)
+          } else if (this.converting) {
+            Scroll() { this.reviewedExport() }.align(Alignment.Top)
           } else if (this.editing) {
             this.sourceEditor()
           } else if (this.showModules && this.active === this.profileTab) {
@@ -7010,7 +7142,7 @@ struct Index {
         .onChange((index: number) => {
           this.active = index;
           if (index !== this.profileTab) {
-            this.converting = false;
+            if (this.converting) this.closeConverter(false);
             this.subscriptionInput = '';
             this.subsFirst = false;
           } else if (!this.editing) {
