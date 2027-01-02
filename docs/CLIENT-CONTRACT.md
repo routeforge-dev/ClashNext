@@ -555,7 +555,7 @@ subscription never starts a probe.
 
 ### 5.2 Hop-by-Hop Route Trace (`RouteTraceV2`)
 
-Shared by `cn_client::trace_offline_with_assets` (`origin = "offline_profile"`, CLI badge `[ESTIMATED / 预计]`) and `ProxyRuntime::trace_live` / `GET /v2/trace` / `--control` `{"op":"trace"}` / `cn_runtime_trace_json` (`origin = "live_runtime"`, CLI badge `[OBSERVED / 已观测]`):
+Shared by `cn_client::trace_offline_with_assets` (`origin = "offline_profile"`) and `ProxyRuntime::trace_live` / `GET /v2/trace` / `--control` `{"op":"trace"}` / `cn_runtime_trace_json` (`origin = "live_runtime"`). A target lookup against either policy is `[ESTIMATED / 预计]`. Only a live trace returning the requested connection ID is `[OBSERVED / 已观测]`:
 
 - `input`: `{ "target", "domain", "ip", "port", "network", "process", "connection_id" }`.
 - `mode`: `"rule" | "global" | "direct"`.

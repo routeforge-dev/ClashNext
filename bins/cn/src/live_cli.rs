@@ -1461,6 +1461,16 @@ fn trace_inner(args: TraceArgs) -> Result<Option<Value>, String> {
         ))??
     };
 
+    if doc["status"] == "ok" && has_live {
+        let id = &doc["input"]["connection_id"];
+        let same_query = match args.id {
+            Some(expected) => id.as_u64() == Some(expected),
+            None => id.is_null(),
+        };
+        if doc["origin"] != "live_runtime" || !same_query {
+            return Err("controller returned a different trace source".into());
+        }
+    }
     if args.json {
         return Ok(Some(doc));
     }
@@ -1470,7 +1480,7 @@ fn trace_inner(args: TraceArgs) -> Result<Option<Value>, String> {
     }
 
     let origin = doc["origin"].as_str().unwrap_or("offline_profile");
-    let badge = if origin == "live_runtime" {
+    let badge = if origin == "live_runtime" && args.id.is_some() {
         "[OBSERVED / 已观测]"
     } else {
         "[ESTIMATED / 预计]"
