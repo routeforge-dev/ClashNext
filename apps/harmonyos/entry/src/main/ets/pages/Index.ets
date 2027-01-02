@@ -18,7 +18,7 @@ import { Bar, DailyWindow, Day, DnsMatrix, PathHop, PathSpan, PathSummary, Resul
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
-import { DraftUndo, editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, selectionScope, Selections,
+import { editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, selectionScope, Selections,
   checkedScope, importModule, ModuleAction, ModuleList, ModuleReview, ModuleRow, readModules, RemoteModuleReview, RewriteReview,
   routingLabel, SourceEdit } from '../SourceEdit';
 import { decodeText, DNS_SETTINGS, encodeText, hashText, OBSERVATION, PROFILE, readImport,
@@ -1579,7 +1579,7 @@ struct Index {
   @State fieldInput: string = '';
   @State selectedPath: string = '';
   @State pageVersion: number = 0;
-  @State undo: DraftUndo | null = null;
+  @State canUndoDraft: boolean = false;
   @State comparison: string = '';
   private edit: SourceEdit | null = null;
   @State busy: boolean = false;
@@ -1864,7 +1864,8 @@ struct Index {
         if (snapshot.origin !== 'live_runtime' || snapshot.status !== 'ok' || !snapshot.groups ||
             snapshot.takeover.tun_active !== false || snapshot.mode !== runtime.routing) throw new Error('invalid');
         saved.verify(snapshot.groups);
-        const summary = current ? SourceEdit.describe(core.diff(current.data, data)) + '\n' : '';
+        const summary = current ? `当前配置 → ${candidate ? '订阅候选' : '订阅存档'}\n` +
+          this.compareProfiles(current.data, data) + '\n' : '首次导入，没有可对照的当前配置。\n';
         const runtimeRevision = revisionOf(runtime.bytes);
         AlertDialog.show({
           title: `导入订阅 ${scope.slice(0, 8)}？`,
@@ -1985,6 +1986,10 @@ struct Index {
     return this.context.filesDir + '/managed-profile';
   }
 
+  private compareProfiles(before: ArrayBuffer, after: ArrayBuffer): string {
+    return SourceEdit.describe(core.diff(before, after), before, after);
+  }
+
   private copyDir(slot: string): string {
     if (!slot) return this.managedDir();
     if (slot.startsWith('@')) return this.context.filesDir + '/modules-' + checkedScope(slot.slice(1)) + '/candidate';
@@ -2021,7 +2026,7 @@ struct Index {
       const data = open ? this.readCopy(slot) : current?.data;
       if (!data) return;
       const counts = this.inspect(data);
-      const review = current && open ? SourceEdit.describe(core.diff(current.data, data)) :
+      const review = current && open ? '当前配置 → 所选副本\n' + this.compareProfiles(current.data, data) :
         `${counts.rules} 条规则 / ${counts.groups} 个策略组 / ${counts.nodes} 个节点`;
       if (!this.offline()) throw new Error('online');
       AlertDialog.show({
@@ -2173,10 +2178,10 @@ struct Index {
     const storage = this.profileTarget;
     const target = storage.s3 ? storage.endpoint.trim().replace(/\/+$/, '') + '/' + storage.bucket.trim() + '/' + storage.objectKey.trim() :
       storage.endpoint.trim();
-    const from = undo ? '本机上一版' : (storage.s3 ? 'S3' : 'WebDAV') + ' / ' + target.split('/')[2] +
-      ' / 对象 ' + hashText(target).slice(0, 12);
-    const comparison = old ? SourceEdit.describe(core.diff(old, data)) + `\n本地 SHA-256：${revisionOf(old)}` : '此标识没有本地副本。';
-    const summary = `${from} → 副本 ${this.slot}\n${comparison}\n候选：${counts.rules} 条规则 / ${counts.groups} 个策略组 / ` +
+    const from = undo ? '本机上一版' : storage.label() + ' / 对象 ' + hashText(target).slice(0, 12);
+    const comparison = old ? `副本 ${this.slot} → ${from}\n` + this.compareProfiles(old, data) +
+      `\n本地 SHA-256：${revisionOf(old)}` : `来源：${from}\n副本 ${this.slot} 尚无本地版本。`;
+    const summary = `${comparison}\n候选：${counts.rules} 条规则 / ${counts.groups} 个策略组 / ` +
       `${counts.nodes} 个节点\n候选 SHA-256：${revisionOf(data)}`;
     const cancel = (): void => {
       if (this.syncOperation !== op) return;
@@ -2646,27 +2651,33 @@ struct Index {
 
   private changeDraft(text: string): void {
     if (!this.edit || text === this.draft) return;
-    this.edit.invalidate();
+    this.edit.replaceDraft(this.draft, text);
     if (this.fieldView) this.resetFields();
-    this.undo = null;
+    this.canUndoDraft = true;
     this.comparison = '';
     this.draft = text;
     this.feedback = this.sampleOnly ? '示例草稿已修改，仅在内存中生效。' : '草稿已修改，尚未应用。';
   }
 
-  private undoField(): void {
-    if (!this.edit || !this.undo || this.comparison || !this.offline()) return;
-    const offset = this.fieldOffset;
-    try {
-      this.changeDraft(this.undo.restore(this.draft));
-    } catch (_) {
-      this.undo = null;
-      this.feedback = '草稿已变化，无法撤销。';
+  private undoDraft(): void {
+    if (!this.edit || !this.canUndoDraft || this.fieldInput || this.destination) return;
+    const offline = this.offline();
+    if (!offline) {
+      this.feedback = '请先确认 VPN 已断开。';
       return;
     }
+    const offset = this.fieldOffset;
+    try {
+      this.draft = this.edit.undoDraft(this.draft, offline, this.profile, (): ArrayBuffer => this.currentSource());
+    } catch (_) {
+      this.feedback = '无法核对原配置或草稿已过期，未撤销。请放弃草稿并重新打开最新配置。';
+      return;
+    }
+    this.canUndoDraft = false;
+    this.comparison = '';
     if (this.fieldView) this.showPage(this.ruleView ? 0 : offset);
     else this.pageVersion++;
-    this.feedback = '已撤销上一次草稿修改。';
+    this.feedback = '已撤销上一次草稿修改，原配置未改动。';
   }
 
   private patchField(field: EditField, value: string, version: number, action: string = 'replace'): void {
@@ -2689,7 +2700,6 @@ struct Index {
         throw new Error('stale');
       }
       this.changeDraft(updated);
-      this.undo = new DraftUndo(snapshot, updated);
       const destination = action === 'move' ? Number(value) : action === 'delete' ? Math.max(0, Math.min(index, total - 2)) : index;
       this.showPage(this.ruleView ? Math.floor(destination / PAGE_SIZE) * PAGE_SIZE : offset);
       if (this.fieldView) this.feedback = this.ruleView ? '已更新规则草稿，尚未应用。' :
@@ -2733,8 +2743,12 @@ struct Index {
         edit.invalidate();
         throw new Error('stale');
       }
-      this.comparison = summary + '\n摘要不含 DNS、节点、策略组成员和规则正文。';
-      this.feedback = this.sampleOnly ? '仅替换内存中的示例。' : this.managed ? PLAINTEXT : '仅替换应用内的 VPN 配置。';
+      const source = this.managed && this.openedSlot && !this.openedSlot.startsWith('@') ? '同步副本' : this.sourceLabel();
+      const notice = this.sampleOnly ? '仅替换内存中的示例。' : this.temporaryDocument ?
+        '只更新本次会话，确认后不能再撤销文件恢复。不会自动连接。' :
+        (this.managed ? PLAINTEXT : '仅更新应用缓存，不修改原文件。') + '下次连接时生效。';
+      this.comparison = `${source} → 编辑草稿\n${summary}\n不显示原文、地址、成员和规则正文。\n\n${notice}`;
+      this.feedback = '';
     } catch (_) {
       this.feedback = '校验失败，已保留草稿和原配置。';
     }
@@ -2764,7 +2778,7 @@ struct Index {
       this.editing = false;
       this.fieldView = false;
       this.resetFields();
-      this.undo = null;
+      this.canUndoDraft = false;
       this.comparison = '';
       this.draft = '';
       this.feedback = apply ? (this.sampleOnly ? '已更新内存示例。' : this.temporaryDocument ?
@@ -2983,11 +2997,11 @@ struct Index {
       const exists = fs.accessSync(this.copyDir(slot) + PROFILE);
       const previous = exists ? ProfileSession.reopen(this.readCopy(slot), revisionOf,
         (): ArrayBuffer => this.readCopy(slot), (): boolean => this.offline()) : null;
-      const comparison = SourceEdit.describe(core.diff(session.data, data));
-      const overwrite = previous ? '\n替换上次候选副本：' + SourceEdit.describe(core.diff(previous.data, data)) : '';
+      const comparison = this.compareProfiles(session.data, data);
+      const overwrite = previous ? '\n上次候选 → 新候选\n' + this.compareProfiles(previous.data, data) : '';
       AlertDialog.show({
         title: '保存离线候选副本？',
-        message: `与基础配置比较：${comparison}${overwrite}\n${PLAINTEXT}不会切换当前配置。`,
+        message: `基础配置 → 模块候选\n${comparison}${overwrite}\n${PLAINTEXT}不会切换当前配置。`,
         primaryButton: { value: '取消', action: () => this.clearModuleInput() },
         secondaryButton: { value: '确认保存', action: () => {
           if (review !== this.moduleReview) return;
@@ -3438,7 +3452,8 @@ struct Index {
       return original.scope === candidate.scope && sameBytes(original.data, data);
     };
     if (!current()) throw new Error('stale');
-    const diff = before ? SourceEdit.describe(core.diff(before.session.data, data)) + '\n' : '';
+    const diff = before ? `当前配置 → ${review.undo ? '上一会话' : '文件备份'}\n` +
+      this.compareProfiles(before.session.data, data) + '\n' : '';
     const cancel = (): void => {
       if (epoch !== this.documentEpoch) return;
       this.clearDocument();
@@ -3495,7 +3510,7 @@ struct Index {
         return;
       }
       const counts = this.inspect(data);
-      const review = SourceEdit.describe(core.diff(current.data, data));
+      const review = '当前配置 → 所选文件\n' + this.compareProfiles(current.data, data);
       AlertDialog.show({
         title: '替换当前配置？',
         message: review + '\n仅更新应用缓存，不会自动连接。',
@@ -3503,6 +3518,7 @@ struct Index {
         secondaryButton: { value: '确认替换', action: () => {
           try {
             if (this.editing || current !== this.session || !this.offline()) throw new Error('stale');
+            if (!current.sample && !sameBytes(current.data, this.currentSource())) throw new Error('stale source');
             replaceFile(this.context.cacheDir + PROFILE, data, scope);
             this.publish(new ProfileSession(data, false), counts, scope);
           } catch (_) {
@@ -4117,7 +4133,10 @@ struct Index {
   }
 
   private profileLabel(): string {
-    if (this.editing) return '配置编辑中';
+    return this.editing ? '配置编辑中' : this.sourceLabel();
+  }
+
+  private sourceLabel(): string {
     if (!this.imported) return '无配置';
     if (this.sampleOnly) return '示例配置';
     if (this.temporaryDocument) return '加密文件 / 本次会话';
@@ -6428,7 +6447,7 @@ struct Index {
       Text(field.rule).fontFamily(CODE).width('100%').fontSize(14).fontColor($r('app.color.ink')).privacySensitive(true)
     }
     TextInput({ text: this.fieldInput, placeholder: '完整的单行规则' }).fieldStyle().fontFamily(CODE)
-      .accessibilityText('新规则').enableAutoFill(false).copyOption(CopyOptions.InApp).enabled(!this.destination)
+      .accessibilityText('新规则').privacySensitive(true).enableAutoFill(false).copyOption(CopyOptions.InApp).enabled(!this.destination)
       .onChange((value: string) => {
         if (version === this.pageVersion && this.selectedPath === field.path) this.fieldInput = value;
       })
@@ -6492,7 +6511,7 @@ struct Index {
           field.kind === 'server' ? '域名或 IP 地址' : field.kind === 'member' ? '节点或策略组名称' : '完整的单行规则' })
           .fieldStyle().fontFamily(field.kind === 'port' ? DISPLAY : field.kind === 'member' ? BODY : CODE)
           .type(field.kind === 'port' ? InputType.Number : InputType.Normal)
-          .accessibilityText(field.label + '新值')
+          .accessibilityText(field.label + '新值').privacySensitive(true).enableAutoFill(false).copyOption(CopyOptions.InApp)
           .onChange((s: string) => {
             if (version === this.pageVersion && field.path === this.selectedPath) this.fieldInput = s;
           })
@@ -6565,20 +6584,27 @@ struct Index {
   sourceEditor() {
     Column({ space: 12 }) {
       SectionTitle({ title: this.comparison ? '替换预览' : '编辑草稿', label: 'CLASH YAML', category: 'PROFILE' })
-      Detail({ value: this.feedback })
       if (this.comparison) {
         Scroll() {
-          Detail({ value: this.comparison }).width('100%')
-        }.layoutWeight(1).width('100%')
-        EfAction({ label: '继续编辑', onPress: () => {
-          this.edit?.invalidate();
-          this.comparison = '';
-          this.feedback = '草稿尚未应用。';
-        } })
-        if (this.managed) { Detail({ value: PLAINTEXT }) }
-        EfAction({ label: this.managed ? '确认更新托管副本' : '确认应用', primary: true, onPress: () => { this.resolveEdit(true); } })
-        EfAction({ label: '保留原配置', onPress: () => { this.resolveEdit(false); } })
+          Column({ space: 12 }) {
+            Text(this.comparison).fontFamily(BODY).fontSize(15).fontColor($r('app.color.ink'))
+              .width('100%').wordBreak(WordBreak.BREAK_ALL).id('source-comparison')
+            if (this.feedback) { Detail({ value: this.feedback }) }
+            EfAction({ label: '继续编辑', onPress: () => {
+              this.edit?.invalidate();
+              this.comparison = '';
+              this.feedback = '草稿尚未应用。';
+            } })
+            if (this.canUndoDraft) {
+              EfAction({ label: '撤销上次修改', onPress: () => this.undoDraft() }).id('undo-reviewed-draft')
+            }
+            EfAction({ label: this.managed ? '确认更新托管副本' : '确认应用', primary: true,
+              onPress: () => { this.resolveEdit(true); } })
+            EfAction({ label: '保留原配置', onPress: () => { this.resolveEdit(false); } })
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }.layoutWeight(1).width('100%').align(Alignment.Top)
       } else {
+        Detail({ value: this.feedback })
         Row({ space: 8 }) {
           EfAction({ label: '放弃编辑', onPress: () => { this.resolveEdit(false); } }).layoutWeight(1)
           EfAction({ label: '校验并比较', primary: true, onPress: () => { this.previewEdit(); } }).layoutWeight(1)
@@ -6590,8 +6616,9 @@ struct Index {
             onPress: () => { if (!this.fieldView || this.ruleView) this.showPage(0, false); } }).layoutWeight(1)
           EfAction({ label: '规则', selected: this.fieldView && this.ruleView,
             onPress: () => { if (!this.fieldView || !this.ruleView) this.showPage(0, true); } }).layoutWeight(1)
-          if (this.undo) {
-            EfAction({ label: '撤销', onPress: () => this.undoField() }).layoutWeight(1)
+          if (this.canUndoDraft) {
+            EfAction({ label: '撤销', actionEnabled: !this.fieldInput && !this.destination,
+              onPress: () => this.undoDraft() }).layoutWeight(1).id('undo-source-draft')
           }
         }.width('100%')
         if (this.fieldView) {
@@ -6600,7 +6627,7 @@ struct Index {
           ForEach([this.pageVersion], (version: number) => {
             TextArea({ text: this.draft }).layoutWeight(1).width('100%').fontFamily(CODE)
               .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).borderRadius(0)
-              .accessibilityText('配置源文本')
+              .accessibilityText('配置源文本').privacySensitive(true).enableAutoFill(false).copyOption(CopyOptions.InApp)
               .onChange((text: string) => {
                 if (version === this.pageVersion && !this.fieldView && !this.comparison) this.changeDraft(text);
               })

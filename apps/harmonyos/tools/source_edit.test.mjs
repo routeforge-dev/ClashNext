@@ -5,7 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DraftUndo, SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Selections, selectionScope,
+import { SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Selections, selectionScope,
   checkedSelection, SELECTION_LIMIT, unpackImport, editFailure, importModule, ModuleReview,
   readModules, RemoteModuleReview, reviewRewrites, RewriteReview } from '../entry/src/main/ets/SourceEdit.ts';
 import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, SAVED_PENDING,
@@ -1802,9 +1802,56 @@ test('CN36-HARMONYOS local publication failure and racing push preserve the last
   assert.equal(d.state(), before);
 });
 
+test('CN77-HARMONYOS: missing, contradictory and malformed source ranges never authorize a false match', () => {
+  const edit = new SourceEdit(base, false);
+  const range = { old_lines: 1, new_lines: 1, first_line: 1, old_span: 1, new_span: 1 };
+  const describe = source_range => edit.preview(next, () => JSON.stringify({ ...JSON.parse(compare()), source_range }));
+  assert.ok(describe(undefined).startsWith('原文对照：未提供行范围\n'));
+  for (const invalid of [null, {}, [], 'private', { ...range, old_lines: 0 }, { ...range, new_lines: -1 },
+    { ...range, first_line: undefined }, { ...range, first_line: null }, { ...range, first_line: 0 },
+    { ...range, first_line: 2 }, { ...range, first_line: '1' }, { ...range, first_line: 1.5 },
+    { ...range, old_span: -1 }, { ...range, new_span: '1' }, { ...range, old_span: 2 },
+    { ...range, new_span: 0 }, { ...range, old_span: 0, new_span: 0 }, { ...range, new_lines: 2 },
+    { ...range, old_lines: 2 ** 53, new_lines: 2 ** 53 },
+    { ...range, first_line: null, old_span: 0, new_span: 0 }]) {
+    assert.ok(describe(range).includes('首处差异：第 1 行'));
+    assert.throws(() => describe(invalid), /invalid diff/);
+    assert.throws(() => edit.resolve(true, true, base, unexpected, unexpected), /stale edit/);
+  }
+});
+
+test('CN77-HARMONYOS: one text transition survives invalid input, not a changed source, page, discard or save', () => {
+  const edit = new SourceEdit(base, false);
+  const original = 'mode: rule';
+  const pasted = '# 私有注释\r\nmode: rule';
+  edit.replaceDraft(original, pasted);
+  edit.preview(bytes(pasted), compare);
+  edit.replaceDraft(pasted, '');
+  assert.throws(() => edit.resolve(true, true, base, unexpected, unexpected), /stale edit/);
+  assert.throws(() => edit.preview(bytes(''), unexpected), /invalid draft/);
+  assert.throws(() => edit.undoDraft('', false, base, unexpected), /stale edit/);
+  assert.throws(() => edit.undoDraft('', true, base.slice(0), unexpected), /stale edit/);
+  assert.throws(() => edit.undoDraft('', true, base, () => next), /stale source/);
+  assert.throws(() => edit.undoDraft('', true, base, () => { edit.clearPage(); return base; }), /stale undo/);
+  assert.ok(edit.undoDraft('', true, base, () => base.slice(0)) === pasted);
+  assert.throws(() => edit.undoDraft(pasted, true, base, unexpected), /stale undo/);
+  for (const apply of [false, true]) {
+    const sample = new SourceEdit(base, true);
+    sample.replaceDraft(original, pasted);
+    sample.preview(bytes(pasted), compare);
+    let publishes = 0;
+    sample.resolve(apply, apply, base, unexpected, (data, save) => {
+      assert.ok(!save && digest(data) === digest(bytes(pasted)));
+      publishes++;
+    });
+    assert.equal(publishes, apply ? 1 : 0);
+    assert.throws(() => sample.undoDraft(pasted, true, base, unexpected), /stale undo/);
+  }
+});
+
 test('CN36-HARMONYOS distinguishes simultaneous rule edits and reorder without disclosing lines', () => {
   const report = JSON.parse(compare());
-  const describe = rules => SourceEdit.describe(JSON.stringify({ ...report, rules: { old_count: 3, new_count: 3, ...rules } }));
+  const describe = rules => SourceEdit.describe(JSON.stringify({ ...report, rules: { old_count: 3, new_count: 3, ...rules } }), base, next);
   const edited = { added_lines: ['DOMAIN,private.test,DIRECT'], removed_lines: ['MATCH,REJECT'] };
   for (const [rules, expected] of [
     [{ equal: true, order_changed: false }, '未变'],
@@ -1829,7 +1876,7 @@ test('CN36-HARMONYOS privacy: diff reports same-count edits without names or raw
   report.rules = { old_count: 2, new_count: 2, equal: false, added_lines: ['private-token'] };
   report.nodes = { added: [], removed: [], changed: [{ name: 'private-token' }] };
   report.groups = { added: [{ name: 'private-token' }], removed: [], changed: [] };
-  const summary = SourceEdit.describe(JSON.stringify(report));
+  const summary = SourceEdit.describe(JSON.stringify(report), base, next);
   assert.match(summary, /内容改变/);
   assert.match(summary, /节点：新增 0 .*修改 1/);
   assert.doesNotMatch(summary, /private-token/);
@@ -1875,6 +1922,24 @@ function feedLibrary(t, secure = true) {
   const active = () => unpackImport(Uint8Array.from(readFileSync(current)).buffer, sourceHash, decodePins);
   return { book, store, refresh, active, path };
 }
+
+test('CN77-HARMONYOS: cancelling candidate or history review retains the active subscription and history', async t => {
+  const { book, store, refresh, active } = feedLibrary(t);
+  await refresh(feedOne);
+  book.confirm(book.begin(sourceA, digest(feedOne), true), () => selections(sourceA).verify({}));
+  await refresh(feedTwo);
+  const before = store.index();
+  const candidate = book.begin(sourceA, digest(feedTwo), true);
+  book.cancel(candidate);
+  assert.throws(() => book.confirm(candidate, unexpected), /stale/);
+  assert.ok(store.index() === before && digest(active().data) === digest(feedOne));
+  book.confirm(book.begin(sourceA, digest(feedTwo), true), () => selections(sourceA).verify({}));
+  const after = store.index();
+  const previous = book.begin(sourceA, digest(feedOne), false);
+  book.cancel(previous);
+  assert.throws(() => book.confirm(previous, unexpected), /stale/);
+  assert.ok(store.index() === after && digest(active().data) === digest(feedTwo));
+});
 
 test('HarmonyOS subscriptions: HTTPS authority, redirects and bounded streamed Clash body', () => {
   for (const bad of ['http://feed.example/', 'https://user:secret@feed.example', 'https://@feed.example',
@@ -3464,9 +3529,10 @@ test('moving across pages rearranges original UTF-8 lines and never publishes be
   const moved = applyRule(edit, text, 32, 'move', '0', { start, end: lastLine.end,
     parts: [lastLine, { start: lastLine.start - 2, end: lastLine.start }, { start, end: lastLine.start - 2 }] });
   assert.equal(moved, prefix + [rows[32], ...rows.slice(0, 32)].join('\r\n'));
-  const undo = new DraftUndo(text, moved);
-  assert.equal(undo.restore(moved), text);
-  assert.throws(() => undo.restore(moved + '\n# new'), /stale undo/);
+  edit.replaceDraft(text, moved);
+  assert.throws(() => edit.undoDraft(moved + '\n# new', true, original, unexpected), /stale undo/);
+  assert.equal(edit.undoDraft(moved, true, original, () => original), text);
+  assert.throws(() => edit.undoDraft(moved, true, original, unexpected), /stale undo/);
   assert.throws(() => edit.changeRule(text, 32, 'delete', 'delete', bytes, decode, unexpected), /stale/);
   assert.throws(() => edit.resolve(true, true, original, unexpected, unexpected), /stale/);
   edit.preview(bytes(moved), compare);
@@ -3629,14 +3695,14 @@ test('malformed patches, invalid encoding and overflow leave no publishable draf
 test('review shows only known scalar changes and rejects unsafe values', () => {
   const edit = new SourceEdit(base, false);
   const review = changes => edit.preview(next, () => JSON.stringify({ ...JSON.parse(compare()), setting_changes: changes }));
-  assert.equal(SourceEdit.describe(compare().replace('global', 'direct')), '路由模式：规则 → 直连 │ 规则数：2 → 3');
-  assert.throws(() => SourceEdit.describe(compare().replace('global', '全局')), /invalid diff/);
+  assert.equal(SourceEdit.describe(compare().replace('global', 'direct'), base, next), '原文对照：未提供行范围\n路由模式：规则 → 直连 │ 规则数：2 → 3');
+  assert.throws(() => SourceEdit.describe(compare().replace('global', '全局'), base, next), /invalid diff/);
   assert.equal(review({ 'dns.ipv6': ['false', 'true'], 'dns.enhanced-mode': ['fake-ip', 'redir-host'] }),
-    '路由模式：规则 → 全局 │ 规则数：2 → 3\ndns.ipv6  false → true\ndns.enhanced-mode  fake-ip → redir-host');
+    '原文对照：未提供行范围\n路由模式：规则 → 全局 │ 规则数：2 → 3\ndns.ipv6  false → true\ndns.enhanced-mode  fake-ip → redir-host');
   assert.throws(() => review({ 'dns.enhanced-mode': ['fake-ip', 'unexpected'] }));
   assert.equal(review({ 'log-level': ['info', 'warning'], ipv6: ['false', 'true'], secret: ['a', 'b'],
     'mixed-port': ['7890', '8080'], 'allow-lan': ['false', 'true'] }),
-    '路由模式：规则 → 全局 │ 规则数：2 → 3\nmixed-port  7890 → 8080\nallow-lan  false → true\nipv6  false → true\nlog-level  info → warning');
+    '原文对照：未提供行范围\n路由模式：规则 → 全局 │ 规则数：2 → 3\nmixed-port  7890 → 8080\nallow-lan  false → true\nipv6  false → true\nlog-level  info → warning');
   for (const changes of [{ ipv6: ['false'] }, { 'log-level': ['info', 'secret'] }, { 'mixed-port': [1, 2] }]) {
     assert.throws(() => review(changes), /invalid diff/);
     assert.throws(() => edit.resolve(true, true, base, unexpected, unexpected), /stale edit/);
@@ -3656,7 +3722,7 @@ test('invalid or unchanged drafts never create an applicable replacement', () =>
 
 test('discard never reads or publishes, even after reconnect', () => {
   const edit = new SourceEdit(base, false);
-  assert.equal(edit.preview(next, compare), '路由模式：规则 → 全局 │ 规则数：2 → 3');
+  assert.equal(edit.preview(next, compare), '原文对照：未提供行范围\n路由模式：规则 → 全局 │ 规则数：2 → 3');
   edit.resolve(false, false, base, unexpected, unexpected);
   assert.throws(() => edit.resolve(true, true, base, unexpected, unexpected), /stale edit/);
 });

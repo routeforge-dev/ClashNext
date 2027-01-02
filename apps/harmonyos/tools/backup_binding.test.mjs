@@ -19,7 +19,7 @@ import { Measurements } from '../entry/src/main/ets/Measurements.ts';
 import { ProbeConsent, probeState, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
 import { DnsLab } from '../entry/src/main/ets/DnsLab.ts';
 import { headerFile, TunCapture, verifyCaptureLease } from '../entry/src/main/ets/TunCapture.ts';
-import { ProfileSession } from '../entry/src/main/ets/SourceEdit.ts';
+import { ProfileSession, SourceEdit } from '../entry/src/main/ets/SourceEdit.ts';
 import { NODE_SOURCES, NODE_TARGETS, NodeLists, NodeOptions, recipeFilename } from '../entry/src/main/ets/NodeLists.ts';
 import { documentReply, documentRequest, ReviewedDocuments } from '../entry/src/main/ets/ReviewedDocuments.ts';
 
@@ -48,6 +48,88 @@ const ruleTemplate = JSON.stringify({ version: 1, artifact: { kind: 'rule-set', 
   rules: ['DOMAIN,private.test'] } });
 const fullProfile = 'proxies: [{name: Edge, type: socks5, server: private.test, port: 1080, username: reader, password: local-only}]\n' +
   'proxy-groups: [{name: Main, type: select, proxies: [Edge]}]\nrules: ["DOMAIN,private.test,Main", "MATCH,DIRECT"]\n';
+
+test('CN77-HARMONYOS N-API: exact private source ranges for comments, insertions, CRLF and final terminators', () => {
+  const caption = '# private-note\n';
+  const original = caption + fullProfile;
+  const compare = (left, right) => {
+    const before = bytes(left);
+    const after = bytes(right);
+    const summary = SourceEdit.describe(core.diff(before, after), before, after);
+    assert.ok(!/private|local-only|reader|Edge|Main|MATCH|DIRECT|DOMAIN|\b[a-f0-9]{64}\b/.test(summary));
+    return summary;
+  };
+  assert.ok(compare(original, original).startsWith('原文对照：一致，共 4 行\n'));
+  for (const [text, total, first, oldSpan, newSpan] of [
+    [original.replace('private-note', 'private-new'), 4, 1, 1, 1],
+    [caption + caption + fullProfile, 5, 2, 0, 1],
+    [fullProfile, 3, 1, 1, 0],
+    [original + caption, 5, 5, 0, 1],
+    [original.replace('\n', '\r\n'), 4, 1, 1, 1],
+    [original.slice(0, -1), 4, 4, 1, 1],
+    [original.replace('private-note', 'private-new').slice(0, -1), 4, 1, 4, 4]
+  ]) {
+    const summary = compare(original, text);
+    assert.ok(summary.startsWith(`原文对照：4 行 → ${total} 行\n首处差异：第 ${first} 行\n原范围 ${oldSpan} 行 → 新范围 ${newSpan} 行`));
+    assert.ok(summary.includes('规则数：2 → 2（未变）') && !summary.includes('一致'));
+  }
+  assert.ok(compare(original, original.replace('MATCH,DIRECT', 'MATCH,REJECT')).includes('规则数：2 → 2（内容改变）'));
+  assert.ok(compare(original, original.replace('private.test', 'private.new')).includes('节点：新增 0 / 移除 0 / 修改 1'));
+});
+
+test('CN77-HARMONYOS N-API: paste, review, undo, field change, discard and stale confirmation preserve the saved copy', t => {
+  const { dir } = nodeFolder(t);
+  const path = join(dir, 'profile.yaml');
+  const read = () => Uint8Array.from(readFileSync(path)).buffer;
+  const decode = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+  const initial = 'mode: rule\r\n# private-note\r\n' + fullProfile;
+  const changed = initial.replace('private-note', 'private-replacement');
+  const other = initial.replace('private-note', 'private-external');
+  const offline = () => true;
+  const forbidden = () => assert.fail('unexpected publication or read');
+  const before = bytes(initial);
+  assert.ok(JSON.parse(core.saveProfile(dir, before, '')).status === 'saved');
+  const session = ProfileSession.reopen(before, digest, read, offline);
+  const compare = (a, b) => {
+    assert.ok(JSON.parse(core.inspect(b)).status === 'ok');
+    return core.diff(a, b);
+  };
+  const edit = new SourceEdit(session.data, false);
+  edit.replaceDraft(initial, changed);
+  const preview = edit.preview(bytes(changed), compare);
+  assert.ok(preview.includes('首处差异：第 2 行') && !/private|local-only/.test(preview));
+  assert.ok(edit.undoDraft(changed, true, before, read) === initial);
+  assert.throws(() => edit.resolve(true, true, before, forbidden, forbidden), /stale edit/);
+  assert.throws(() => edit.undoDraft(changed, true, before, forbidden), /stale undo/);
+  edit.replaceDraft(initial, changed);
+  const page = edit.page(changed, 0, bytes, decode, core.fields);
+  assert.ok(page.fields.some(field => field.path === 'mode'));
+  const patched = edit.patch(changed, 'mode', 'global', bytes, decode, core.patch);
+  edit.replaceDraft(changed, patched);
+  assert.ok(edit.preview(bytes(patched), compare).includes('路由模式：规则 → 全局'));
+  assert.ok(edit.undoDraft(patched, true, before, read) === changed);
+  assert.ok(digest(read()) === digest(before));
+  edit.preview(bytes(changed), compare);
+  edit.resolve(false, false, before, forbidden, forbidden);
+  assert.ok(digest(read()) === digest(before));
+  const stale = new SourceEdit(session.data, false);
+  stale.replaceDraft(initial, changed);
+  stale.preview(bytes(changed), compare);
+  const publish = data => session.save(data, true, offline, (candidate, expected) => core.saveProfile(dir, candidate, expected));
+  const external = bytes(other);
+  assert.ok(JSON.parse(core.saveProfile(dir, external, digest(before))).status === 'saved');
+  assert.throws(() => stale.undoDraft(changed, true, before, read), /stale source/);
+  assert.throws(() => stale.resolve(true, true, before, read, publish), /stale source/);
+  // Even a change between the last read and publication is rejected by the native store.
+  assert.throws(() => publish(bytes(changed)), /save conflict/);
+  assert.ok(digest(read()) === digest(external));
+  const invalid = new SourceEdit(external, false);
+  invalid.replaceDraft(other, 'rules: [');
+  assert.throws(() => invalid.preview(bytes('rules: ['), core.diff), /invalid diff/);
+  assert.throws(() => invalid.resolve(true, true, external, forbidden, forbidden), /stale edit/);
+  assert.ok(invalid.undoDraft('rules: [', true, external, read) === other);
+  assert.ok(digest(read()) === digest(external));
+});
 
 function documentSession(t, artifact, text) {
   const { dir, fd } = nodeFolder(t);

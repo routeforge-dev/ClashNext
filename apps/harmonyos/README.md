@@ -66,7 +66,9 @@ Watch progress and page through eight completed results at a time. **停止测�
 
 **首页 → 诊断** shows VPN status and the last extension observation. Capture filters, revisions and packet data are not included in diagnostics or cards.
 
-**编辑源文本 → 规则** lists up to 32 rules per page. Select a rule to replace it, insert before it, move it to a final position numbered from 1, or delete it. The last page also offers **在末尾添加规则**, including for `rules: []`. **撤销** restores the previous draft. Changes stay in the draft until **校验并比较** and confirmation. For aliases, multiline rules or nonempty inline lists, edit the source text instead.
+**编辑源文本 → 规则** lists up to 32 rules per page. Select a rule to replace it, insert before it, move it to a final position numbered from 1, or delete it. The last page also offers **在末尾添加规则**, including for `rules: []`. For aliases, multiline rules or nonempty inline lists, edit the source text instead.
+
+**撤销** reverses one text input, paste, field or rule edit in the open draft. You can also choose **撤销上次修改** in the preview. Neither action writes a file or changes the VPN. **放弃编辑** or **保留原配置** discards the whole draft. To apply it, choose **校验并比较**, review and confirm. In editor, subscription, import and sync reviews, **原文对照** includes comments, CRLF and final newlines. The two ranges run from the first difference to the last, including any unchanged lines in between. A zero on one side means an insertion or deletion. The summary does not show source lines.
 
 **配置 → 本地模块** keeps a separate private collection for each imported file or managed copy. Paste local Surge or Egern source or choose **远程添加** or **远程更新**. Remote addresses must use HTTPS with a public domain on port 443, without credentials, query or fragment (8192 UTF-8 bytes maximum). **下载并预览** fetches once. Check the domain, full content SHA-256, enabled state, host overrides and duplicate rules before confirming. Confirmation downloads again and requires a new preview if the source, content, arguments, collection or profile changed. The address is not saved. Updates are manual and rollback works offline.
 
