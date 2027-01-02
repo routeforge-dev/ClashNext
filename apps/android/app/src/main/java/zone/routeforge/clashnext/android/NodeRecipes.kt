@@ -1,6 +1,7 @@
 package zone.routeforge.clashnext.android
 
 import android.system.ErrnoException
+import android.system.Os
 import android.system.OsConstants
 import android.util.JsonWriter
 import java.io.ByteArrayOutputStream
@@ -171,12 +172,39 @@ internal class NodeRecipeFiles(root: File) {
         val target = file(name)
         val bytes = recipeBytes(steps)
         try {
-            target.createPrivate(bytes, validate)
-            val checked = checkNotNull(target.bounded(RECIPE_LIMIT))
-            try { check(bytes.contentEquals(checked)) } finally { checked.fill(0) }
-        } catch (e: ErrnoException) {
-            if (e.errno != OsConstants.EEXIST) throw e
-            throw NodeFailure("同名处理链已存在，请换一个名称。")
+            // Android can forbid hard links. Write only to our exclusive
+            // descriptor, never reopen an existing path for writing.
+            validate()
+            val fd = try {
+                Os.open(target.path, OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_NOFOLLOW or
+                    OsConstants.O_WRONLY, OsConstants.S_IRUSR or OsConstants.S_IWUSR)
+            } catch (e: ErrnoException) {
+                if (e.errno != OsConstants.EEXIST) throw e
+                throw NodeFailure("同名处理链已存在，请换一个名称。")
+            }
+            var published = false
+            try {
+                var offset = 0
+                while (offset < bytes.size) {
+                    validate()
+                    val n = Os.write(fd, bytes, offset, bytes.size - offset)
+                    check(n > 0)
+                    offset += n
+                }
+                Os.fsync(fd)
+                val checked = checkNotNull(target.bounded(RECIPE_LIMIT))
+                try { check(bytes.contentEquals(checked)) } finally { checked.fill(0) }
+                validate()
+                published = true
+            } finally {
+                try {
+                    if (!published) {
+                        val reserved = Os.fstat(fd)
+                        val current = Os.lstat(target.path)
+                        if (current.st_dev == reserved.st_dev && current.st_ino == reserved.st_ino) Os.unlink(target.path)
+                    }
+                } finally { Os.close(fd) }
+            }
         } finally { bytes.fill(0) }
     }
 

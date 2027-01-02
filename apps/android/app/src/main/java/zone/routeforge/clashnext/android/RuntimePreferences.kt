@@ -132,12 +132,6 @@ internal fun File.replacePrivate(data: ByteArray, validate: () -> Unit = {}) = w
     Os.rename(temp.path, path)
 }
 
-// Publish a complete file only if the destination does not exist, including a dangling symlink.
-internal fun File.createPrivate(data: ByteArray, validate: () -> Unit) = withStagedBytes(data) { temp ->
-    validate()
-    Os.link(temp.path, path)
-}
-
 internal enum class DnsFormat { Scalar, Lines, Domains }
 
 internal enum class DnsField(val key: String, val title: String, val hint: String, val format: DnsFormat,
