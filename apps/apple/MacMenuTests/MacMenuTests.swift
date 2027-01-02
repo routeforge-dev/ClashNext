@@ -72,14 +72,25 @@ final class MacMenuTests: XCTestCase {
         if !profiles.isHittable { rail.scroll(byDeltaX: 0, deltaY: -300) }
         XCTAssertTrue(profiles.isHittable)
         profiles.click()
-        let origin = app.staticTexts["profile-source-origin"].firstMatch
+        let pane = app.scrollViews.containing(.button, identifier: "open-profile-button").firstMatch
+        XCTAssertTrue(pane.buttons["edit-profile-source"].firstMatch.waitForExistence(timeout: 10))
+        // The origin is an accessibility heading, not necessarily AXStaticText.
+        // Reveal the comparison below the profile actions, not the navigation rail.
+        let origin = pane.descendants(matching: .any)["profile-source-origin"].firstMatch
+        let range = pane.staticTexts["profile-source-range"].firstMatch
+        for _ in 0..<6 {
+            if range.exists && pane.frame.contains(range.frame) { break }
+            pane.scroll(byDeltaX: 0, deltaY: -max(120, pane.frame.height / 3))
+        }
         XCTAssertTrue(origin.waitForExistence(timeout: 10))
-        requireText("原文对照 / 示例修订版", in: origin)
-        let range = app.staticTexts["profile-source-range"].firstMatch
+        let title = "原文对照 / 示例修订版"
+        XCTAssertTrue(origin.value as? String == title || origin.label == title || origin.title == title)
+        XCTAssertTrue(range.exists && pane.frame.contains(range.frame))
         let reading = try XCTUnwrap(range.value as? String)
         XCTAssertTrue(reading.contains("首处差异") && reading.contains("原版共") && reading.contains("新版共"))
         XCTAssertFalse(reading.contains("198.51.100"))
         XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
+        capture(range.screenshot(), "sample-source-range")
         print("CN_MAC_SOURCE_RANGE_REVIEW_UI_OK")
     }
 
