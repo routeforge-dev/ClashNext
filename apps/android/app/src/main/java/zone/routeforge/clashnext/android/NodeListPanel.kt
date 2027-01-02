@@ -43,7 +43,7 @@ private object OpenNodeFile : ActivityResultContracts.OpenDocument() {
         super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
 }
 
-private object CreateNodeFile : ActivityResultContracts.CreateDocument("application/octet-stream") {
+internal object CreateLocalFile : ActivityResultContracts.CreateDocument("application/octet-stream") {
     override fun createIntent(context: Context, input: String): Intent =
         super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
 }
@@ -62,7 +62,7 @@ private object CreateNodeFile : ActivityResultContracts.CreateDocument("applicat
             scope.launch { lists.append(uri) }
         }
     }
-    val creator = rememberLauncherForActivityResult(CreateNodeFile) { uri ->
+    val creator = rememberLauncherForActivityResult(CreateLocalFile) { uri ->
         scope.launch { lists.save(uri) }
     }
     fun close() {

@@ -128,6 +128,8 @@ export default class ClashNextVpn extends VpnExtensionAbility {
         return; // onDestroy waits for create before releasing the connection.
       }
       core.start(fd);
+      // Unsupported private IPC disables just this tool, never VPN forwarding.
+      core.bindTunCapture(this.context.cacheDir, this.session);
       this.startedAt = Date.now();
       this.sample();
       this.timer = setInterval(() => {

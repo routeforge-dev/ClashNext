@@ -7,6 +7,37 @@ use std::{
     ptr, slice, str,
 };
 
+/// One isolated test, never a grant to inspect the host's active session.
+#[no_mangle]
+pub extern "C" fn cn_dns_lab_json(mode: u32, capture: u32) -> *mut c_char {
+    if mode > 1 || capture > 1 { return ptr::null_mut(); }
+    json_result(|| Some(cn_dataplane::dns_lab::run(mode == 1, capture == 1)))
+}
+
+#[test]
+fn dns_lab_requires_explicit_per_test_capture_and_rejects_invalid_flags() {
+    let run = |mode, capture| {
+        let raw = cn_dns_lab_json(mode, capture);
+        assert!(!raw.is_null());
+        unsafe {
+            let value: Value = serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()).unwrap();
+            crate::cn_json_free(raw);
+            value
+        }
+    };
+    assert!(cn_dns_lab_json(2, 0).is_null());
+    assert!(cn_dns_lab_json(0, 2).is_null());
+    let captured = run(1, 1);
+    assert_eq!(captured["mode"], "fake-ip");
+    assert_eq!(captured["packets"], 2);
+    assert!(captured["pcap_hex"].as_str().unwrap().starts_with("d4c3b2a1"));
+    let plain = run(0, 0);
+    assert_eq!(plain["mode"], "redir-host");
+    assert_eq!(plain["packets"], 0);
+    assert!(plain.get("pcap_hex").is_none());
+    assert_ne!(plain["address"], captured["address"]);
+}
+
 const DEFAULT_DIFF_SAMPLE_TARGETS: &[&str] = &[
     "api.anthropic.com",
     "github.com",

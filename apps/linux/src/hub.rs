@@ -32,10 +32,10 @@ pub(super) enum NodeView { Grid, Map, List }
 const RAIL: u16 = 116;
 const NAV: &[&[Page]] = &[
     &[Page::Status, Page::Connections, Page::Traffic],
-    &[Page::Routing, Page::Rules, Page::Dns],
-    &[Page::Rewrite, Page::Mitm],
-    &[Page::Profile, Page::Subscriptions, Page::Nodes],
-    &[Page::Advanced, Page::Speed, Page::Diagnostics],
+    &[Page::Routing, Page::Rules, Page::Nodes],
+    &[Page::Profile, Page::Subscriptions],
+    &[Page::Dns, Page::Rewrite, Page::Mitm],
+    &[Page::Tests, Page::Capture, Page::Diagnostics, Page::Advanced, Page::Speed],
     &[Page::Settings],
 ];
 
@@ -55,6 +55,8 @@ impl Page {
             Self::Nodes => ("节点", "NODES"),
             Self::Advanced => ("追踪", "TRACE"),
             Self::Speed => ("测速", "SPEED TEST"),
+            Self::Tests => ("测试", "TESTS"),
+            Self::Capture => ("抓包", "CAPTURE"),
             Self::Diagnostics => ("诊断", "DIAGNOSTICS"),
             Self::Settings => ("设置", "SETTINGS"),
         }
@@ -510,6 +512,10 @@ impl Dashboard {
             Page::Traffic => self.traffic(),
             Page::Rules => self.rule_book(),
             Page::Dns => self.dns_dashboard(),
+            Page::Tests | Page::Capture => match &self.dns_lab {
+                Some(form) => form.view(self.takeover_scope(), self.page == Page::Capture),
+                None => self.capture_panel(),
+            },
             Page::Nodes => self.inventory(),
             Page::Speed => column![self.measurements()],
             Page::Diagnostics => self.diagnostics(),

@@ -12,6 +12,7 @@ import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, S
   SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation, vpnBlockMessage, launchFailure,
   stagedVpnBlock, preferenceSelection, PreferenceState } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
+import { validCaptureFilter } from '../entry/src/main/ets/TunCapture.ts';
 import { cardDisplay, CardFrame, cardPolicy, GUARD_NOTICE, guardStatus, MAX_AGE, publicationPhase, releasePhase,
   vpnReply } from '../entry/src/main/ets/ConnectionState.ts';
 import { CardRefresh } from '../entry/src/main/ets/widget/CardRefresh.ts';
@@ -27,6 +28,24 @@ import { DailyWindow, DnsMatrix, TrafficChart, bytesLabel, speed, claimedRegion,
   pathLabel, ruleNumber, rulePolicies, successRate, trafficRing, DNS_ROUTES, lineMix, mapColor, pathColor,
   policyColor, protocolColor, protocolLabel, regionColor, routeSeries, dataPaint, terminalEnglish, terminalPaint } from '../entry/src/main/ets/DailyStats.ts';
 
+test('CN37-F-HARMONYOS filter: one numeric unicast peer, strict port, transport and direction', () => {
+  for (const peer of ['192.0.2.1', '::1', '2001:db8::a', '::ffff:192.0.2.1', '1:2:3:4:5:6:7:8']) {
+    for (const direction of ['out', 'in', 'both']) {
+      assert.ok(validCaptureFilter(peer, '1', 'udp', direction));
+      assert.ok(validCaptureFilter(peer, '65535', 'tcp', direction));
+    }
+  }
+  for (const peer of ['', '*', 'host.test', '0.0.0.0', '224.0.0.1', '255.255.255.255', '01.2.3.4', '1.2.3.256',
+    '192.0.2.1/32', '::', 'ff02::1', '::1%eth0', '[::1]', '1:::1', '1::2::3', '1:2:3:4:5:6:7::8', '1:2:3:4']) {
+    assert.ok(!validCaptureFilter(peer, '443', 'tcp', 'out'));
+  }
+  const peer = '192.0.2.1';
+  for (const port of ['', '0', '-1', '01', '1.5', '65536', '1e2', '443 ', '80-81']) {
+    assert.ok(!validCaptureFilter(peer, port, 'tcp', 'both'));
+  }
+  assert.ok(!validCaptureFilter(peer, '443', 'any', 'both'));
+  assert.ok(!validCaptureFilter(peer, '443', 'udp', '*'));
+});
 const startOfSample = new Date(2026, 11, 23, 8, 20).getTime();
 const sampledAt = new Date(2026, 11, 23, 10, 30).getTime();
 const dailyCounters = {

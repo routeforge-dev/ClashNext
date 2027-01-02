@@ -50,5 +50,11 @@ export const selectGroup: (group: string, member: string) => boolean;
 export const traceConnection: (id: number) => string;
 /** Live TUN only. Asynchronous A (1), AAAA (28) or existing Fake-IP mapping (12). */
 export const dnsQuery: (name: string, kind: number) => Promise<string>;
+/** Blocking, taskpool only. Isolated synthetic DNS pair, independent of the VPN. */
+export const dnsLab: (fakeIp: boolean, capture: boolean) => string;
+/** VPN extension only, after start. Binds private control, never starts recording. */
+export const bindTunCapture: (cache: string, session: string) => boolean;
+/** UI taskpool only. Private one-shot request to the identified running VPN. */
+export const tunCapture: (cache: string, session: string, request: ArrayBuffer) => string;
 /** Only upstream answers in the running session; preserve Fake-IP bindings. */
 export const clearDnsCache: () => boolean;

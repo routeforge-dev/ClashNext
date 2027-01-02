@@ -51,15 +51,20 @@ public static class CnTool
             .Contains(LossyRefusal, StringComparison.Ordinal);
     }
 
-    public static async Task<JsonObject> ToolInput(byte[]? input, params string[] arguments)
+    public static Task<JsonObject> ToolInput(byte[]? input, params string[] arguments) =>
+        ToolInput(input, arguments, CancellationToken.None);
+
+    internal static async Task<JsonObject> ToolInput(byte[]? input, string[] arguments, CancellationToken cancellation)
     {
+        cancellation.ThrowIfCancellationRequested();
         var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "cn.exe"))
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = input != null,
           RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var arg in arguments) start.ArgumentList.Add(arg);
         using var child = Process.Start(start) ?? throw new IOException();
         var seconds = arguments is ["module", "library", .., "--allow-remote"] ? 45 : 15;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
+        using var timeout = cancellation.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellation) : new CancellationTokenSource();
+        timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
         var errors = RefusedAsLossy(child.StandardError.BaseStream, timeout.Token);
         try
         {
@@ -78,7 +83,8 @@ public static class CnTool
             }
             await child.WaitForExitAsync(timeout.Token); bool lossy = await errors;
             if (child.ExitCode != 0) throw lossy ? new InvalidDataException(LossyRefusal) : new InvalidDataException();
-            output.Position = 0; return JsonNode.Parse(output)!.AsObject();
+            output.Position = 0;
+            return JsonNode.Parse(output) as JsonObject ?? throw new InvalidDataException();
         }
         finally { if (!child.HasExited) child.Kill(true); }
     }

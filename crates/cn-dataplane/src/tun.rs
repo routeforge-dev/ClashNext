@@ -58,6 +58,7 @@ type QueuedPacket = (watch::Receiver<()>, Vec<u8>);
 
 pub struct UserspaceTunEngine {
     mtu: usize,
+    recorder: Arc<crate::packet_capture::Recorder>,
     runtime: Arc<ProxyRuntime>,
     input: mpsc::Sender<QueuedPacket>,
     output: Arc<Mutex<OutputQueue>>,
@@ -82,6 +83,7 @@ impl UserspaceTunEngine {
         let task = executor.spawn(stack.run(incoming, output.clone(), Arc::clone(&memory_pressure)));
         Ok(Self {
             mtu,
+            recorder: crate::packet_capture::Recorder::attach(&runtime),
             runtime,
             input,
             output,
@@ -104,6 +106,7 @@ impl UserspaceTunEngine {
             mpsc::error::TrySendError::Full(_) => QueueError::Again,
             mpsc::error::TrySendError::Closed(_) => QueueError::Closed,
         })?;
+        self.recorder.observe(packet, true);
         permit.send((stop, packet.to_vec()));
         Ok(())
     }
@@ -121,6 +124,7 @@ impl UserspaceTunEngine {
             mpsc::error::TryRecvError::Empty => QueueError::Again,
             mpsc::error::TryRecvError::Disconnected => QueueError::Closed,
         })?;
+        self.recorder.observe(&packet, false);
         out[..packet.len()].copy_from_slice(&packet);
         Ok(packet.len())
     }
@@ -129,6 +133,7 @@ impl UserspaceTunEngine {
         if self.task.is_finished() {
             return Err(QueueError::Closed);
         }
+        self.recorder.revoke();
         self.memory_pressure.notify_one();
         Ok(())
     }
@@ -136,6 +141,10 @@ impl UserspaceTunEngine {
 
 impl Drop for UserspaceTunEngine {
     fn drop(&mut self) {
+        let mut binding = self.runtime.recorder.write();
+        if binding.as_ptr() == Arc::as_ptr(&self.recorder) {
+            *binding = std::sync::Weak::new();
+        }
         self.task.abort();
     }
 }

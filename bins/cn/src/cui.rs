@@ -10,6 +10,12 @@ pub(crate) struct CuiArgs {
     /// Open offline node-list conversion without a controller (F9 when connected).
     #[arg(long, conflicts_with_all = ["control", "http_controller", "secret", "group", "json"])]
     pub convert: bool,
+    /// Open offline tests without capture (F11; connected sessions also offer latency and routing tests).
+    #[arg(long, conflicts_with_all = ["convert", "control", "http_controller", "secret", "group", "json"])]
+    pub test: bool,
+    /// Open offline sample capture (F1; connected sessions can also capture authorized TUN headers).
+    #[arg(long, conflicts_with_all = ["convert", "test", "control", "http_controller", "secret", "group", "json"])]
+    pub capture: bool,
     #[command(flatten)]
     pub controller: ControllerArgs,
     /// Optional policy group name to pre-focus.
@@ -38,7 +44,7 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
     use crate::live_cli::{block_on_cli, mode_label, node_exit, optional_count, probe_reading, sample_age, success_rate, write_stdout, ControllerPreview, LiveClient, NodeFilter};
-    use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, takeover_keys, truncate_to_cols, Sample};
+    use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, takeover_keys, truncate_to_cols, Link, Sample, Tool};
     use crate::tui::TitleInk;
     use cn_client::{series, GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
     use crossterm::{
@@ -1007,7 +1013,7 @@ mod imp {
             if lines.len() < h {
                 lines.push(row(
                     Tone::Bar,
-                    "F2 返回  ↑↓/jk 移动  Home/End 首尾  Esc 取消",
+                    "F2 返回  F11 测试 │ F1 抓包  ↑↓/jk 移动  Home/End 首尾  Esc 取消",
                     w,
                 ));
             }
@@ -1064,7 +1070,8 @@ mod imp {
                 }
                 lines.push(row(Tone::Panel, &query, w));
             }
-            let budget = h - lines.len() - usize::from(h >= 2) - usize::from(h >= 7);
+            let features = h >= 14;
+            let budget = h - lines.len() - usize::from(h >= 2) - usize::from(h >= 7) - usize::from(features);
             if cols >= 100 {
                 let l = (w / 4).min(32);
                 let r = w - l - 3;
@@ -1083,13 +1090,17 @@ mod imp {
                 let label = if w >= 56 { format!(" // STATUS │ {}", self.status_note) } else { self.status_note.clone() };
                 lines.push(row(Tone::Heading(TitleInk::Requests), &label, w));
             }
+            if features {
+                lines.push(row(Tone::Heading(TitleInk::Diagnostics), crate::tui::terminal_ui::feature_keys(w), w));
+            }
             if h >= 2 {
                 let action = if self.focus == CuiFocus::Groups { "Enter 展开" } else { "Enter 切换" };
                 let help = match w {
+                    47.. if !features => "F11 测试 │ F1 抓包  Enter Esc Tab F2 F6-10 F12".to_owned(),
                     78.. if cfg!(target_os = "linux") => format!("{action} Esc Tab F12筛 F2规则 F9转换 F10缓存 {} F6切 F7存 F8组", takeover_keys(w)),
                     80.. => format!("{action} Esc取消 Tab换栏 /筛 t测 F12状态 F2规则 F6切 F7存 F8组 F9转换 F10缓存"),
                     47.. => "Enter Esc Tab F12筛 F2规则 F6-8 F9转换 F10缓存".to_owned(),
-                    30.. => "Enter Esc Tab / t F2 F6-10 F12".to_owned(),
+                    30.. => "F11 测试 │ F1 抓包  Enter Esc".to_owned(),
                     _ => "Enter Esc Tab / t".to_owned(),
                 };
                 lines.push(row(Tone::Bar, &help, w));
@@ -1145,18 +1156,19 @@ mod imp {
             })
         }
 
-        fn convert(&mut self) -> Result<(), String> {
+        fn tool(&mut self, panel: Tool<'_>) -> Result<Link, String> {
             use crate::conversion_ui::Ink;
-            crate::conversion_ui::run(|lines, w| {
+            let draw = |lines: &[(Ink, String)], w| {
                 let rows: Vec<_> = lines.iter().map(|(ink, text)| row(match ink {
-                    Ink::Title => Tone::Heading(TitleInk::Subscriptions),
+                    Ink::Title(title) => Tone::Heading(*title),
                     Ink::Focus => Tone::Current,
                     Ink::Detail => Tone::Data(1),
                     Ink::Help => Tone::Bar,
                     Ink::Text => Tone::Panel,
                 }, text, w)).collect();
                 self.draw(&rows)
-            })
+            };
+            panel.run(draw)
         }
 
         fn draw(&mut self, lines: &[Row]) -> Result<(), String> {
@@ -1219,8 +1231,8 @@ mod imp {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(NON_TTY_CUI_HINT.into());
         }
-        if args.convert {
-            RawModeGuard::enter()?.convert()?;
+        if let Some(panel) = Tool::offline(args.convert, args.test, args.capture) {
+            RawModeGuard::enter()?.tool(panel)?;
             return Ok(None);
         }
         let client = LiveClient::from_args(&args.controller)?;
@@ -1270,7 +1282,7 @@ mod imp {
                     break event::read().map_err(|e| e.to_string())?;
                 }
             };
-            let Event::Key(key) = ev else {
+            let Event::Key(mut key) = ev else {
                 if reviewing && matches!(ev, Event::Resize(..)) {
                     pending = None;
                     review = None;
@@ -1291,12 +1303,23 @@ mod imp {
                 continue;
             }
 
+            if !reviewing && key.kind == KeyEventKind::Press && (model.rule_page.is_none() || key.code != KeyCode::F(9)) {
+                if let Some(panel) = Tool::shortcut(key, Some(&client), &model.snapshot) {
+                    match guard.tool(panel)? {
+                        Link::Back => continue,
+                        Link::Rules => {
+                            model.rule_page = Some(RulePage::from_json(&model.raw));
+                            continue;
+                        }
+                        Link::Probe => {
+                            model.rule_page = None;
+                            key = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL);
+                        }
+                    }
+                }
+            }
             if model.rule_page.is_none() {
                 if key.kind == KeyEventKind::Press {
-                    if !reviewing && key.code == KeyCode::F(9) {
-                        guard.convert()?;
-                        continue;
-                    }
                     if !reviewing && key.code == KeyCode::F(10) && !model.filter_locked {
                         review = ControllerPreview::dns(&client, &mut model.status_note);
                         continue;
@@ -1373,14 +1396,11 @@ mod imp {
                         (res, snap)
                     })?;
                     match probe_res {
-                        (Ok(_), Ok(snap)) => {
-                            model.update_snapshot(
-                                snap,
-                                Some(format!("Probe completed for '{target}'")),
-                            );
+                        (Ok(report), Ok(snap)) => {
+                            model.update_snapshot(snap, Some(crate::live_cli::probe_note(&report, &target)));
                         }
-                        (Err(e), Ok(snap)) => {
-                            model.update_snapshot(snap, Some(format!("Probe failed: {e}")));
+                        (Err(_), Ok(snap)) => {
+                            model.update_snapshot(snap, Some("测速请求失败，请检查连接。".into()));
                         }
                         (_, Err(e)) => {
                             model.status_note = format!("Snapshot refresh failed: {e}");

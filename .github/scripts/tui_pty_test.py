@@ -20,6 +20,8 @@ from pathlib import Path
 
 LOOPBACK = "127.0.0.1"
 TIMEOUT = 15.0
+F1 = b"\x1bOP"  # SS3, supported by xterm and ConPTY
+F11 = b"\x1b[23~"
 
 
 def serve_tagged_socks5(listener: socket.socket, tag: bytes, stop_event: threading.Event) -> None:
@@ -394,14 +396,17 @@ def spawn_pty(argv: list[str], cols: int = 120, rows: int = 36, *, colors: dict[
     return session(argv, cols=cols, rows=rows, colors=colors)
 
 
-def wait_screen(session, marker: str, cols: int = 120, rows: int = 36, *, occurrences: int = 1):
+def wait_screen(session, marker: str, cols: int = 120, rows: int = 36, *, occurrences: int = 1, private: bool = False):
     """Match visible cells after Ratatui's incremental cursor updates."""
     import pyte
 
     deadline = time.monotonic() + TIMEOUT
     while True:
         screen = pyte.Screen(cols, rows)
-        pyte.Stream(screen).feed(session.output_text())
+        transcript = session.output_text()
+        if re.search(r"pcap_hex|d4c3b2a102000400", transcript, re.I):
+            raise AssertionError("Unexpected raw payload in terminal output")
+        pyte.Stream(screen).feed(transcript)
         # A partial ConPTY repaint may leave an orphaned wide-character continuation.
         # Use terminal cells directly: empty continuation cells occupy no extra text.
         visible = "\n".join(
@@ -414,8 +419,42 @@ def wait_screen(session, marker: str, cols: int = 120, rows: int = 36, *, occurr
                 sys.stdout.buffer.flush()
             return screen
         if time.monotonic() >= deadline:
+            if private:
+                raise AssertionError(f"Missing {marker!r} in private terminal frame")
             raise AssertionError(f"Missing {marker!r} in terminal frame:\n{visible}")
         time.sleep(0.05)
+
+
+def check_lab_pcap(data: bytes, address: str) -> None:
+    # Read the published file independently, not the form's packet count.
+    magic, major, minor, _, _, snaplen, link = struct.unpack_from("<IHH4I", data)
+    assert (magic, major, minor, link) == (0xA1B2C3D4, 2, 4, 101)
+    offset = 24
+    question = b"\x07dns-lab\x04test\0\0\1\0\1"
+    for response in (False, True):
+        _, usec, size, original = struct.unpack_from("<4I", data, offset)
+        offset += 16
+        packet = data[offset:offset + size]
+        offset += size
+        assert usec < 1_000_000 and len(packet) == size == original <= snaplen
+        assert packet[0] >> 4 == 4 and packet[9] == socket.IPPROTO_UDP
+        assert struct.unpack_from("!H", packet, 2)[0] == size
+        udp = (packet[0] & 15) * 4
+        sport, dport, length = struct.unpack_from("!3H", packet, udp)
+        assert length == size - udp and ((sport == 53) if response else (dport == 53))
+        dns = packet[udp + 8:]
+        ident, flags, questions, answers, _, _ = struct.unpack_from("!6H", dns)
+        assert ident == 0x434E and bool(flags & 0x8000) == response
+        assert questions == 1 and answers == int(response)
+        assert dns[12:12 + len(question)] == question
+        if response:
+            # Skip a compressed answer name or an uncompressed copy of the query name.
+            at = 12 + len(question)
+            at += 2 if dns[at] & 0xC0 == 0xC0 else len(question) - 4
+            kind, dns_class, _, n = struct.unpack_from("!HHIH", dns, at)
+            assert (kind, dns_class, n) == (1, 1, 4)
+            assert socket.inet_ntoa(dns[at + 10:at + 14]) == address
+    assert offset == len(data)
 
 
 def check_hourly_window(screen):
@@ -562,6 +601,11 @@ rules:
                 form = spawn_pty([cn, subcmd, "--convert"], cols=80, rows=24)
                 try:
                     wait_screen(form, "CONVERT", 80, 24)
+                    for key, label in [(F11, "隔离自测不抓包"), (F1, "当前 TUN")]:
+                        form.send(key)
+                        wait_screen(form, label, 80, 24)
+                        form.send(b"\x1b")
+                        wait_screen(form, "CONVERT", 80, 24)
                     form.send(str(source).encode() + b"\t" + str(output).encode() + b"\r")
                     wait_screen(form, "[y]", 80, 24)
                     form.send(b"\x1b")
@@ -599,6 +643,152 @@ rules:
                     live.close()
                 print(f"{subcmd} conversion: offline review, cancel, approved bytes, privacy and live F9 return passed", flush=True)
 
+            for subcmd in ("cui", "tui"):
+                live = spawn_pty([cn, subcmd, "--control", ctrl_addr])
+                try:
+                    wait_screen(live, "F11 测试")
+                    if subcmd == "tui":
+                        live.send(b"5")
+                    screen = wait_screen(live, "普通功能 F6 路由")
+                    label_cell(screen, "增强功能")
+                    for label in ("F11 测试", "F1 抓包", "Ctrl+D 诊断"):
+                        label_cell(screen, label)
+                    capture(f"{subcmd}-dns-features", live, screen)
+                    live.send(F1)
+                    screen = wait_screen(live, "需认证 HTTP 连接", private=True)
+                    for label in ("当前 TUN", "固定包头", "60 秒或 256 包", "隔离样例抓取"):
+                        label_cell(screen, label)
+                    live.send(b"xysc")
+                    live.send(b"\x1b")
+                    wait_screen(live, "普通功能 F6 路由", private=True)
+                    assert not re.search(r"确认清空|确认开始抓包|对端 IP|另存 PCAP|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}", live.output_text(), re.I)
+                    live.send(b"\x04")
+                    wait_screen(live, "RUNTIME DIAGNOSTICS 运行诊断")
+                    live.send(b"\x1b")
+                    wait_screen(live, "普通功能 F6 路由")
+                    live.send(F11)
+                    screen = wait_screen(live, "仅本地隔离自测")
+                    label_cell(screen, "测速当前节点或组")
+                    label_cell(screen, "查看策略规则")
+                    live.send(b"p")
+                    wait_screen(live, "路径测试 │ TCP 443")
+                    live.send(b"route.corp.test\r")
+                    screen = wait_screen(live, "规则索引 0", private=True)
+                    label_cell(screen, "代理")
+                    assert "route.corp.test" not in live.output_text()
+                    live.send(b"\x1b")
+                    wait_screen(live, "仅本地隔离自测")
+                    live.send(b"\r")
+                    screen = wait_screen(live, "自测成功")
+                    label_cell(screen, "[Redir-Host]")
+                    label_cell(screen, "203.0.113.7")
+                    label_cell(screen, "包数 0")
+                    live.send(b"\x1b")
+                    wait_screen(live, "普通功能 F6 路由")
+                    live.send(F11)
+                    wait_screen(live, "查看策略规则")
+                    live.send(b"r")
+                    wait_screen(live, "RULES 规则" if subcmd == "cui" else "ACTIVE CONFIGURATION 当前配置")
+                    live.send(b"\x1b" if subcmd == "cui" else b"q")
+                    assert live.wait_exit() == 0
+                finally:
+                    live.close()
+
+                target = Path(tmp) / f"{subcmd}-dns.pcap"
+                form = spawn_pty([cn, subcmd, "--test"], cols=80, rows=24)
+                try:
+                    def lab(marker):
+                        return wait_screen(form, marker, 80, 24)
+
+                    lab("隔离自测不抓包")
+                    form.send(b"cy\r")
+                    screen = lab("自测成功")
+                    label_cell(screen, "[Redir-Host]")
+                    label_cell(screen, "203.0.113.7")
+                    label_cell(screen, "包数 0")
+                    assert "另存 PCAP" not in form.output_text()
+                    capture(f"{subcmd}-dns-no-capture", form, screen)
+                    form.send(b"\t")
+                    lab("[Fake-IP]")
+                    form.send(b"\r")
+                    screen = lab("自测成功")
+                    label_cell(screen, "198.18.0.1")
+                    label_cell(screen, "包数 0")
+                    form.send(b"\x1b")
+                    assert form.wait_exit() == 0
+                    assert not re.search(r"同意抓取|另存 PCAP|pcap_hex|[0-9a-f]{32,}", form.output_text(), re.I)
+                finally:
+                    form.close()
+                form = spawn_pty([cn, subcmd, "--capture"], cols=80, rows=24)
+                try:
+                    screen = lab("未连接，请使用已授权")
+                    label_cell(screen, "当前 TUN")
+                    form.send(b"d")
+                    lab("默认不抓包")
+                    form.send(b"\t")
+                    lab("[Fake-IP]")
+                    form.send(b"c")
+                    screen = lab("同意抓取样例")
+                    label_cell(screen, "仅抓取隔离引擎")
+                    capture(f"{subcmd}-dns-consent", form, screen)
+                    form.send(b"\x1b")
+                    lab("已取消抓包")
+                    assert not target.exists()
+                    form.send(b"c")
+                    lab("同意抓取样例")
+                    form.send(b"y")
+                    screen = lab("s 另存 PCAP")
+                    label_cell(screen, "自测成功")
+                    label_cell(screen, "[Fake-IP]")
+                    label_cell(screen, "198.18.0.1")
+                    label_cell(screen, "包数 2")
+                    label_cell(screen, "耗时 ")
+                    capture(f"{subcmd}-dns-captured", form, screen)
+                    assert not target.exists()
+                    form.send(b"s")
+                    lab("输入新文件路径")
+                    form.send(str(target).encode() + b"\r")
+                    lab("确认新建")
+                    form.send(b"\x1b")
+                    lab("已取消导出")
+                    assert not target.exists()
+                    form.send(b"s")
+                    lab("输入新文件路径")
+                    form.send(str(target).encode() + b"\r")
+                    lab("确认新建")
+                    # A competing file that appears after review must survive approval.
+                    target.write_bytes(b"reserved")
+                    form.send(b"y")
+                    lab("无法确认写入")
+                    assert target.read_bytes() == b"reserved"
+                    target.unlink()
+                    form.send(b"\r")
+                    lab("确认新建")
+                    form.send(b"y")
+                    lab("已新建 PCAP 文件")
+                    data = target.read_bytes()
+                    check_lab_pcap(data, "198.18.0.1")
+                    form.send(b"x")
+                    lab("已清空样例抓包")
+                    # No old file prompt may reopen, even after a rapid run/clear.
+                    form.send(b"s\rcyxc")
+                    screen = lab("同意抓取样例")
+                    visible = "\n".join(screen.display)
+                    assert "解析地址" not in visible and "包数" not in visible
+                    form.send(b"\x1b")
+                    screen = lab("已取消抓包")
+                    assert "另存 PCAP" not in "\n".join(screen.display)
+                    assert target.read_bytes() == data
+                    form.send(b"\x1b")
+                    lab("当前 TUN")
+                    form.send(b"\x1b")
+                    assert form.wait_exit() == 0
+                    assert not re.search(r"pcap_hex|[0-9a-f]{32,}", form.output_text(), re.I)
+                finally:
+                    form.close()
+                print(f"{subcmd} F11 tests: path, rules, offline Redir-Host and Fake-IP without capture; "
+                      "F1 capture: control denied, sample consent, cancel, no-clobber, RAW 101 readback, clear and privacy passed", flush=True)
+
             # The ordinary fixture has no DNS policy. Neither the control socket
             # nor an authenticated but inactive resolver may open a clear review.
             for subcmd in ("cui", "tui"):
@@ -622,7 +812,7 @@ rules:
                 "dns: {enable: true, listen: '127.0.0.1:0', enhanced-mode: fake-ip, "
                 "fake-ip-range: 198.18.9.0/24, nameserver: ['127.0.0.1'], direct-nameserver: ['127.0.0.1']}\n"
                 + profile.read_text(encoding="utf-8"), encoding="utf-8")
-            dns_daemon = subprocess.Popen([cn, "proxy", "serve", "--sandbox-loopback", "--enable-dns",
+            dns_daemon = subprocess.Popen([cn, "proxy", "serve", "--sandbox-loopback", "--enable-dns", "--allow-tun-capture",
                 "--http-controller", f"{LOOPBACK}:0", "--controller-secret", secret, "--profile", str(dns_file)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=flags)
             try:
@@ -630,6 +820,25 @@ rules:
                 threading.Thread(target=lambda: dns_q.put(dns_daemon.stdout.readline()), daemon=True).start()
                 dns_ready = json.loads(dns_q.get(timeout=TIMEOUT))
                 endpoint_args = ["--http-controller", dns_ready["http_controller"], "--secret", secret]
+                # No controller grant vs. explicit grant on a Mixed-only host. Never
+                # record the authenticated session or include its transcript on failure.
+                for subcmd in ("cui", "tui"):
+                    for endpoint, label in [(ready["http_controller"], "需认证 HTTP 连接"),
+                                            (dns_ready["http_controller"], "当前会话未接入 TUN")]:
+                        panel = spawn_pty([cn, subcmd, "--http-controller", endpoint, "--secret", secret], cols=48, rows=16)
+                        try:
+                            wait_screen(panel, "F1 抓包", 48, 16, private=True)
+                            panel.send(F1)
+                            screen = wait_screen(panel, label, 48, 16, private=True)
+                            label_cell(screen, "隔离样例抓取")
+                            panel.send(b"xycsp")
+                            panel.send(b"\x1b")
+                            wait_screen(panel, "F1 抓包", 48, 16, private=True)
+                            assert secret not in panel.output_text()
+                            assert not re.search(r"确认清空|确认开始抓包|对端 IP|另存 PCAP|pcap_hex|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}", panel.output_text(), re.I)
+                        finally:
+                            panel.close()
+                    print(f"{subcmd} F1: denied and no-TUN hosts stayed read-only at 48 columns", flush=True)
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns_socket:
                     dns_socket.settimeout(TIMEOUT)
                     dns_socket.connect((LOOPBACK, int(dns_ready["dns_listening"].rsplit(":", 1)[1])))
@@ -787,7 +996,7 @@ rules:
                     })
                     check_ink(screen, expected, {
                         "2:策略": "policy", "3:连接": "requests", "4:配置": "config",
-                        "5:高级功能": "trace", "6:设置": "diagnostics",
+                        "5:网络增强": "trace", "6:偏好": "diagnostics",
                     }, graphite=True)
                     selected = label_cell(screen, "[1:首页]")
                     if sys.platform != "win32":
@@ -800,7 +1009,12 @@ rules:
                         capture("tui-empty-" + expected, empty, screen)
                     empty.send(b"5")
                     screen = wait_screen(empty, "DNS enabled:")
-                    check_ink(screen, expected, {"RUNTIME DIAGNOSTICS 运行诊断": "diagnostics", "DNS enabled:": "dns"})
+                    check_ink(screen, expected, {"NETWORK 网络增强": "trace", "DNS enabled:": "dns"})
+                    empty.send(b"\x04")
+                    screen = wait_screen(empty, "RUNTIME DIAGNOSTICS 运行诊断")
+                    check_ink(screen, expected, {"RUNTIME DIAGNOSTICS 运行诊断": "diagnostics"}, graphite=True)
+                    empty.send(b"\x1b")
+                    wait_screen(empty, "DNS enabled:")
                     empty.send(b"q")
                     assert empty.wait_exit() == 0
                 finally:
@@ -947,7 +1161,7 @@ rules:
                     tui_sess.send(b"v")
                     wait_screen(tui_sess, "实时连接")
                     for key, marker in ((b"\t", "s2-bravo"), (b"4", "ACTIVE CONFIGURATION 当前配置"),
-                                        (b"5", "RUNTIME DIAGNOSTICS 运行诊断"), (b"6", "CONTROLLER SETTINGS 控制器设置")):
+                                        (b"5", "NETWORK 网络增强"), (b"6", "CONTROLLER SETTINGS 控制器设置")):
                         tui_sess.send(key)
                         wait_screen(tui_sess, marker)
                     tui_sess.send(b"4")
@@ -1192,6 +1406,18 @@ rules:
             row = next(line for line in recovered if line.startswith("s2-bravo"))
             assert row.split()[4].endswith("ms") and "timed_out" not in row, row
             print("CLI/CUI/TUI probe: success, timeout with retained history, and live recovery passed", flush=True)
+            for subcmd in ("cui", "tui"):
+                panel = spawn_pty([cn, subcmd, "--control", ctrl_addr, "--probe-url", f"http://{LOOPBACK}/ok"])
+                try:
+                    wait_screen(panel, "F11 测试")
+                    panel.send(F11)
+                    wait_screen(panel, "测速当前节点或组")
+                    panel.send(b"t")
+                    screen = wait_screen(panel, "测速完成 │ HTTP")
+                    assert re.search(r"测速完成 │ HTTP \d+ms │ 握手 \d+ms", "\n".join(screen.display))
+                finally:
+                    panel.close()
+                print(f"{subcmd} F11: live latency shortcut completed in loopback sandbox", flush=True)
 
             # Transition the real disposable daemon. The control socket stays up
             # while the Mixed listener rejects traffic, including DIRECT.

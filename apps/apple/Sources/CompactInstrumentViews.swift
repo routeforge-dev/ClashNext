@@ -110,7 +110,8 @@ struct CompactPhoneInstrumentView: View {
             switch section {
             case .rules: policyPage = .rules
             case .nodes: policyPage = .nodes
-            case .policies: if policyPage != .dns { policyPage = .groups }
+            case .policies: policyPage = .groups
+            case .dns: policyPage = .dns
             case .subscriptions: subscriptionsOpen = true
             default: break
             }
@@ -155,12 +156,10 @@ struct CompactPhoneInstrumentView: View {
                                              showNodes: { showPolicy(.nodes) }, subscriptions: { subscriptionsOpen = true })
                         }
                     }
-                    if capabilities.available {
-                        page(5) { PortableEnhance(store: store, capabilities: capabilities) }
-                    }
+                    page(5) { PortableEnhance(store: store, capabilities: capabilities) }
                 }
                 .toolbar(.hidden, for: .tabBar)
-                PortableTabBar(store: store, selection: selection, enhanced: capabilities.available, policyPage: $policyPage)
+                PortableTabBar(store: store, selection: selection, policyPage: $policyPage)
                     .equatable()
             }
             .background(palette.canvas)
@@ -169,36 +168,24 @@ struct CompactPhoneInstrumentView: View {
 
     @ViewBuilder private var tools: some View {
         let section = store.selectedSection
-        if section == .settings { settings }
-        else {
-            PortableSegment(options: [WorkbenchSection.advanced, .speed, .diagnostics, .dns], current: section,
+        if section == .settings {
+            ClientSettingsView(store: store)
+        } else {
+            PortableSegment(options: [WorkbenchSection.test, .capture, .diagnostics, .advanced, .speed], current: section,
                             label: { $0 == .advanced ? "追踪" : $0.rawValue },
                             id: { "phone-tool-" + $0.rawValue }) { store.selectedSection = $0 }
-        }
-        if section == .dns {
-            DNSMatrix(store: store)
-            DNSDiagnosticsPlane(store: store)
-        }
-        if section == .speed { DesktopSpeed(store: store) }
-        if section == .diagnostics { DoctorDiagnosticsPlaneView(store: store, onExportDiagnostics: onExportDiagnostics) }
-        RouteTracePlaneView(store: store)
-        if section != .dns {
-            DNSDiagnosticsPlane(store: store)
-            DNSMatrix(store: store)
+            switch section {
+            case .test: NetworkTestPage(store: store)
+            case .capture: PacketCapturePage(store: store)
+            case .speed: DesktopSpeed(store: store)
+            case .diagnostics: DoctorDiagnosticsPlaneView(store: store, onExportDiagnostics: onExportDiagnostics)
+            case .advanced: RouteTracePlaneView(store: store)
+            default: EmptyView()
+            }
         }
         StatusBannersView(store: store)
-        if section != .settings { settings }
-        if section != .diagnostics { DoctorDiagnosticsPlaneView(store: store, onExportDiagnostics: onExportDiagnostics) }
         Button("完成") { store.selectedSection = .overview }
             .buttonStyle(PortablePillStyle(primary: true))
-    }
-
-    @ViewBuilder private var settings: some View {
-        #if CN_NATIVE_SCRIPTS
-        ClientSettingsView(store: store, isScriptSettingsSelected: { store.selectedCompactTab == 4 })
-        #else
-        ClientSettingsView(store: store)
-        #endif
     }
 
     private func page<Content: View>(_ index: Int, @ViewBuilder content: () -> Content) -> some View {
@@ -355,8 +342,11 @@ struct MacRouteStatusMenu: View {
                 Button("打开 ClashNext") { showWindow() }.buttonStyle(InstrumentButtonStyle())
                 Spacer()
                 Menu("打开页面") {
-                    ForEach(WorkbenchSection.desktopPages(store)) { page in
-                        Button { showWindow(page) } label: { Label(page.desktopTitle, image: "route-" + page.route) }
+                    let pages = WorkbenchSection.desktopPages(store)
+                    ForEach(pages.indices, id: \.self) { index in
+                        let page = pages[index]
+                        if index > 0 && page.group != pages[index - 1].group { Divider() }
+                        Button { showWindow(page) } label: { Label { Text(page.desktopTitle) } icon: { page.image } }
                     }
                 }.fixedSize()
             }.padding(12)

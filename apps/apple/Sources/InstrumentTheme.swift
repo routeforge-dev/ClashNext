@@ -32,7 +32,7 @@ extension InstrumentPalette {
         case .nodes, .speed: Self.hex(isDark ? 0x78DEAD : 0x176843)
         case .subscriptions, .profiles: Self.hex(isDark ? 0xBEA3FF : 0x633DA9)
         case .advanced: Self.hex(isDark ? 0xE0BE82 : 0x795818)
-        case .diagnostics, .settings: Self.hex(isDark ? 0xB0C0D0 : 0x445668)
+        case .test, .capture, .diagnostics, .settings: Self.hex(isDark ? 0xB0C0D0 : 0x445668)
         }
     }
 }

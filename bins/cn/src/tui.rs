@@ -10,6 +10,12 @@ pub(crate) struct TuiArgs {
     /// Open offline node-list conversion without a controller (F9 when connected).
     #[arg(long, conflicts_with_all = ["control", "http_controller", "secret"])]
     pub convert: bool,
+    /// Open offline tests without capture (F11; connected sessions also offer latency and routing tests).
+    #[arg(long, conflicts_with_all = ["convert", "control", "http_controller", "secret"])]
+    pub test: bool,
+    /// Open offline sample capture (F1; connected sessions can also capture authorized TUN headers).
+    #[arg(long, conflicts_with_all = ["convert", "test", "control", "http_controller", "secret"])]
+    pub capture: bool,
     #[command(flatten)]
     pub controller: ControllerArgs,
     /// Poll interval for live runtime snapshots in milliseconds.
@@ -66,6 +72,81 @@ pub(crate) mod terminal_ui {
     use cn_client::RuntimeSnapshotV2;
     use serde_json::Value;
 
+    pub(crate) enum Tool<'a> {
+        Convert(Option<&'a crate::live_cli::LiveClient>),
+        Test(Option<&'a crate::live_cli::LiveClient>),
+        Capture(Option<&'a crate::live_cli::LiveClient>),
+        Diagnostics(&'a RuntimeSnapshotV2),
+    }
+
+    pub(crate) enum Link { Back, Probe, Rules }
+
+    impl<'a> Tool<'a> {
+        pub(crate) fn offline(convert: bool, test: bool, capture: bool) -> Option<Self> {
+            if convert { Some(Self::Convert(None)) }
+            else if test { Some(Self::Test(None)) }
+            else if capture { Some(Self::Capture(None)) }
+            else { None }
+        }
+
+        pub(crate) fn shortcut(
+            key: crossterm::event::KeyEvent, client: Option<&'a crate::live_cli::LiveClient>, snapshot: &'a RuntimeSnapshotV2,
+        ) -> Option<Self> {
+            use crossterm::event::{KeyCode, KeyModifiers};
+            match key.code {
+                KeyCode::F(1) => Some(Self::Capture(client)),
+                KeyCode::F(9) => Some(Self::Convert(client)),
+                KeyCode::F(11) => Some(Self::Test(client)),
+                KeyCode::Char('d' | 'D') if key.modifiers == KeyModifiers::CONTROL => Some(Self::Diagnostics(snapshot)),
+                _ => None,
+            }
+        }
+
+        pub(crate) fn run(self, draw: impl FnMut(&[(crate::conversion_ui::Ink, String)], usize) -> Result<(), String>) -> Result<Link, String> {
+            match self {
+                Self::Capture(client) => crate::capture::ui::run(client, draw)?,
+                Self::Test(client) => return crate::dns_lab_ui::run(client, draw),
+                Self::Convert(client) => crate::conversion_ui::run(client, draw)?,
+                Self::Diagnostics(snapshot) => diagnostics(snapshot, draw)?,
+            }
+            Ok(Link::Back)
+        }
+    }
+
+    fn diagnostics(snapshot: &RuntimeSnapshotV2, mut draw: impl FnMut(&[(crate::conversion_ui::Ink, String)], usize) -> Result<(), String>) -> Result<(), String> {
+        use crate::conversion_ui::Ink;
+        use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+        let mut offset: usize = 0;
+        loop {
+            let (cols, rows) = crossterm::terminal::size().map_err(|e| e.to_string())?;
+            let w = usize::from(cols.saturating_sub(1));
+            let h = usize::from(rows.saturating_sub(1));
+            let count = h.saturating_sub(3);
+            offset = offset.min(snapshot.events.len().saturating_sub(count));
+            let mut lines = vec![
+                (Ink::Title(super::TitleInk::Diagnostics), " // RUNTIME DIAGNOSTICS 运行诊断".into()),
+                (Ink::Text, format!(" 最近快照 │ {} │ Recent events: {}", snapshot.takeover.guard().label(), snapshot.events.len())),
+            ];
+            lines.extend(snapshot.events.iter().rev().skip(offset).take(count).map(|ev| {
+                let text = format!(" #{} {:?} {} - {}", ev.seq, ev.kind, ev.subject, ev.detail);
+                (Ink::Detail, truncate_to_cols(&text, w))
+            }));
+            lines.push((Ink::Help, " PgUp/PgDn 翻页  Home 首屏  Esc 返回".into()));
+            lines.truncate(h);
+            draw(&lines, w)?;
+            let Event::Key(key) = event::read().map_err(|e| e.to_string())? else { continue };
+            if key.kind != KeyEventKind::Press { continue; }
+            match key.code {
+                KeyCode::PageUp => offset = offset.saturating_sub(count),
+                KeyCode::PageDown => offset = offset.saturating_add(count),
+                KeyCode::Home => offset = 0,
+                KeyCode::Esc => return Ok(()),
+                KeyCode::Char('c' | 'C') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(()),
+                _ => (),
+            }
+        }
+    }
+
     // Keep optional controller extensions alongside the typed view of the same poll.
     pub struct Sample {
         pub typed: RuntimeSnapshotV2,
@@ -85,6 +166,16 @@ pub(crate) mod terminal_ui {
         fn try_from(raw: Value) -> Result<Self, Self::Error> {
             let typed = serde_json::from_value(raw.clone())?;
             Ok(Self { typed, raw })
+        }
+    }
+
+    pub fn feature_keys(cols: usize) -> &'static str {
+        match cols {
+            90.. if cfg!(target_os = "linux") => " 普通功能 F6 路由 │ 增强功能 F5 TUN / F10 DNS 缓存 │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断",
+            80.. => " 普通功能 F6 路由 │ 增强功能 F10 DNS 缓存 │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断",
+            62.. => " 普通 F6 路由 │ 增强 F10 DNS │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断",
+            34.. => " F11 测试 │ F1 抓包 │ Ctrl+D 诊断",
+            _ => " F11 测试 │ F1 抓包",
         }
     }
 
@@ -323,7 +414,7 @@ pub(crate) mod terminal_ui {
 
 #[cfg(not(target_os = "ios"))]
 mod imp {
-    use super::terminal_ui::{column, query_tail, review_rows, rule_line, takeover_keys, Palette, Sample};
+    use super::terminal_ui::{column, query_tail, review_rows, rule_line, takeover_keys, Link, Palette, Sample, Tool};
     use super::{TitleInk, TuiArgs, NON_TTY_TUI_HINT};
     use crate::live_cli::{
         block_on_cli, daily_window, dns_report, format_bytes, format_rate,
@@ -371,8 +462,8 @@ mod imp {
         (TuiPane::Groups, "策略"),
         (TuiPane::Connections, "连接"),
         (TuiPane::Config, "配置"),
-        (TuiPane::Advanced, "高级功能"),
-        (TuiPane::Settings, "设置"),
+        (TuiPane::Advanced, "网络增强"),
+        (TuiPane::Settings, "偏好"),
     ];
 
     impl TuiPane {
@@ -1816,10 +1907,17 @@ mod imp {
             }
             TuiPane::Advanced => {
                 let dns = state.theme.title(TitleInk::Dns);
-                let mut rows = vec![Line::from(vec![
-                    Span::styled(format!("DNS enabled: {}", snap.takeover.dns_enabled), dns),
-                    Span::raw(format!("   Sniffing: {}", snap.takeover.sniff_enabled)),
-                ])];
+                let mut rows = vec![
+                    Line::styled(if cfg!(target_os = "linux") {
+                        " 普通功能 F6 路由 │ 增强功能 F5 TUN / F10 DNS 缓存"
+                    } else {
+                        " 普通功能 F6 路由 │ 增强功能 F10 DNS 缓存"
+                    }, state.theme.bar(TitleInk::Trace)),
+                    Line::from(vec![
+                        Span::styled(format!("DNS enabled: {}", snap.takeover.dns_enabled), dns),
+                        Span::raw(format!("   Sniffing: {}", snap.takeover.sniff_enabled)),
+                    ]),
+                ];
                 if let Some(pool) = &snap.takeover.fake_ip_pool {
                     rows.push(Line::from(format!("Fake-IP usage: IPv4 {}/{}   IPv6 {}/{}",
                         pool.ipv4_used, pool.ipv4_capacity, pool.ipv6_used, pool.ipv6_capacity)));
@@ -1851,11 +1949,7 @@ mod imp {
                     ring(&mut legend, total, segments);
                 }
                 rows.extend(legend);
-                rows.push(Line::styled(format!("Recent events: {}", snap.events.len()), state.theme.title(TitleInk::Diagnostics)));
-                rows.extend(snap.events.iter().rev().map(|ev| {
-                    Line::from(format!("#{} {:?} {} - {}", ev.seq, ev.kind, ev.subject, ev.detail))
-                }));
-                return panel(frame, rect, "RUNTIME DIAGNOSTICS 运行诊断", state.theme.title(TitleInk::Diagnostics), rows, state.diagnostics_page);
+                return panel(frame, rect, "NETWORK 网络增强", state.theme.title(TitleInk::Trace), rows, state.diagnostics_page);
             }
             TuiPane::Settings => (
                 "CONTROLLER SETTINGS 控制器设置",
@@ -2202,26 +2296,31 @@ mod imp {
                 TuiPane::Home if state.snapshot.capabilities.traffic_history => " v 流量  b 策略/节点/出口  PgUp/PgDn 翻页  Home 首屏",
                 TuiPane::Home => " b 策略/节点/出口  PgUp/PgDn 翻页  Home 首屏",
                 TuiPane::Traffic => " w 今日/近7天  b 策略/节点/出口  PgUp/PgDn 翻页  Esc 返回",
-                TuiPane::Advanced => " F10 DNS 缓存  F9 节点转换  PgUp/PgDn 翻页  Home 首屏",
+                TuiPane::Advanced => " F10 DNS 缓存  PgUp/PgDn 翻页  Home 首屏",
                 TuiPane::Requests => " r 清除规则  PgUp/PgDn 翻页  Home 首屏  Esc 返回",
-                TuiPane::Config if state.snapshot.capabilities.requests => " j/k 规则  p 查看请求  Enter 活动连接  Home/End 首尾",
-                TuiPane::Config => " j/k 选择规则  Enter 查看活动连接  Home/End 首尾",
+                TuiPane::Config if state.snapshot.capabilities.requests => " F9 节点转换  j/k 规则  p 查看请求  Enter 活动连接  Home/End 首尾",
+                TuiPane::Config => " F9 节点转换  j/k 选择规则  Enter 查看活动连接  Home/End 首尾",
                 TuiPane::Groups => " F12 节点筛选  j/k 移动  l/Enter 节点  t 探测组",
                 TuiPane::Nodes => " F12 筛选  h 返回  j/k 移动  Enter 切换  t 探测  F8 保存选组",
                 TuiPane::Connections => " / 筛选  r 清除规则  j/k 移动  s 排序  t/Enter 追踪  x 关闭",
                 TuiPane::TraceEvents => " h/Esc 返回  j/k 滚动  Home 首行  t 追踪  x 关闭",
                 _ => "",
             };
-            let global = if rect.width >= 61 {
-                " 1-6/Tab 换页  Shift+Tab 上页  m/F6 临时  F7 保存模式  q 退出"
+            let takeover = (cfg!(target_os = "linux") && rect.width >= 90)
+                .then(|| takeover_keys(usize::from(rect.width)));
+            let available = usize::from(rect.width).saturating_sub(takeover.map_or(0, |s| Span::raw(s).width() + 3));
+            let global = if available >= 78 {
+                " 1-6/Tab 换页  m/F6 临时  F7 保存 │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断  q 退出"
+            } else if available >= 55 {
+                " Tab 换页 F6-7 │ F11 测试 │ F1 抓包 │ Ctrl+D 诊断  q 退出"
             } else {
-                " Tab 换页  m/F6 临时  F7 保存  q 退出"
+                " F11 测试 │ F1 抓包 │ Ctrl+D 诊断  q 退出"
             };
             if rect.height >= 3 {
                 let mut nav = Line::from(global);
-                if cfg!(target_os = "linux") && rect.width >= 90 {
+                if let Some(keys) = takeover {
                     nav.push_span(" │ ");
-                    nav.push_span(takeover_keys(usize::from(rect.width)));
+                    nav.push_span(keys);
                 }
                 lines.push(nav);
             }
@@ -2304,12 +2403,15 @@ mod imp {
         }
     }
 
-    fn convert(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, theme: &Theme) -> Result<(), String> {
+    fn tool(
+        terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, theme: &Theme,
+        panel: Tool<'_>,
+    ) -> Result<Link, String> {
         use crate::conversion_ui::Ink;
-        crate::conversion_ui::run(|lines, _| {
+        let draw = |lines: &[(Ink, String)], _: usize| {
             terminal.draw(|frame| {
                 let rows: Vec<_> = lines.iter().map(|(ink, text)| Line::styled(text.as_str(), match ink {
-                    Ink::Title => theme.bar(TitleInk::Subscriptions),
+                    Ink::Title(title) => theme.bar(*title),
                     Ink::Focus => theme.selected,
                     Ink::Detail => theme.title(TitleInk::Nodes),
                     Ink::Help => theme.command,
@@ -2317,17 +2419,18 @@ mod imp {
                 })).collect();
                 frame.render_widget(Paragraph::new(rows).style(theme.panel), frame.area());
             }).map(|_| ()).map_err(|e| e.to_string())
-        })
+        };
+        panel.run(draw)
     }
 
     pub(crate) fn run(args: TuiArgs) -> Result<Option<Value>, String> {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(NON_TTY_TUI_HINT.to_owned());
         }
-        if args.convert {
+        if let Some(panel) = Tool::offline(args.convert, args.test, args.capture) {
             let _guard = TerminalGuard::enter()?;
             let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout())).map_err(|e| e.to_string())?;
-            convert(&mut terminal, &Theme::detect())?;
+            tool(&mut terminal, &Theme::detect(), panel)?;
             return Ok(None);
         }
         let client = LiveClient::from_args(&args.controller)?;
@@ -2370,7 +2473,7 @@ mod imp {
             let timeout = next_tick.saturating_duration_since(Instant::now());
             if event::poll(timeout).map_err(|e| format!("TUI event poll error: {e}"))? {
                 match event::read().map_err(|e| format!("TUI event read error: {e}"))? {
-                    Event::Key(key) => {
+                    Event::Key(mut key) => {
                         if key.kind != KeyEventKind::Press {
                             continue;
                         }
@@ -2383,9 +2486,17 @@ mod imp {
                             state.status_note = "已取消操作".into();
                             continue;
                         }
-                        if key.code == KeyCode::F(9) && !state.filter_editing && pending.is_none() && review.is_none() {
-                            convert(&mut terminal, &state.theme)?;
-                            continue;
+                        if !state.filter_editing && pending.is_none() && review.is_none() {
+                            if let Some(panel) = Tool::shortcut(key, state.connected.then_some(&client), &state.snapshot) {
+                                match tool(&mut terminal, &state.theme, panel)? {
+                                    Link::Back => continue,
+                                    Link::Rules => { state.pane = TuiPane::Config; continue; }
+                                    Link::Probe => {
+                                        if state.pane.page() != 1 { state.pane = TuiPane::Groups; }
+                                        key = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE);
+                                    }
+                                }
+                            }
                         }
                         if !state.filter_editing && state.connected {
                             if key.kind == KeyEventKind::Press {
@@ -2448,13 +2559,13 @@ mod imp {
                                 args.timeout_ms,
                             ));
                             match res {
-                                Ok(_) => {
-                                    state.status_note = format!("Probed {target}");
+                                Ok(report) => {
+                                    state.status_note = crate::live_cli::probe_note(&report, &target);
                                     if let Ok(s) = snapshot() {
                                         state.update_snapshot(s);
                                     }
                                 }
-                                Err(e) => state.status_note = format!("Probe failed: {e}"),
+                                Err(_) => state.status_note = "测速请求失败，请检查连接。".into(),
                             }
                         }
                         TuiAction::CloseConnection(id) => {

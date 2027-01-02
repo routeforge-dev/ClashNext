@@ -351,7 +351,7 @@ def traffic(log, allowed, uid=UID):
                         if allowed:
                             raise
                         data = b""
-                    assert data == (token if allowed else b""), (host, kind, data)
+                    assert data == (token if allowed else b""), "unexpected echo result"
                 if allowed:
                     assert select.select([log], [], [], 1)[0] and os.read(log, 1) == b"!"
                 else:
@@ -428,6 +428,72 @@ def snapshot(stream, command=b""):
     assert snap["takeover"]["tun_active"] and snap["takeover"]["mode"] == "tun"
     assert snap["takeover"]["dns_enabled"]
     return snap
+
+
+def headers(stream, op, **fields):
+    request = json.dumps(dict(op=op, **fields)).encode()
+    assert len(request) <= 512
+    stream.sendall(b"P" + frame(request))
+    result = json.loads(response(stream))
+    if result["status"] == "exported":
+        assert op == "export" and set(result) == {"status", "packets", "pcap_hex"}
+    else:
+        assert set(result) <= {"status", "revision", "packets", "reason"}
+    return result
+
+
+def private_headers(stream, log):
+    # Same socket, dynamic worker, actual adapter and isolated echo peers as
+    # the route regression. Never put endpoints, revisions or PCAP in evidence.
+    assert dns_query(stream, "", "tun-headers-v1") == {"tun_headers": True}
+    idle = headers(stream, "status")
+    assert idle["status"] == "idle" and idle["packets"] == 0
+    target = dict(peer=TARGETS[0][1], port=PORT, protocol="udp", direction="both")
+    for bad in (dict(direction="all"), dict(port=0), dict(port=65536), dict(protocol="any"),
+                dict(peer="*"), dict(interface="any"), dict(output="capture")):
+        assert headers(stream, "start", revision=idle["revision"], **(target | bad))["status"] == "invalid"
+    recording = headers(stream, "start", revision=idle["revision"], **target)
+    assert recording["status"] == "recording" and recording["revision"] != idle["revision"]
+    revision = recording["revision"]
+    assert headers(stream, "stop", revision=idle["revision"])["status"] == "conflict"
+    assert headers(stream, "export", revision=revision)["status"] == "conflict"
+    traffic(log, True, UID + 1)
+    assert headers(stream, "status")["packets"] == 0
+    # Leave a status read incomplete while both families and transports pass.
+    # Only this UID's matching outbound datagram and reply may be present.
+    request = frame(b'{"op":"status"}')
+    stream.sendall(b"P" + request[:2])
+    traffic(log, True)
+    stream.sendall(request[2:])
+    current = json.loads(response(stream))
+    assert current["status"] == "recording" and current["packets"] == 2
+    assert current["revision"] == revision and "pcap_hex" not in current
+    stopped = headers(stream, "stop", revision=revision)
+    assert stopped["status"] == "stopped" and stopped["reason"] == "user"
+    export = headers(stream, "export", revision=stopped["revision"])
+    assert export["status"] == "exported" and export["packets"] == 2
+    data = bytes.fromhex(export["pcap_hex"])
+    assert len(data) == 24 + 2 * (16 + 28)
+    assert struct.unpack_from("<IHHIIII", data) == (0xa1b2c3d4, 2, 4, 0, 0, 60, 101)
+    for incoming in (False, True):
+        offset = 24 + 44 * incoming
+        assert struct.unpack_from("<II", data, offset + 8) == (28, 52)
+        packet = data[offset + 16:offset + 44]
+        assert packet[0] == 0x45 and packet[9] == 17
+        address = packet[12:16] if incoming else packet[16:20]
+        assert address == socket.inet_aton(target["peer"])
+        assert struct.unpack_from("!H", packet, 20 if incoming else 22)[0] == PORT
+    public = snapshot(stream, b"S")
+    assert not public["capabilities"]["requests"] and not public.get("requests")
+    assert revision not in json.dumps(public) and "pcap_hex" not in json.dumps(public)
+    cleared = headers(stream, "clear", revision=stopped["revision"])
+    assert cleared["status"] == "idle" and cleared["packets"] == 0 and cleared["revision"] != revision
+    assert headers(stream, "export", revision=revision)["status"] == "conflict"
+    empty = headers(stream, "start", revision=cleared["revision"], **target)
+    stopped = headers(stream, "stop", revision=empty["revision"])
+    assert stopped["packets"] == 0 and headers(stream, "export", revision=stopped["revision"])["status"] == "conflict"
+    assert headers(stream, "clear", revision=stopped["revision"])["status"] == "idle"
+    print("TUN_HEADERS_LINUX_NETNS scope=uid filters=passed headers=2 payload=absent stale=refused empty=refused", flush=True)
 
 
 def private_requests(stream, log):
@@ -601,11 +667,16 @@ def exercise(log, dns_logs):
         restored(before)
         print(f"TUN MTU {mtu}, sniffer, dual-stack traffic and MTU drift recovery passed", flush=True)
     recorded = None
+    previous_capture = None
     for stop in ("normal", "eof", "bad-control", "lost-route", "kill"):
         with worker() as (stream, pid):
             stream.sendall(request)
             first = snapshot(stream)
             assert not first["capabilities"]["requests"] and not first.get("requests")
+            if previous_capture is not None:
+                fresh = headers(stream, "status")
+                assert fresh["status"] == "idle" and fresh["revision"] != previous_capture
+                assert headers(stream, "export", revision=previous_capture)["status"] == "conflict"
             if recorded:
                 daily = first["traffic"]["daily"]
                 saved = next(day for day in daily["days"] if day["date"] == recorded["date"])
@@ -620,6 +691,7 @@ def exercise(log, dns_logs):
             if stop in ("normal", "kill"):
                 dns_traffic(dns_logs, True)
             if stop == "normal":
+                private_headers(stream, log)
                 private_requests(stream, log)
                 private_dns(dns_logs)
                 active = snapshot(stream, b"S")
@@ -642,6 +714,11 @@ def exercise(log, dns_logs):
                 stream.sendall(b"X")
             elif stop == "eof":
                 assert snapshot(stream, b"+")["capabilities"]["requests"]
+                idle_capture = headers(stream, "status")
+                active_capture = headers(stream, "start", revision=idle_capture["revision"], peer=TARGETS[1][1],
+                                         protocol="tcp", direction="out", port=PORT)
+                assert active_capture["status"] == "recording"
+                previous_capture = active_capture["revision"]
             elif stop == "lost-route":
                 ip("-6", "route", "del", "default", "dev", "cnxt0", "table", "40901")
                 assert response(stream) == b"!session"

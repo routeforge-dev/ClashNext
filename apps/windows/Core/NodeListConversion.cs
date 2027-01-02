@@ -68,12 +68,7 @@ public sealed class NodeListConversion
 
     private static void RequireLocal(string path)
     {
-        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) ||
-            path.AsSpan(2).Contains(':') || new DriveInfo(path).DriveType is not (DriveType.Fixed or DriveType.Removable))
-            throw new Refusal("请选择本机磁盘上的文件或文件夹。");
-        for (var directory = new DirectoryInfo(Path.GetDirectoryName(path)!); directory != null; directory = directory.Parent)
-            if ((directory.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
-                throw new Refusal("请选择本机目录，不使用链接或云端占位文件。");
+        if (LocalFile.PathError(path) is string error) throw new Refusal(error);
     }
 
     public async Task AppendAsync(string path)
@@ -177,11 +172,11 @@ public sealed class NodeListConversion
                 RequireCurrent(ticket);
                 try
                 {
-                    using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    using var file = LocalFile.CreateNew(path);
                     using var writer = new StreamWriter(file, Utf8);
                     writer.Write(document);
                 }
-                catch (IOException error) when ((error.HResult & 0xffff) is 80 or 183)
+                catch (IOException error) when (LocalFile.AlreadyExists(error))
                 { throw new Refusal("文件已存在，未覆盖。请重新预览并使用新文件名。"); }
             });
         }

@@ -7,6 +7,120 @@ import XCTest
 #endif
 
 // Shared by the iOS EditorTests and macOS MacPreferenceTests host bundles.
+final class DNSLabTests: XCTestCase {
+    @MainActor
+    func testOnlyConfirmedIsolatedTrafficIsPublishedAndNeverReplaced() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let lab = DNSLab()
+        lab.test(capture: true)
+        XCTAssertNil(lab.operation)
+        lab.test()
+        await lab.operation?.value
+        XCTAssertEqual(lab.report?.address, "203.0.113.7")
+        XCTAssertEqual(lab.report?.packets, 0)
+        XCTAssertNil(lab.filename)
+        lab.selectFolder(folder)
+        lab.confirmExport()
+        XCTAssertFalse(lab.confirmingExport)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+
+        for mode in DNSLab.Mode.allCases {
+            lab.select(mode)
+            lab.requestCapture()
+            lab.test(capture: true)
+            await lab.operation?.value
+            let report = try XCTUnwrap(lab.report)
+            XCTAssertEqual(report.mode, mode)
+            XCTAssertEqual(report.packets, 2)
+            let name = try XCTUnwrap(lab.filename)
+            XCTAssertTrue(name.hasSuffix(".pcap"))
+            let output = folder.appendingPathComponent(name)
+            lab.selectFolder(folder)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+            lab.selectFolder(nil)
+            lab.confirmExport()
+            XCTAssertNil(lab.operation)
+            try Data("keep".utf8).write(to: output, options: .withoutOverwriting)
+            lab.selectFolder(folder)
+            lab.confirmExport()
+            await lab.operation?.value
+            XCTAssertTrue(lab.message.contains("未覆盖"))
+            XCTAssertTrue(try Data(contentsOf: output) == Data("keep".utf8))
+            let other = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+            lab.selectFolder(other)
+            lab.confirmExport()
+            await lab.operation?.value
+            XCTAssertNil(lab.report)
+            XCTAssertNil(lab.filename)
+            let bytes = try Data(contentsOf: other.appendingPathComponent(name))
+            try validateCapture(bytes, address: report.address)
+        }
+        print("CN_APPLE_DNS_LAB_BOTH_PCAP_RAW101_QUERY_REPLY_EXCLUSIVE_OK")
+    }
+
+    // Independently parse the published file, not an in-memory bridge reply.
+    private func validateCapture(_ bytes: Data, address: String) throws {
+        guard bytes.count >= 24 else { return XCTFail("Missing PCAP header") }
+        XCTAssertTrue(bytes.starts(with: [0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0]))
+        XCTAssertTrue(bytes[20..<24].elementsEqual([101, 0, 0, 0]))
+        var cursor = 24
+        var transaction: UInt16?
+        for reply in [false, true] {
+            guard bytes.count - cursor >= 16 else { return XCTFail("Missing PCAP record") }
+            let size = Int(bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: cursor + 8, as: UInt32.self).littleEndian })
+            cursor += 16
+            guard size >= 40, size <= bytes.count - cursor else { return XCTFail("Invalid record size") }
+            func word(_ offset: Int) -> UInt16 {
+                UInt16(bytes[cursor + offset]) << 8 | UInt16(bytes[cursor + offset + 1])
+            }
+            XCTAssertEqual(bytes[cursor], 0x45)
+            XCTAssertEqual(Int(word(2)), size)
+            XCTAssertEqual(bytes[cursor + 9], 17)
+            XCTAssertEqual(word(reply ? 20 : 22), 53)
+            XCTAssertEqual(Int(word(24)), size - 20)
+            if reply {
+                XCTAssertEqual(transaction, word(28))
+                XCTAssertNotEqual(word(30) & 0x8000, 0)
+                XCTAssertEqual(word(34), 1)
+                let octets = address.split(separator: ".").compactMap { UInt8($0) }
+                XCTAssertTrue(bytes[(cursor + size - 4)..<(cursor + size)].elementsEqual(octets))
+            } else {
+                transaction = word(28)
+                XCTAssertEqual(word(30) & 0x8000, 0)
+                XCTAssertEqual(word(32), 1)
+            }
+            cursor += size
+        }
+        XCTAssertEqual(cursor, bytes.count)
+    }
+
+    @MainActor
+    func testClearAndModeChangeDiscardOutstandingApprovalAndReply() async throws {
+        let lab = DNSLab()
+        lab.requestCapture()
+        lab.select(.fakeIP)
+        lab.test(capture: true)
+        XCTAssertNil(lab.operation)
+        lab.requestCapture()
+        lab.test(capture: true)
+        let old = try XCTUnwrap(lab.operation)
+        lab.clear()
+        lab.select(.redirHost)
+        lab.test()
+        await old.value
+        await lab.operation?.value
+        XCTAssertEqual(lab.report?.mode, .redirHost)
+        XCTAssertEqual(lab.report?.packets, 0)
+        XCTAssertNil(lab.filename)
+        lab.clear()
+        XCTAssertNil(lab.report)
+        XCTAssertFalse(lab.confirmingCapture || lab.confirmingExport)
+    }
+}
+
 final class NodeListConversionTests: XCTestCase {
     private func directory() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

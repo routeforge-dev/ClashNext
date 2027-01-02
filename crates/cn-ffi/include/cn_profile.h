@@ -17,6 +17,12 @@ extern "C" {
 
 #define CN_MAX_PROFILE_BYTES 8388608u
 
+/* Worker only: isolated test traffic; does not read profiles or touch VPNs.
+ * mode: 0 Redir-Host, 1 Fake-IP. capture: 1 includes this test's two IP
+ * packets in pcap_hex, 0 never returns packet bytes. No persistence or logging.
+ * Free with cn_json_free. Other flags or an internal failure return NULL. */
+char *cn_dns_lab_json(uint32_t mode, uint32_t capture);
+
 /* Worker only. Dedicated absolute private directory, 1..4096 UTF-8 bytes.
  * One status, init or fingerprint-checked revoke request (1..512 JSON bytes).
  * No trust installation or session control. Free with cn_json_free. */
@@ -358,6 +364,11 @@ int32_t cn_tun_recv_packet(CNTunHandle handle, uint8_t *out, size_t cap, size_t 
 int32_t cn_tun_set_mode(CNTunHandle handle, uint32_t mode);
 /* Same consent and reset semantics as cn_runtime_set_request_capture. */
 int32_t cn_tun_set_request_capture(CNTunHandle handle, uint32_t enabled);
+
+/* Separate explicit host grant. One live TUN only, JSON request 1..512 bytes.
+ * Status, start, stop, clear or export fixed TCP/UDP headers. Export contains
+ * private packet metadata. Never log it. Release with cn_json_free. */
+char *cn_tun_capture_json(CNTunHandle handle, const uint8_t *request, size_t len);
 /* Same consent semantics as cn_runtime_set_health_probes, for this TUN session. */
 int32_t cn_tun_set_health_probes(CNTunHandle handle, uint32_t enabled);
 int32_t cn_tun_select_group(CNTunHandle handle, const uint8_t *group_ptr, size_t group_len,

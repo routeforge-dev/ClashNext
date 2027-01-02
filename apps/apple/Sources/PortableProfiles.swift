@@ -177,7 +177,7 @@ struct PortableHatch: View {
 }
 
 struct PortableCapabilities: Equatable {
-    let modules, rewrite, scripts, mitm: Bool
+    let modules, rewrite, scripts: Bool
     @MainActor init(_ store: ClashNextStore) {
         // As on desktop, a disabled runtime feature must not hide its consent controls.
         modules = store.localModules != nil
@@ -187,26 +187,24 @@ struct PortableCapabilities: Equatable {
         #else
         scripts = false
         #endif
-        mitm = store.snapshot?.capabilities?.mitm == true
     }
-    var available: Bool { modules || rewrite || scripts || mitm }
-    var entry: WorkbenchSection? {
+    var entry: WorkbenchSection {
         if modules { return .modules }
         if rewrite { return .rewrite }
         if scripts { return .scripts }
-        return mitm ? .mitm : nil
+        return .mitm
     }
     func contains(_ section: WorkbenchSection) -> Bool {
         switch section {
         case .modules: modules
         case .rewrite: rewrite
         case .scripts: scripts
-        case .mitm: mitm
+        case .mitm: true // Review/revocation is local, even without a running proxy.
         default: false
         }
     }
     var summary: String {
-        [modules ? "模块" : nil, rewrite ? "改写" : nil, scripts ? "脚本" : nil, mitm ? "MITM" : nil]
+        [modules ? "模块" : nil, rewrite ? "改写" : nil, scripts ? "脚本" : nil, "证书"]
             .compactMap { $0 }.joined(separator: " / ")
     }
 }
@@ -236,10 +234,7 @@ struct PortableEnhance: View {
                 EndfieldCronSettingsPlane(isSettingsSelected: { store.selectedCompactTab == 5 })
             }
             #endif
-            if capabilities.mitm {
-                PortableSectionTitle(en: "MITM", title: "HTTPS 解密", section: .mitm)
-                LocalCertificatePlane()
-            }
+            LocalCertificatePlane()
         }
         .sheet(isPresented: $edit) { LocalModuleEditor(store: store).id(store.sessionRevision) }
     }

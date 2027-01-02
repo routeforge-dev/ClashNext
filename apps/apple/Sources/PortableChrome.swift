@@ -61,7 +61,8 @@ enum PortableIcon: String, Shape {
         case .dns: .dns
         case .nodes: .nodes
         case .subs: .subscriptions
-        case .settings, .tools: .settings
+        case .settings: .settings
+        case .tools: .test
         }
     }
 
@@ -283,7 +284,6 @@ struct PortableSegment<Value: Hashable>: View {
 struct PortableTabBar: View, Equatable {
     let store: ClashNextStore
     let selection: Int
-    let enhanced: Bool
     @Binding var policyPage: PortablePolicyPage
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var scheme
@@ -291,13 +291,12 @@ struct PortableTabBar: View, Equatable {
     // Keep a press mounted across traffic samples. Read current capabilities
     // on activation rather than capturing a former session's destination.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.store === rhs.store && lhs.selection == rhs.selection && lhs.enhanced == rhs.enhanced
+        lhs.store === rhs.store && lhs.selection == rhs.selection
     }
 
     private func select(_ index: Int) {
         if index == 5 {
-            guard let entry = PortableCapabilities(store).entry else { return }
-            store.selectedSection = entry
+            store.selectedSection = PortableCapabilities(store).entry
         } else {
             if index == 1 { policyPage = .groups }
             store.selectedCompactTab = index
@@ -324,14 +323,15 @@ struct PortableTabBar: View, Equatable {
             item(0, "首页", .home)
             item(1, "策略", .policies)
             item(2, "请求", .requests)
-            if enhanced { item(5, "增强", .enhance) }
+            item(5, "增强", .enhance)
+            item(4, "工具", .tools)
             item(3, "配置", .profiles)
         }
         .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 8)
     }
 
     private func item(_ index: Int, _ title: String, _ icon: PortableIcon) -> some View {
-        let selected = selection == index || (selection == 4 && index == 3)
+        let selected = selection == index
         let palette = InstrumentPalette(isDark: scheme == .dark)
         return Button { select(index) } label: {
             VStack(spacing: 4) {
@@ -415,13 +415,15 @@ struct PortableHeader: View {
                 case 2:
                     Text(store.snapshot.map { "\($0.counts.active_connections) 个活动连接" } ?? "活动连接未采样").font(InstrumentType.text(.footnote))
                 case 3:
-                    Button("工具与设置") { store.selectedSection = .advanced }
-                        .buttonStyle(PortablePillStyle(small: true)).accessibilityIdentifier("更多")
+                    Button("偏好设置") { store.selectedSection = .settings }
+                        .buttonStyle(PortablePillStyle(small: true)).accessibilityIdentifier("profile-settings")
                 case 4:
                     HStack(spacing: 4) {
                         tool(.settings, "设置", .settings)
-                        tool(.advanced, "工具", .tools)
-                        Button("返回配置") { store.selectedSection = .profiles }
+                        tool(.test, "测试与诊断", .tools)
+                        Button(store.selectedSection == .settings ? "返回配置" : "返回首页") {
+                            store.selectedSection = store.selectedSection == .settings ? .profiles : .overview
+                        }
                             .buttonStyle(PortablePillStyle(small: true)).keyboardShortcut(.cancelAction)
                             .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
                     }
@@ -449,7 +451,7 @@ struct PortableHeader: View {
         case 1: ("POLICIES", "策略", .policies)
         case 2: ("REQUESTS", "请求", .connections)
         case 3: ("PROFILES", "配置", .profiles)
-        case 4: ("TOOLS", "设置与工具", .settings)
+        case 4: store.selectedSection == .settings ? ("SETTINGS", "偏好设置", .settings) : ("TOOLS", "工具", .test)
         default: ("ENHANCE", "增强", .modules)
         }
     }

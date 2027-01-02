@@ -1,4 +1,8 @@
 use crate::tun_service::{peer_uid, read_frame, write_frame, QUERY_LIMIT, RELEASE, RELEASED, REPORT_LIMIT, SELECT_LIMIT, SETTINGS_LIMIT, SNAPSHOT_LIMIT, VERSION};
+use crate::tun_service::{HEADERS, HEADER_CAPABILITY, HEADER_REPLY_LIMIT, HEADER_REQUEST_LIMIT};
+use serde_json::Value;
+use std::sync::Weak;
+use zeroize::Zeroizing;
 use tokio::sync::oneshot;
 use cn_client::{RuntimeSnapshotV2, TakeoverMode};
 use cn_ir::model::RoutingMode;
@@ -20,9 +24,77 @@ pub fn installed() -> bool {
 
 pub enum Command {
     Capture(bool),
+    Headers(Weak<()>, HeaderOp, oneshot::Sender<Value>),
     Mode(RoutingMode),
     Select(String, String),
     Query(String, &'static str, oneshot::Sender<serde_json::Value>),
+}
+
+// In contrast to Capture (request summaries), this channel never contributes
+// to Inbox, snapshots or tray data. The UI owns the current recording lease.
+#[derive(serde::Serialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub(super) enum HeaderOp {
+    Status,
+    Start { revision: String, peer: std::net::IpAddr, port: u16, protocol: &'static str, direction: &'static str },
+    Stop { revision: String },
+    Clear { revision: String },
+    Export { revision: String },
+}
+
+#[derive(Default)]
+struct HeaderChannel {
+    supported: Option<bool>,
+    lease: Option<(Weak<()>, String)>,
+}
+
+impl HeaderChannel {
+    fn exchange(io: &mut UnixStream, op: &HeaderOp) -> io::Result<Value> {
+        let bytes = Zeroizing::new(serde_json::to_vec(op)?);
+        io.write_all(&[HEADERS])?;
+        write_frame(io, &bytes, HEADER_REQUEST_LIMIT)?;
+        let reply = Zeroizing::new(read_frame(io, HEADER_REPLY_LIMIT)?);
+        Ok(serde_json::from_slice(&reply)?)
+    }
+
+    fn reap(&mut self, io: &mut UnixStream) -> io::Result<()> {
+        // This check also runs between polls. It covers a cancelled Start whose
+        // reply arrived after the page was closed, even if the queue was full.
+        if self.lease.as_ref().is_some_and(|(owner, _)| owner.upgrade().is_none()) {
+            let (_, revision) = self.lease.take().unwrap();
+            let reply = Self::exchange(io, &HeaderOp::Clear { revision })?;
+            if !matches!(reply["status"].as_str(), Some("idle" | "conflict" | "unavailable")) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn request(&mut self, io: &mut UnixStream, owner: Weak<()>, op: HeaderOp) -> io::Result<Value> {
+        // Older CNT4 workers reject an unknown command by tearing down the
+        // adapter. Probe once with a harmless, backwards-compatible query.
+        if self.supported.is_none() && matches!(op, HeaderOp::Status) {
+            self.supported = Some(query(io, "", HEADER_CAPABILITY)?["tun_headers"] == true);
+        }
+        if self.supported != Some(true) || owner.upgrade().is_none() {
+            return Ok(serde_json::json!({"status":"unavailable"}));
+        }
+        if let HeaderOp::Stop { revision } | HeaderOp::Clear { revision } | HeaderOp::Export { revision } = &op {
+            if !self.lease.as_ref().is_some_and(|(token, id)| token.ptr_eq(&owner) && id == revision) {
+                return Ok(serde_json::json!({"status":"conflict"}));
+            }
+        }
+        let reply = Self::exchange(io, &op)?;
+        match reply["status"].as_str() {
+            Some("recording") if matches!(op, HeaderOp::Start { .. }) => {
+                let revision = reply["revision"].as_str().ok_or(io::ErrorKind::InvalidData)?;
+                self.lease = Some((owner, revision.to_owned()));
+            }
+            Some("idle" | "unavailable") => self.lease = None,
+            _ => (),
+        }
+        Ok(reply)
+    }
 }
 
 pub struct Sample {
@@ -179,6 +251,7 @@ impl Session {
                 write_frame(&mut io, &serde_json::to_vec(&(mode, &groups, mtu))?, SETTINGS_LIMIT)?;
                 let mut first = true;
                 let mut capture = None;
+                let mut headers = HeaderChannel::default();
                 let mut requested = None;
                 let mut selection = None;
                 loop {
@@ -207,7 +280,14 @@ impl Session {
                         let _ = reply.send(());
                         break;
                     }
+                    headers.reap(&mut io)?;
                     match command {
+                        Ok(Command::Headers(owner, op, reply)) => {
+                            if !reply.is_closed() {
+                                let _ = reply.send(headers.request(&mut io, owner, op)?);
+                            }
+                            io.write_all(b"S")?;
+                        }
                         Ok(Command::Capture(enabled)) => {
                             capture = Some(enabled);
                             io.write_all(if enabled { b"+" } else { b"-" })?;
@@ -278,6 +358,45 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn header_channel_reaps_an_abandoned_start_before_the_next_owner() {
+        let profile = crate::profile::parse("clash", b"rules: ['MATCH,REJECT']").unwrap();
+        let runtime = cn_dataplane::runtime::ProxyRuntime::from_profile(&profile).unwrap();
+        let _engine = cn_dataplane::tun::UserspaceTunEngine::start(runtime.clone(), 1500,
+            &tokio::runtime::Handle::current()).unwrap();
+        let (mut client, mut worker) = UnixStream::pair().unwrap();
+        worker.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        // Drive the actual framed worker query handler without a system adapter.
+        let service = tokio::task::spawn_blocking(move || {
+            for expected in [b'Q', HEADERS, HEADERS, HEADERS, HEADERS] {
+                let mut command = [0];
+                worker.read_exact(&mut command).unwrap();
+                assert_eq!(command, [expected]);
+                let done = crate::tun_service::start_query(worker.try_clone().unwrap(), runtime.clone(), command[0]);
+                done.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+            }
+        });
+        let mut channel = HeaderChannel::default();
+        let owner = Arc::new(());
+        let other = Arc::new(());
+        let status = channel.request(&mut client, Arc::downgrade(&owner), HeaderOp::Status).unwrap();
+        assert!(status["status"] == "idle");
+        let active = channel.request(&mut client, Arc::downgrade(&owner), HeaderOp::Start {
+            revision: status["revision"].as_str().unwrap().to_owned(), peer: std::net::Ipv6Addr::LOCALHOST.into(),
+            port: 65535, protocol: "tcp", direction: "both",
+        }).unwrap();
+        assert!(active["status"] == "recording");
+        let denied = channel.request(&mut client, Arc::downgrade(&other), HeaderOp::Stop {
+            revision: active["revision"].as_str().unwrap().to_owned(),
+        }).unwrap();
+        assert!(denied["status"] == "conflict");
+        drop(owner);
+        channel.reap(&mut client).unwrap();
+        let next = channel.request(&mut client, Arc::downgrade(&other), HeaderOp::Status).unwrap();
+        assert!(next["status"] == "idle" && next["revision"] != active["revision"]);
+        service.await.unwrap();
+    }
 
     #[tokio::test]
     async fn retiring_during_handshake_ignores_late_readiness_and_queued_commands() {

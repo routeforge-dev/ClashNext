@@ -641,6 +641,71 @@
               </StackPanel>
             </Border>
           </Grid>
+          <StackPanel x:Name="TestPage" Visibility="Collapsed" Spacing="12">
+            <Border Style="{StaticResource Module}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// LOCAL TEST" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource DiagnosticsInk}"/>
+                <TextBlock Text="离线自测" Style="{StaticResource Section}"/>
+                <TextBlock Text="在独立引擎中比较 Redir-Host 和 Fake-IP。不联网，不采集流量，不改变当前连接。" Style="{StaticResource Reading}"/>
+                <Button x:Name="DnsLabEntry" Content="DNS 自测…" Style="{StaticResource PrimaryButton}" Click="OpenDnsLab"/>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Module}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// SESSION TESTS" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource DiagnosticsInk}"/>
+                <TextBlock Text="当前连接" Style="{StaticResource Section}"/>
+                <TextBlock Text="连接后可实测组内节点，或输入目标检查匹配的规则与出口路径。进入页面不会自动发起测速。" Style="{StaticResource Reading}"/>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button x:Name="TestSpeedEntry" Content="节点测速" Tag="speed" Click="Jump" Style="{StaticResource CutButton}"/>
+                  <Button x:Name="TestTraceEntry" Content="路由与路径" Tag="trace" Click="Jump" Style="{StaticResource CutButton}"/>
+                </StackPanel>
+                <Button Content="检查策略组" Tag="policies" Click="Jump" Style="{StaticResource CutButton}"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+          <StackPanel x:Name="TunCapturePage" Visibility="Collapsed" Spacing="12">
+            <Border Style="{StaticResource Module}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// TUN HEADERS" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource TraceInk}"/>
+                <TextBlock Text="当前 TUN 抓包" Style="{StaticResource Section}"/>
+                <TextBlock Text="仅限本机已授权的 TUN 连接与一个对端。只保留 IP 和 TCP / UDP 固定包头，含双方 IP 与端口，不含正文，不解密 HTTPS。" Style="{StaticResource Reading}"/>
+                <TextBlock Text="最多 60 秒或 256 包，先到即停。切换页面或收起到托盘会清除本页抓包。" Style="{StaticResource Caption}"/>
+                <TextBlock x:Name="TunCaptureStatus" Style="{StaticResource Reading}" AutomationProperties.LiveSetting="Polite"/>
+                <Button x:Name="TunCaptureRefresh" Content="读取状态" Tag="status" Click="TunCaptureClick" Style="{StaticResource CutButton}"/>
+                <StackPanel x:Name="TunCaptureForm" Spacing="8" MaxWidth="620" HorizontalAlignment="Stretch" Visibility="Collapsed">
+                  <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="104"/></Grid.ColumnDefinitions>
+                    <PasswordBox x:Name="TunCapturePeer" Header="对端 IP" PlaceholderText="IPv4 或 IPv6" PasswordRevealMode="Peek" CornerRadius="0"/>
+                    <PasswordBox x:Name="TunCapturePort" Grid.Column="1" Header="对端端口" PlaceholderText="1–65535" PasswordRevealMode="Peek" CornerRadius="0"/>
+                  </Grid>
+                  <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                    <ComboBox x:Name="TunCaptureProtocol" Header="协议" SelectedIndex="0" CornerRadius="0" HorizontalAlignment="Stretch">
+                      <ComboBoxItem Content="TCP" Tag="tcp"/><ComboBoxItem Content="UDP" Tag="udp"/>
+                    </ComboBox>
+                    <ComboBox x:Name="TunCaptureDirection" Grid.Column="1" Header="方向" SelectedIndex="0" CornerRadius="0" HorizontalAlignment="Stretch">
+                      <ComboBoxItem Content="出站 / 主机到引擎" Tag="out"/><ComboBoxItem Content="入站 / 引擎到主机" Tag="in"/><ComboBoxItem Content="双向" Tag="both"/>
+                    </ComboBox>
+                  </Grid>
+                  <Button x:Name="TunCaptureStart" Content="开始抓包…" Tag="start" Click="TunCaptureClick" Style="{StaticResource PrimaryButton}"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button x:Name="TunCaptureStop" Content="停止抓包" Tag="stop" Click="TunCaptureClick" Style="{StaticResource PrimaryButton}" Visibility="Collapsed"/>
+                  <Button x:Name="TunCaptureExport" Content="另存 PCAP…" Tag="export" Click="TunCaptureClick" Style="{StaticResource PrimaryButton}" Visibility="Collapsed"/>
+                  <Button x:Name="TunCaptureClear" Content="清除抓包" Tag="clear" Click="TunCaptureClick" Style="{StaticResource CutButton}" Visibility="Collapsed"/>
+                </StackPanel>
+                <TextBlock x:Name="TunCaptureReceipt" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Module}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// ISOLATED SAMPLE" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource TraceInk}"/>
+                <TextBlock Text="隔离样例" Style="{StaticResource Section}"/>
+                <TextBlock Text="无需连接。单独生成一对 DNS 请求与响应，演示 PCAP 保存。不是当前 TUN 流量。" Style="{StaticResource Reading}"/>
+                <Button x:Name="SampleCaptureEntry" Content="抓取隔离样例…" Style="{StaticResource CutButton}" Click="OpenDnsLab"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
           <Grid x:Name="Advanced" Visibility="Collapsed" ColumnSpacing="16" RowSpacing="12">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -759,6 +824,40 @@
                 <Button Content="本机覆写" Tag="local" Click="SettingsSection" Style="{StaticResource CutButton}"/>
               </StackPanel>
               <Button Content="×" AutomationProperties.Name="返回总览" Tag="overview" Click="Jump" HorizontalAlignment="Right"/>
+            </Grid>
+            <Grid ColumnSpacing="16" RowSpacing="8">
+              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <Border x:Name="BasicFeatures" Style="{StaticResource Record}">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="// BASIC" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource PoliciesInk}"/>
+                  <TextBlock x:Name="BasicTitle" Text="普通功能" Style="{StaticResource Section}" Foreground="{ThemeResource PoliciesInk}"/>
+                  <TextBlock Text="规则、全局、直连决定流量怎么走，不会开启接管或切换 DNS。" Style="{StaticResource Caption}"/>
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button Content="配置文件" Tag="profiles" Click="Jump" Style="{StaticResource CutButton}"/>
+                    <Button Content="订阅" Tag="subscriptions" Click="Jump" Style="{StaticResource CutButton}"/>
+                    <Button Content="节点" Tag="nodes" Click="Jump" Style="{StaticResource CutButton}"/>
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button x:Name="RoutingEntry" Content="路由模式与策略" Tag="policies" Click="Jump" Style="{StaticResource CutButton}"/>
+                    <Button Content="规则" Tag="rules" Click="Jump" Style="{StaticResource CutButton}"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+              <Border x:Name="EnhancedFeatures" Style="{StaticResource Record}">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="// ENHANCED" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource DiagnosticsInk}"/>
+                  <TextBlock x:Name="EnhancedTitle" Text="增强功能" Style="{StaticResource Section}" Foreground="{ThemeResource DiagnosticsInk}"/>
+                  <TextBlock Text="TUN 决定接管范围。增强 DNS 单独设置：Fake-IP 分配映射地址，Redir-Host 返回解析地址。" Style="{StaticResource Caption}"/>
+                  <Button Content="{Binding Content, ElementName=QuickTun}" IsEnabled="{Binding IsEnabled, ElementName=QuickTun}"
+                          Style="{StaticResource CutButton}" Click="ToggleTun"/>
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button Content="增强 DNS" Tag="local" Click="SettingsSection" Style="{StaticResource CutButton}"/>
+                    <Button Content="TUN 与嗅探" Tag="overrides" Click="SettingsSection" Style="{StaticResource CutButton}"/>
+                  </StackPanel>
+                  <Button x:Name="DnsStatusEntry" Content="DNS 状态与查询" Tag="dns" Click="Jump" Style="{StaticResource CutButton}"/>
+                </StackPanel>
+              </Border>
             </Grid>
             <Border x:Name="AppearancePanel" Style="{StaticResource Module}">
               <StackPanel Spacing="10">

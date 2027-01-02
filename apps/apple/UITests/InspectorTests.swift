@@ -116,6 +116,25 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testIsolatedDNSModesConsentAndClearWithoutProfile() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-client.takeover", "localPort", "--temporary-subscriptions-test"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["home-import-profile"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["toggle-local-runtime"].firstMatch.isEnabled)
+        try selectTab("策略", in: app)
+        try tapEnabled("policy-DNS", in: app)
+        try exerciseDNSLab(in: app) { name in capture("DNS-lab-" + name, app: app) }
+        try selectTab("首页", in: app)
+        XCTAssertTrue(app.buttons["home-import-profile"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["toggle-local-runtime"].firstMatch.isEnabled)
+        print("CN_IOS_DNS_LAB_OFFLINE_GROUPS_REDIR_FAKE_CAPTURE_CLEAR_OK")
+    }
+
+    @MainActor
     func testRequestCaptureRequiresExplicitConfirmationAndClearsFilters() throws {
         let initialOrientation = XCUIDevice.shared.orientation
         XCUIDevice.shared.orientation = .portrait
@@ -447,15 +466,15 @@ final class InspectorTests: XCTestCase {
         try selectTab("首页", in: app)
         try selectTab("请求", in: app)
         XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))
-        try selectTab("配置", in: app)
         let tools = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@ AND enabled == true",
-            "更多", "工具与设置")).firstMatch
+            "工具", "工具")).firstMatch
         guard readyForTouch(tools, in: app) else {
-            capture("Profile-tools-unavailable", app: app)
-            return XCTFail("No interactive tools button in the compact profile header")
+            capture("Tools-unavailable", app: app)
+            return XCTFail("No interactive tools tab")
         }
         tools.tap()
-        let back = app.buttons["返回配置"].firstMatch
+        try tapEnabled("test-trace", in: app)
+        let back = app.buttons["返回首页"].firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 10))
         XCTAssertTrue(app.frame.contains(back.frame) && back.isHittable)
         XCTAssertGreaterThanOrEqual(back.frame.height, minimumTouchExtent)
@@ -528,12 +547,18 @@ final class InspectorTests: XCTestCase {
             XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
             XCTAssertEqual(ruleSummary.label, observedRule)
             XCUIDevice.shared.orientation = .portrait
-            XCTAssertTrue(app.buttons["返回配置"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["返回首页"].firstMatch.waitForExistence(timeout: 10))
             XCTAssertFalse(readout.exists)
             XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
             XCTAssertEqual(ruleSummary.label, observedRule)
         }
 
+        // Trace and resolver controls are separate destinations. Navigate as a user would.
+        XCTAssertFalse(app.buttons["dns-kind-reverse"].exists)
+        try selectTab("策略", in: app)
+        try tapEnabled("policy-DNS", in: app)
+        let dnsTab = app.buttons["policy-DNS"].firstMatch
+        XCTAssertTrue(dnsTab.isSelected)
         // 6. The live Fake-IP pool has no entry for this address. Changing type clears the result.
         let reverse = app.buttons["dns-kind-reverse"].firstMatch
         let name = app.textFields["dns-query-name"].firstMatch
@@ -542,7 +567,7 @@ final class InspectorTests: XCTestCase {
         }
         // XCTest's automatic scroll can leave the last button against the tab
         // strip and consume its tap. Reveal the whole row and field together.
-        let top = back.frame.maxY + 12
+        let top = dnsTab.frame.maxY + 12
         let bottom = app.buttons["配置"].firstMatch.frame.minY - 12
         let height = bottom - top
         let origin = app.coordinate(withNormalizedOffset: .zero)
@@ -557,7 +582,7 @@ final class InspectorTests: XCTestCase {
         guard reverse.frame.minY >= top, name.frame.maxY <= bottom,
               readyForTouch(reverse, in: app), readyForTouch(name, in: app) else {
             capture("DNS-target-clipped", app: app)
-            return XCTFail("Reverse selection or input is outside the tools viewport")
+            return XCTFail("Reverse selection or input is outside the DNS viewport")
         }
         reverse.tap()
         guard reverse.isSelected, !app.buttons["dns-kind-A"].firstMatch.isSelected,
@@ -586,7 +611,7 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(status.waitForNonExistence(timeout: 5))
         print("CN_DNS_REVERSE_SINGLE_TOUCH_POOL_AND_CLEAR_OK")
 
-        // 7. Verify Policy Groups plane renders live groups from Contract v2 snapshot.
+        // 7. Verify the groups reached from the resolver within the policy pane.
         try selectTab("策略", in: app)
         XCTAssertTrue(app.staticTexts["节点选择"].firstMatch.waitForExistence(timeout: 10))
     }
@@ -984,8 +1009,7 @@ final class InspectorTests: XCTestCase {
         capture("Portable-reconnected", app: app)
         print("CN_SWITCH_GEOMETRY_SINGLE_DISCONNECT_RECONNECT_OK")
 
-        try selectTab("配置", in: app)
-        try tapEnabled("更多", in: app)
+        try selectTab("工具", in: app)
         try tapEnabled("phone-tool-诊断", in: app)
         let state = app.staticTexts["kernel-block-state"].firstMatch
         let scope = app.staticTexts["kernel-block-scope"].firstMatch
@@ -1250,8 +1274,7 @@ final class InspectorTests: XCTestCase {
         if app.frame.width >= 900 {
             try selectTab("MITM", in: app)
         } else {
-            try selectTab("配置", in: app)
-            try tapEnabled("更多", in: app)
+            try selectTab("增强", in: app)
         }
         // This identifier exists only for the simulator's unique temporary vault.
         XCTAssertFalse(app.buttons["local-ca-create"].exists)
@@ -1316,7 +1339,7 @@ final class InspectorTests: XCTestCase {
         let counts = app.staticTexts["profile-counts-summary"].firstMatch
         XCTAssertTrue(counts.waitForExistence(timeout: 10))
         let before = counts.label
-        try tapEnabled("更多", in: app)
+        try tapEnabled("profile-settings", in: app)
         for id in ["backup-create", "backup-restore"] {
             let button = app.buttons[id].firstMatch
             XCTAssertTrue(button.waitForExistence(timeout: 10))
@@ -1476,8 +1499,9 @@ final class InspectorTests: XCTestCase {
                 try selectTab("设置", in: app)
             } else {
                 try selectTab("配置", in: app)
-                try tapEnabled("更多", in: app)
+                try tapEnabled("profile-settings", in: app)
             }
+            try tapEnabled("network-open-overrides", in: app)
             try tapEnabled("runtime-overrides", in: app)
             XCTAssertTrue(app.textFields["override-mixed-port"].firstMatch.waitForExistence(timeout: 10))
         }

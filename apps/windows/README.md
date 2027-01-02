@@ -24,7 +24,19 @@ In **连接 → 请求摘要**, choose **本次开启** and confirm to observe n
 
 In **高级功能 → DNS 查询与 Fake-IP 池**, select **下次连接时启用配置中的 DNS 监听（仅回环）** before connecting to use profile DNS with the local proxy. This opens the profile’s loopback UDP/TCP DNS listener for that session only; it does not change Windows DNS settings. The profile must enable DNS and its listen port must be available. Wintun uses its own resolver without this listener. Without a resolver the connected client reports DNS unavailable, separately from a stopped runtime.
 
-Query **A** or **AAAA** for real addresses under the current DNS policy. **Fake-IP 反查** only looks up an existing mapping in this session, not a PTR record. Diagnostics never allocate Fake-IPs, contact a user-supplied resolver or fall back to Windows DNS.
+Query **A** or **AAAA** for real addresses under the current DNS policy. **Fake-IP 反查** only looks up an existing mapping in this session, not a PTR record. These live queries never allocate Fake-IPs, contact a user-supplied resolver or fall back to Windows DNS.
+
+In **设置**, **普通功能 → 路由模式与策略** controls how traffic is routed. **增强功能** separates TUN takeover from **增强 DNS**: Fake-IP allocates a mapped address, while Redir-Host returns the resolved address. Switching route mode does not grant takeover or change DNS.
+
+The main navigation and tray’s **打开页面** group pages by task: **连接与观测**, **路由**, **配置与订阅**, **网络增强**, **工具** and **偏好**. **测试**, **抓包** and **诊断** are separate destinations. Selecting a page never starts a test, capture or TUN session.
+
+In **测试 → DNS 自测**, choose Redir-Host or Fake-IP and press **开始测试**. This runs a local DNS exchange in isolation without a connection, capture or settings change. It does not check the actual exit. For a connected session use **节点测速**, **路由与路径** or **检查策略组** to open the corresponding live tools.
+
+**抓包 → 当前 TUN 抓包** requires an already authorized local Wintun session. A local Mixed proxy or system proxy alone is not enough. Press **读取状态**, enter a single numeric peer IP and port (1–65535), choose TCP or UDP and the direction (out: host to engine; in: return path; or both). Select **开始抓包…** and confirm only for traffic you control and are authorized to record. Sampling stops after 60 seconds or 256 packets, whichever comes first. Unsupported headers and contended samples may be skipped. The capture contains sensitive IP addresses and ports, fixed IP and transport headers and original packet lengths, not payloads or decrypted HTTPS.
+
+Press **停止抓包** to finish early. If there are packets, **另存 PCAP…** creates `ClashNext-TUN.pcap` in a private local NTFS or ReFS directory you choose and refuses to overwrite. **清除抓包**, leaving the page, hiding to the tray or disconnecting discards this page’s in-memory recording, not saved files. If a change or failure interrupts a command, read the status again and clear any remaining recording before starting another. A different recording cannot inherit export permission.
+
+**抓包 → 抓取隔离样例…** works offline. Select a mode, authorize just the isolated DNS request and response and press **抓取样例**. This is not a sample of current traffic. **导出 PCAP…** writes a new file only. Changing mode, clearing or closing discards the in-memory sample and its authorization.
 
 **临时切换** in the policy view, bottom bar and tray changes only the current session. Choose **保存并应用** in the policy view or **保存当前模式** in either shortcut to keep the mode for future connections across profiles. The saved preference and running mode are shown separately. While disconnected, **保存模式** takes effect on the next connection and **恢复跟随订阅** removes only the mode preference. None of these actions edits the subscription or grants system proxy or TUN access.
 
