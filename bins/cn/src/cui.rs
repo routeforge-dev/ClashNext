@@ -7,7 +7,7 @@ pub(crate) const NON_TTY_CUI_HINT: &str =
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct CuiArgs {
-    /// Open offline node-list conversion without a controller (F9 when connected).
+    /// Open offline node, template and full-profile tools (F9 when connected).
     #[arg(long, conflicts_with_all = ["control", "http_controller", "secret", "group", "json"])]
     pub convert: bool,
     /// Open offline tests without capture (F11; connected sessions also offer latency and routing tests).

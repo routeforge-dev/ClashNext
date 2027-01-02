@@ -7,7 +7,7 @@ pub(crate) const NON_TTY_TUI_HINT: &str =
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct TuiArgs {
-    /// Open offline node-list conversion without a controller (F9 when connected).
+    /// Open offline node, template and full-profile tools (F9 when connected).
     #[arg(long, conflicts_with_all = ["control", "http_controller", "secret"])]
     pub convert: bool,
     /// Open offline tests without capture (F11; connected sessions also offer latency and routing tests).
@@ -2310,8 +2310,8 @@ mod imp {
                 TuiPane::Traffic => " w 今日/近7天  b 策略/节点/出口  PgUp/PgDn 翻页  Esc 返回",
                 TuiPane::Advanced => " Ctrl+E 网络增强  F10 DNS 缓存  PgUp/PgDn 翻页  Home 首屏",
                 TuiPane::Requests => " r 清除规则  PgUp/PgDn 翻页  Home 首屏  Esc 返回",
-                TuiPane::Config if state.snapshot.capabilities.requests => " F9 节点转换  j/k 规则  p 查看请求  Enter 活动连接  Home/End 首尾",
-                TuiPane::Config => " F9 节点转换  j/k 选择规则  Enter 查看活动连接  Home/End 首尾",
+                TuiPane::Config if state.snapshot.capabilities.requests => " F9 转换工具  j/k 规则  p 查看请求  Enter 活动连接  Home/End 首尾",
+                TuiPane::Config => " F9 转换工具  j/k 选择规则  Enter 查看活动连接  Home/End 首尾",
                 TuiPane::Groups => " F12 节点筛选  j/k 移动  l/Enter 节点  t 探测组",
                 TuiPane::Nodes => " F12 筛选  h 返回  j/k 移动  Enter 切换  t 探测  F8 保存选组",
                 TuiPane::Connections => " / 筛选  r 清除规则  j/k 移动  s 排序  t/Enter 追踪  x 关闭",
