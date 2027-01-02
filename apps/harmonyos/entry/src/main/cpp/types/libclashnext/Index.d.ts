@@ -43,8 +43,8 @@ export const start: (tunFd: number) => void;
 export const snapshot: () => string;
 /** Live TUN only. Acceptance is not state; read capabilities.requests from the next snapshot. */
 export const setRequestCapture: (enabled: boolean) => boolean;
-/** Current running TUN only. Read capabilities.health_probes after the switch. */
-export const setHealthProbes: (enabled: boolean) => boolean;
+/** Taskpool only. Versioned controls over the running VPN's private socket. */
+export const tunNetwork: (cache: string, session: string, request: ArrayBuffer) => string;
 export const stop: () => void;
 export const selectGroup: (group: string, member: string) => boolean;
 export const traceConnection: (id: number) => string;

@@ -11,7 +11,9 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { BackupDocuments, PreferenceDocuments } from '../entry/src/main/ets/BackupDocuments.ts';
 import { guardStatus, kernelGuard } from '../entry/src/main/ets/ConnectionState.ts';
-import { DnsSettings, preferenceSelection, PreferenceState } from '../entry/src/main/ets/DnsSettings.ts';
+import { DnsSettings, dnsReading, dnsSummary, sniffSummary, preferenceSelection, PreferenceState } from '../entry/src/main/ets/DnsSettings.ts';
+import { NetworkReview, guardOperation } from '../entry/src/main/ets/NetworkControls.ts';
+import { ProbeConsent, probeState, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
 import { DnsLab } from '../entry/src/main/ets/DnsLab.ts';
 import { headerFile, TunCapture, verifyCaptureLease } from '../entry/src/main/ets/TunCapture.ts';
 import { ProfileSession } from '../entry/src/main/ets/SourceEdit.ts';
@@ -329,7 +331,7 @@ test('CN37-DEF-39-HARMONYOS host: cancel, stale picker, bad capture and failure 
 
 // The application pump receives an ordinary, private AF_UNIX stream instead
 // of a privileged device. The separate control socket and Rust engine are real.
-async function packetChannel(t) {
+async function packetChannel(t, source) {
   const { dir, fd } = nodeFolder(t);
   const path = join(dir, 'frames');
   const server = createServer({ pauseOnConnect: true });
@@ -339,7 +341,7 @@ async function packetChannel(t) {
   const host = createConnection(path);
   const [device] = await ready;
   const id = randomUUID();
-  const profile = bytes("mode: rule\ndns: {enable: true, nameserver: ['192.0.2.53']}\nrules: ['MATCH,REJECT']\n");
+  const profile = source ?? bytes("mode: rule\ndns: {enable: true, nameserver: ['192.0.2.53']}\nrules: ['MATCH,REJECT']\n");
   const open = session => {
     core.prepare(profile, bytes('{}'), 1500);
     assert.equal(core.bindTunCapture(dir, session), false);
@@ -383,6 +385,127 @@ function frame() {
   packet.writeUInt16BE(65535 - checksum, 10);
   return packet;
 }
+
+test('CN55-56-76-HARMONYOS host: private TUN guard review, conflict, DNS and sniffer readback', async t => {
+  const profile = bytes("mode: rule\nsniffer: {enable: true}\ndns: {enable: true, enhanced-mode: fake-ip, nameserver: ['127.0.0.1:5353']}\nrules: ['MATCH,REJECT']\n");
+  const { id, dir, call, command } = await packetChannel(t, profile);
+  const request = async (session, text) => core.tunNetwork(dir, session, bytes(text));
+  const live = () => JSON.parse(core.snapshot()).takeover;
+  const sample = live();
+  assert.equal(dnsReading(sample.dns_enabled, sample.dns_mode), 'Fake-IP');
+  assert.equal(sample.sniff_enabled, true);
+  const inherited = new DnsSettings();
+  const preview = settings => settings.preview(profile, bytes, (data, options) => core.settingsProfile(data, options));
+  assert.match(dnsSummary('Fake-IP', inherited, preview(inherited)), /解析模式跟随配置.*\n下次连接：Fake-IP$/);
+  const changed = inherited.withAdvanced('dns.enhanced-mode', 'redir-host').withOverride('sniffer.enable', 'false');
+  const saved = preview(changed);
+  assert.match(dnsSummary('Fake-IP', changed, saved), /已保存 Redir-Host.*\n下次连接：Redir-Host.*待重启/);
+  assert.match(sniffSummary(sample.sniff_enabled, changed, saved), /已保存关闭.*下次连接：关.*待重启/);
+  assert.equal(live().dns_mode, 'fake-ip');
+  const wrongService = new NetworkReview(id, 'arm', call, Date.now);
+  assert.equal(await wrongService.begin(), false);
+  const review = () => new NetworkReview(id, guardOperation(kernelGuard(live())), request, Date.now);
+  const stale = review();
+  assert.ok(await stale.begin());
+  let clock = 1;
+  const expired = new NetworkReview(id, 'arm', request, () => clock);
+  assert.ok(await expired.begin());
+  clock += 30001;
+  assert.equal(await expired.confirm(id), false);
+  assert.equal(expired.guard, 'off');
+  const cancelled = review();
+  assert.ok(await cancelled.begin());
+  cancelled.cancel();
+  assert.equal(await cancelled.confirm(id), false);
+  assert.equal(kernelGuard(live()), 'off');
+  const arm = review();
+  assert.ok(await arm.begin() && await arm.confirm(id));
+  assert.equal(kernelGuard(live()), 'armed');
+  const disarm = review();
+  assert.ok(await disarm.begin() && await disarm.confirm(id));
+  assert.equal(await stale.confirm(id), false);
+  assert.equal(stale.guard, 'off');
+  assert.equal(kernelGuard(live()), 'off');
+  const ineligible = new NetworkReview(id, START_PROBES, request, Date.now);
+  assert.ok(await ineligible.begin());
+  assert.equal(await ineligible.confirm(id), false);
+  assert.equal(ineligible.probes, false);
+  assert.equal(command(status).status, 'idle');
+  const current = JSON.parse(await request(id, JSON.stringify(status)));
+  assert.ok(!core.snapshot().includes(current.revision));
+  assert.deepEqual(readdirSync(dir).sort(), ['.tun-control', 'frames']);
+});
+
+test('CN55-56-76-HARMONYOS host: loopback automatic groups, revoke in-flight dial, no grant after reconnect', async t => {
+  const listener = createServer();
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const peers = new Set();
+  listener.on('connection', socket => {
+    peers.add(socket);
+    socket.once('close', () => peers.delete(socket));
+  });
+  t.after(() => { listener.close(); for (const peer of peers) peer.destroy(); });
+  const port = listener.address().port;
+  const source = bytes(`proxies:
+  - {name: leaf, type: socks5, server: 127.0.0.1, port: ${port}}
+proxy-groups:
+  - {name: auto, type: url-test, proxies: [leaf], url: 'http://127.0.0.1:${port}/check', interval: 60}
+dns: {enable: true, enhanced-mode: redir-host, nameserver: ['127.0.0.1:5353']}
+rules: ['MATCH,auto']
+`);
+  const { id, dir, open } = await packetChannel(t, source);
+  const channel = async (session, raw) => core.tunNetwork(dir, session, bytes(raw));
+  const snapshot = () => JSON.parse(core.snapshot());
+  const enabled = () => {
+    const sample = snapshot();
+    return probeState(sample.schema_version, sample.capabilities);
+  };
+  const probes = new ProbeConsent();
+  probes.observe(id, enabled(), snapshot().groups.auto.kind === 'url-test');
+  assert.equal(snapshot().takeover.dns_mode, 'redir-host');
+  assert.equal(probes.enabled, false);
+  const stale = new NetworkReview(id, START_PROBES, channel, Date.now);
+  assert.ok(await stale.begin());
+  for (const operation of ['arm', 'disarm']) {
+    const change = new NetworkReview(id, operation, channel, Date.now);
+    assert.ok(await change.begin() && await change.confirm(id));
+  }
+  assert.equal(await stale.confirm(id), false);
+  assert.equal(stale.probes, false);
+  assert.equal(enabled(), false);
+  const start = new NetworkReview(id, START_PROBES, channel, Date.now);
+  assert.ok(await start.begin());
+  const grant = probes.begin();
+  assert.ok(grant && probes.confirm(grant));
+  const connected = once(listener, 'connection', { signal: AbortSignal.timeout(3000) });
+  probes.submitted(START_PROBES);
+  const accepted = await start.confirm(id);
+  probes.observe(id, enabled(), true);
+  probes.completed(accepted);
+  assert.ok(accepted && !probes.message && probes.enabled && start.probes);
+  assert.equal(await start.confirm(id), false);
+  const [peer] = await connected;
+  const [greeting] = await once(peer, 'data', { signal: AbortSignal.timeout(3000) });
+  assert.equal(greeting[0], 5);
+  const closed = once(peer, 'close', { signal: AbortSignal.timeout(3000) });
+  const stop = new NetworkReview(id, STOP_PROBES, channel, Date.now);
+  assert.ok(await stop.begin() && await stop.confirm(id));
+  assert.equal(enabled(), false);
+  await closed;
+  const again = new NetworkReview(id, START_PROBES, channel, Date.now);
+  assert.ok(await again.begin() && await again.confirm(id));
+  const abandoned = new NetworkReview(id, 'arm', channel, Date.now);
+  assert.ok(await abandoned.begin());
+  core.stop();
+  await assert.rejects(channel(id, JSON.stringify(status)), /No current TUN channel/);
+  const other = randomUUID();
+  open(other);
+  assert.equal(await abandoned.confirm(other), false);
+  await assert.rejects(channel(id, JSON.stringify(status)), /No current TUN channel/);
+  assert.equal(enabled(), false);
+  assert.equal(kernelGuard(snapshot().takeover), 'off');
+});
 
 test('CN37-F-HARMONYOS host N-API: private current TUN, consent, RAW headers, exclusive save and revoke', async t => {
   const { id, dir, fd, host, call, command, open } = await packetChannel(t);
