@@ -88,7 +88,7 @@ pub(crate) enum Action {
 pub(crate) enum RenderKind { Nodes, Artifact, Profile }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
-pub(crate) enum ListSource { UriList, Clash, SurgeList, Singbox, Auto }
+pub(crate) enum ListSource { UriList, Clash, SurgeList, Singbox, Auto, Qx, Loon }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum ListTarget {
@@ -174,6 +174,8 @@ impl ListJob {
             ListSource::SurgeList => Source::Fixed(Format::SurgeList),
             ListSource::Singbox => Source::Fixed(Format::SingBox),
             ListSource::Auto => Source::Auto,
+            ListSource::Qx => Source::Qx,
+            ListSource::Loon => Source::Loon,
         };
         let target = self.to.target();
         let mut conversion = Conversion::new(self.filter.as_deref(), self.exclude.as_deref(), self.deduplicate)
@@ -182,7 +184,7 @@ impl ListJob {
             let bytes = crate::sync_cli::read_document(path, conversion.remaining_bytes() as u64)?;
             let text = std::str::from_utf8(&bytes).map_err(|_| "node list is not UTF-8")?;
             if let Some(ctx) = review.as_deref_mut() { field(ctx, &bytes); }
-            conversion = conversion.add(from.resolve(text), text).map_err(|e| e.to_string())?;
+            conversion = conversion.add_source(from, text).map_err(|e| e.to_string())?;
         }
         let recipe = if let Some(path) = &self.recipe {
             let bytes = crate::sync_cli::read_document(path, 65536)?;

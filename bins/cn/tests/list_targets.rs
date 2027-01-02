@@ -45,6 +45,54 @@ fn target_matrix_preserves_authentication_and_distinguishes_containers() {
 }
 
 #[test]
+fn shadowsocks_is_checked_in_each_consumer_and_auto_detects_mixed_source_files() {
+    let qx = "shadowsocks=one.test:8443,method=aes-128-gcm,password=fixture,tag=A";
+    let loon = "B=https,web.test,443,reader,\"private\"\nC=shadowsocks,two.test,443,chacha20-ietf-poly1305,\"credential\"";
+    for target in ["qx", "loon", "surfboard", "stash", "shadowrocket", "egern", "uri-list"] {
+        let raw = serde_json::to_vec(&json!({"from":"auto","to":target,"inputs":[qx,loon]})).unwrap();
+        let preview = cn_client::node_list::request(&raw, None);
+        assert_eq!(preview["nodes"], 3, "{target}");
+        assert!(preview.get("document").is_none());
+        let reply = cn_client::node_list::request(&raw, preview["revision"].as_str());
+        let rendered = reply["document"].as_str().unwrap();
+        match target {
+            "qx" => assert!(rendered.starts_with(qx)),
+            "loon" => assert!(rendered.contains(loon)),
+            "egern" => assert!(rendered.contains("shadowsocks:") && rendered.contains("method: chacha20-poly1305")),
+            "surfboard" => assert!(rendered.contains("encrypt-method=aes-128-gcm,password=\"fixture\"")),
+            "uri-list" => {
+                let nodes = cn_ir::subscription::import_subscription(rendered).unwrap();
+                assert!(nodes[1].tls.as_ref().unwrap().enabled);
+                assert!(matches!(&nodes[2].settings, cn_ir::model::OutboundSettings::Shadowsocks { password, .. } if password == "credential"));
+            }
+            _ => assert!(rendered.contains("cipher: aes-128-gcm") && rendered.contains("password: credential")),
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("input.txt");
+    for (format, line) in [("qx",qx),("loon",loon)] {
+        fs::write(&src, line).unwrap();
+        let reply = Command::new(env!("CARGO_BIN_EXE_cn")).args(["sub","convert","--from",format,"--to","clash","--preview","--input"])
+            .arg(&src).output().unwrap();
+        assert!(reply.status.success());
+        assert!(!String::from_utf8_lossy(&reply.stdout).contains("fixture"));
+    }
+}
+
+#[test]
+fn dialect_conflicts_deny_whole_input_without_disclosing_bad_line() {
+    for (format, bad) in [("qx", "http=secret.test:443,over-tls=true,tag=A"),
+        ("qx", "socks5=secret.test:1080,tag=A,tag=B"),
+        ("qx", "shadowsocks=secret.test:99,method=aes-128-gcm,password=x,tag=A,obfs=unknown"),
+        ("loon", "A=shadowsocks,secret.test,443,aes-256-gcm,\"x\",unknown=ignored"),
+        ("loon", "#!include secret.test")] {
+        let raw = serde_json::to_vec(&json!({"from":format,"to":"clash","inputs":[format!("; comment\n\n{bad}")]})).unwrap();
+        let reply = cn_client::node_list::request(&raw, None);
+        assert_eq!(reply, json!({"status":"invalid","reason":"link","input":1,"line":3}));
+    }
+}
+
+#[test]
 fn unsupported_consumer_options_never_create_a_partial_or_downgraded_document() {
     for target in ["qx", "loon", "surfboard", "stash", "shadowrocket", "egern"] {
         let input = json!({"from":"uri-list", "to":target, "inputs":["http://proxy.test#A\n\nanytls://private@hidden.test:443#Z"]});

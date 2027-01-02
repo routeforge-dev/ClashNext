@@ -327,7 +327,7 @@ mod tests {
         assert!(matches!(&expected[0].settings, OutboundSettings::Shadowsocks {password, ..} if password == "a:b@/"));
         assert!(matches!(&expected[1].settings, OutboundSettings::Shadowsocks {password, plugin_opts, ..}
             if password == "override" && plugin_opts["host"] == "site.test" && expected[1].port == 8443));
-        let converted = Conversion::new(None, None, false).unwrap().add(Source::Auto.resolve(&list), &list).unwrap().finish(Target::UriList, false).unwrap();
+        let converted = Conversion::new(None, None, false).unwrap().add_source(Source::Auto, &list).unwrap().finish(Target::UriList, false).unwrap();
         assert!(converted.document.contains("/?plugin=obfs-local%3Bobfs%3Dtls"));
         assert!(import_subscription(&converted.document).unwrap() == expected);
         let wrapped = b64::STANDARD.encode(&list);

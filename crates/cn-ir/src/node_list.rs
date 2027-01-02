@@ -31,6 +31,10 @@ pub mod recipe;
 pub enum Source {
     #[serde(rename = "auto")]
     Auto,
+    #[serde(rename = "qx")]
+    Qx,
+    #[serde(rename = "loon")]
+    Loon,
     #[serde(untagged)]
     Fixed(ProxyProviderFormat),
 }
@@ -38,23 +42,32 @@ pub enum Source {
 impl Source {
     // Select one strict parser per file. Never retry malformed documents as
     // another format, or interpret Base64 padding as a Surge assignment.
-    pub fn resolve(self, text: &str) -> ProxyProviderFormat {
+    fn resolve(self, text: &str) -> Self {
         use ProxyProviderFormat::*;
-        if let Self::Fixed(format) = self { return format; }
+        if !matches!(self, Self::Auto) { return self; }
         let text = text.trim_start();
         if let Some(object) = text.strip_prefix('{') {
-            return if object.trim_start().starts_with("\"outbounds\"") { SingBox } else { Clash };
+            return Self::Fixed(if object.trim_start().starts_with("\"outbounds\"") { SingBox } else { Clash });
         }
         let first = text.lines().map(str::trim).find(|line| {
             !line.is_empty() && !line.starts_with(['#', ';']) && !line.starts_with("//")
         }).unwrap_or_default();
         if first == "---" || first.split_once(':').is_some_and(|(k, _)| {
             matches!(k.trim_end(), "proxies" | "\"proxies\"" | "'proxies'")
-        }) { return Clash; }
-        if first.split_once('=').is_some_and(|(name, value)| !name.contains("://") && value.contains(',')) {
-            return SurgeList;
+        }) { return Self::Fixed(Clash); }
+        if let Some((name, body)) = first.split_once('=').filter(|(name, body)| !name.contains("://") && body.contains(',')) {
+            if matches!(name.trim(), "shadowsocks" | "http" | "socks5") && body.split(',').next().is_some_and(|v| v.contains(':')) {
+                return Self::Qx;
+            }
+            // Basic Loon HTTP and SOCKS lines also parse as Surge. Pick Loon
+            // for the entire document when it includes a positional SS row.
+            if text.lines().any(|s| !s.trim_start().starts_with(['#', ';', '/']) && s.split_once('=')
+                .is_some_and(|(_, fields)| fields.split(',').next().is_some_and(|kind| kind.trim() == "shadowsocks"))) {
+                return Self::Loon;
+            }
+            return Self::Fixed(SurgeList);
         }
-        UriList
+        Self::Fixed(UriList)
     }
 }
 
@@ -140,10 +153,23 @@ impl Conversion {
     pub fn remaining_bytes(&self) -> usize { self.remaining }
 
     /// Consume the builder so an error cannot result in publishing a partial list.
-    pub fn add(mut self, format: ProxyProviderFormat, text: &str) -> Result<Self, Error> {
+    pub fn add(self, format: ProxyProviderFormat, text: &str) -> Result<Self, Error> {
+        self.add_source(Source::Fixed(format), text)
+    }
+
+    pub fn add_source(mut self, source: Source, text: &str) -> Result<Self, Error> {
         self.remaining = self.remaining.checked_sub(text.len()).ok_or(Error::Size)?;
         self.sources += 1;
         let input = self.sources;
+        let normalized;
+        let (format, text) = match source.resolve(text) {
+            Source::Fixed(format) => (format, text),
+            dialect @ (Source::Qx | Source::Loon) => {
+                normalized = dialects::normalize(text, matches!(dialect, Source::Qx)).map_err(|line| Error::Link { input, line })?;
+                (ProxyProviderFormat::SurgeList, normalized.as_str())
+            }
+            Source::Auto => unreachable!(),
+        };
         let mut uri_lines = Vec::new();
         let nodes = match format {
             ProxyProviderFormat::UriList => crate::subscription::parse_located(text, true, Some(&mut uri_lines)),

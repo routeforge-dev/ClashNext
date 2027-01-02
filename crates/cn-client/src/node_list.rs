@@ -50,7 +50,7 @@ pub fn request(raw: &[u8], expected: Option<&str>) -> Value {
     let target = req.to;
     let render = || {
         let mut list = Conversion::new(req.filter.as_deref(), req.exclude.as_deref(), req.deduplicate)?;
-        for input in &req.inputs { list = list.add(req.from.resolve(input), input)?; }
+        for input in &req.inputs { list = list.add_source(req.from, input)?; }
         list.render(target, req.sort, req.recipe.as_ref())
     };
     let mut result = match render() { Ok(value) => value, Err(e) => return rejected(e) };
