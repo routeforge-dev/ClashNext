@@ -7,6 +7,9 @@ pub(crate) const NON_TTY_CUI_HINT: &str =
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct CuiArgs {
+    /// Review a local certificate without connecting or installing trust.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["review_profile", "convert", "test", "capture", "control", "http_controller", "secret", "group", "json"])]
+    pub certificate_dir: Option<std::path::PathBuf>,
     /// Import, edit and compare a managed Clash profile or review an offline undo.
     #[arg(long, value_name = "DIR", conflicts_with_all = ["convert", "test", "capture", "control", "http_controller", "secret", "group", "json"])]
     pub review_profile: Option<std::path::PathBuf>,
@@ -1252,7 +1255,7 @@ mod imp {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(NON_TTY_CUI_HINT.into());
         }
-        if let Some(panel) = Tool::offline(args.convert, args.test, args.capture, args.review_profile.as_deref()) {
+        if let Some(panel) = Tool::offline(args.convert, args.test, args.capture, args.review_profile.as_deref(), args.certificate_dir.as_deref()) {
             RawModeGuard::enter()?.tool(panel)?;
             return Ok(None);
         }
