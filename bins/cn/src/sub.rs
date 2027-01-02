@@ -27,7 +27,7 @@ pub(crate) enum Action {
         #[arg(long, requires = "output", conflicts_with = "preview")]
         expect_revision: Option<String>,
     },
-    /// Convert local node lists offline. Preview returns counts and a review revision, never nodes.
+    /// Convert local lists offline by default. DNS and local scripts require independent grants.
     Convert {
         #[command(flatten)]
         list: ListJob,
@@ -37,6 +37,15 @@ pub(crate) enum Action {
         /// Authorize that exact local script for this invocation. No network or storage access.
         #[arg(long, value_name = "SHA256", requires = "processor")]
         allow_processor: Option<String>,
+        /// Prepare a separate grant for direct DNS queries to one numeric resolver (no system fallback).
+        #[arg(long, value_name = "IP:PORT")]
+        resolve_via: Option<std::net::SocketAddr>,
+        /// Resolve AAAA instead of A records.
+        #[arg(long, requires = "resolve_via")]
+        resolve_ipv6: bool,
+        /// Permit sending only the prepared server names to this resolver for this invocation.
+        #[arg(long, requires = "resolve_via", value_name = "PLAN")]
+        allow_resolve: Option<String>,
         #[arg(long, conflicts_with = "output", required_unless_present = "output")]
         preview: bool,
         /// Contains node credentials. Never replaces an existing file.
@@ -152,17 +161,11 @@ impl ListTarget {
 
 impl ListJob {
     pub fn render(&self, inline: Option<&cn_ir::node_list::recipe::Recipe>) -> Result<cn_ir::node_list::Converted, String> {
-        self.render_reviewed(None, inline, None)
+        self.prepare(None, inline, None)?.finish(self.to.target(), self.sort).map_err(|e| e.to_string())
     }
 
-    fn render_reviewed(&self, mut review: Option<&mut Context>, inline: Option<&cn_ir::node_list::recipe::Recipe>,
-                       processor: Option<&[u8]>) -> Result<cn_ir::node_list::Converted, String> {
-        // Length-prefix variable fields, including filtered-out input and file
-        // boundaries. Hash the buffers used below, not a second read of the paths.
-        fn field(ctx: &mut Context, bytes: &[u8]) {
-            ctx.update(&(bytes.len() as u64).to_be_bytes());
-            ctx.update(bytes);
-        }
+    fn prepare(&self, mut review: Option<&mut Context>, inline: Option<&cn_ir::node_list::recipe::Recipe>,
+               processor: Option<&[u8]>) -> Result<cn_ir::node_list::Conversion, String> {
         if let Some(ctx) = review.as_deref_mut() {
             ctx.update(b"cn-node-list-review-v1");
             field(ctx, self.from.to_possible_value().unwrap().get_name().as_bytes());
@@ -184,7 +187,6 @@ impl ListJob {
             ListSource::Qx => Source::Qx,
             ListSource::Loon => Source::Loon,
         };
-        let target = self.to.target();
         let mut conversion = Conversion::new(self.filter.as_deref(), self.exclude.as_deref(), self.deduplicate)
             .map_err(|e| e.to_string())?;
         for path in &self.input {
@@ -215,14 +217,34 @@ impl ListJob {
             }
             Some(cn_ir::node_list::recipe::Recipe::parse(&bytes).map_err(|e| e.to_string())?)
         } else { None };
-        let result = conversion.render(target, self.sort, recipe.as_ref().or(inline)).map_err(|e| match e {
+        conversion.process(self.sort, recipe.as_ref().or(inline)).map_err(|e| match e {
             cn_ir::node_list::Error::Recipe(step) if inline.is_some() =>
                 format!("第 {step} 步失败：检查重名、名称长度或节点依赖。"),
             _ => e.to_string(),
-        })?;
-        if let Some(ctx) = review { field(ctx, result.document.as_bytes()); }
-        Ok(result)
+        })
     }
+}
+
+// Bind the exact input buffers, including filtered-out entries and file boundaries.
+fn field(ctx: &mut Context, bytes: &[u8]) {
+    ctx.update(&(bytes.len() as u64).to_be_bytes());
+    ctx.update(bytes);
+}
+
+async fn resolve_selected(names: std::collections::BTreeSet<&str>, addr: std::net::SocketAddr, ipv6: bool)
+    -> Result<BTreeMap<String, std::net::IpAddr>, &'static str> {
+    use cn_dns::resolver::{fixed_address, RecordType};
+    use ring::rand::{SecureRandom, SystemRandom};
+    let random = SystemRandom::new();
+    let ty = if ipv6 { RecordType::AAAA } else { RecordType::A };
+    let mut answers = BTreeMap::new();
+    for name in names {
+        let mut id = [0; 2];
+        random.fill(&mut id).map_err(|_| "DNS request unavailable")?;
+        let ip = fixed_address(addr, name, ty, u16::from_be_bytes(id)).await.map_err(|_| "no unique direct DNS answer")?;
+        answers.insert(name.to_owned(), ip);
+    }
+    Ok(answers)
 }
 
 fn report(name: &str, meta: Option<&Metadata>, failure: Option<&RefreshFailure>) -> Value {
@@ -354,7 +376,7 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
         }
         #[cfg(not(target_os = "ios"))]
         Action::Recipe { recipe } => crate::cui::edit_recipe(recipe.as_deref()),
-        Action::Convert { list, output, preview, expect_revision, processor, allow_processor } => {
+        Action::Convert { list, output, preview, expect_revision, processor, allow_processor, resolve_via, resolve_ipv6, allow_resolve } => {
             let script = if let Some(path) = processor {
                 if !preview && expect_revision.is_none() { return Err("preview the processor result before export".into()); }
                 let name = path.to_string_lossy();
@@ -370,7 +392,33 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
                 Some(bytes)
             } else { None };
             let mut review = (preview || expect_revision.is_some()).then(|| Context::new(&SHA256));
-            let result = list.render_reviewed(review.as_mut(), None, script.as_ref().map(|s| s.as_slice()))?;
+            let mut prepared = list.prepare(review.as_mut(), None, script.as_ref().map(|s| s.as_slice()))?;
+            let mut resolved = 0;
+            if let Some(addr) = resolve_via {
+                if addr.port() == 0 || addr.ip().is_unspecified() || addr.ip().is_multicast() || addr.ip() == std::net::Ipv4Addr::BROADCAST {
+                    return Err("choose a numeric unicast DNS endpoint".into());
+                }
+                let ctx = review.as_mut().ok_or("review the DNS plan before export")?;
+                let names = prepared.resolution_hosts().map_err(|e| e.to_string())?;
+                if names.is_empty() { return Err("no domain endpoints selected".into()); }
+                field(ctx, b"cn-explicit-dns-v1");
+                field(ctx, addr.to_string().as_bytes());
+                ctx.update(&[resolve_ipv6 as u8]);
+                for name in &names { field(ctx, name.as_bytes()); }
+                let grant = hex::encode(ctx.clone().finish());
+                if allow_resolve.is_none() && preview {
+                    return Ok(json!({"status":"dns_permission_required", "plan":grant, "domains":names.len(),
+                        "record_type":if resolve_ipv6 {"AAAA"} else {"A"}}));
+                }
+                if allow_resolve.as_deref() != Some(grant.as_str()) { return Err("DNS plan changed or not approved".into()); }
+                let answers = crate::live_cli::block_on_cli(async {
+                    tokio::time::timeout(Duration::from_secs(15), resolve_selected(names, addr, resolve_ipv6)).await
+                })?.map_err(|_| "DNS plan timed out")??;
+                resolved = answers.len();
+                prepared = prepared.pin_addresses(&answers).map_err(|e| e.to_string())?;
+            }
+            let result = prepared.finish(list.to.target(), list.sort).map_err(|e| e.to_string())?;
+            if let Some(ctx) = review.as_mut() { field(ctx, result.document.as_bytes()); }
             let revision = review.map(|ctx| hex::encode(ctx.finish()));
             if expect_revision.is_some() && expect_revision != revision {
                 return Err("node list review changed; preview again".into());
@@ -383,6 +431,7 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
                 "sources":list.input.len(), "nodes":result.nodes, "filtered":result.filtered,
                 "duplicates":result.duplicates, "bytes":result.document.len()});
             if !result.steps.is_empty() { report["steps"] = json!(result.steps); }
+            if resolved != 0 { report["resolved_domains"] = json!(resolved); }
             if preview { report["revision"] = json!(revision); }
             Ok(report)
         }

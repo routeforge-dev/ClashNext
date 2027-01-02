@@ -210,6 +210,31 @@ impl Conversion {
         Ok(self)
     }
 
+    /// Only simple endpoints without implicit TLS identity, transport host or
+    /// upstream dialer semantics can be pinned to an address without loss.
+    pub fn resolution_hosts(&self) -> Result<std::collections::BTreeSet<&str>, Error> {
+        let mut hosts = std::collections::BTreeSet::new();
+        for entry in &self.nodes {
+            let n = &entry.node;
+            if n.server.parse::<std::net::IpAddr>().is_ok() { continue; }
+            if n.tls.is_some() || n.dialer_proxy.is_some() || !matches!(&n.settings,
+                OutboundSettings::Http { .. } | OutboundSettings::Socks { version: 5, .. }
+                | OutboundSettings::Shadowsocks { plugin: None, .. }) { return Err(entry.unsupported()); }
+            hosts.insert(n.server.as_str());
+            if hosts.len() > 64 { return Err(Error::Size); }
+        }
+        Ok(hosts)
+    }
+
+    pub fn pin_addresses(mut self, answers: &std::collections::BTreeMap<String, std::net::IpAddr>) -> Result<Self, Error> {
+        let hosts = self.resolution_hosts()?;
+        if answers.len() != hosts.len() || hosts.into_iter().any(|s| !answers.contains_key(s)) { return Err(Error::Lossy); }
+        for entry in &mut self.nodes {
+            if let Some(ip) = answers.get(&entry.node.server) { entry.node.server = ip.to_string(); }
+        }
+        Ok(self)
+    }
+
     /// The local script host sees classification data only. No labels, server
     /// addresses, credentials, protocol settings or original input strings.
     pub fn processor_input(&self) -> Result<String, Error> {
@@ -227,12 +252,16 @@ impl Conversion {
 
     /// Explicit recipes run after the merge. Refuse an implicit final sort
     /// that could override the reviewed priority order.
-    pub fn render(mut self, target: Target, sort: bool, recipe: Option<&recipe::Recipe>) -> Result<Converted, Error> {
+    pub fn render(self, target: Target, sort: bool, recipe: Option<&recipe::Recipe>) -> Result<Converted, Error> {
+        self.process(sort, recipe)?.finish(target, sort)
+    }
+
+    pub fn process(mut self, sort: bool, recipe: Option<&recipe::Recipe>) -> Result<Self, Error> {
         if let Some(chain) = recipe {
             if sort { return Err(Error::Recipe(0)); }
             chain.apply(&mut self)?;
         }
-        self.finish(target, sort)
+        Ok(self)
     }
 
     pub fn finish(mut self, target: Target, sort: bool) -> Result<Converted, Error> {
