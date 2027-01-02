@@ -460,6 +460,7 @@ public sealed partial class MainWindow : Window
             if (session == runtime.SessionId) AdoptSample(runtime.Running ? next : null);
             if (session == runtime.SessionId && tunCapture is { Recording: true, Busy: false })
                 await RunTunCapture("status");
+            if (session == runtime.SessionId) await PollMeasurements();
         }
         catch
         {
@@ -621,7 +622,11 @@ public sealed partial class MainWindow : Window
         PaintPreferenceChoices();
         PaintNetwork();
         PaintPeriodicHealth();
+        PaintMeasurements();
         PaintTunCapture();
+        TraceScope.Text = Runtime.NetworkFlag(sample?["capabilities"] as JsonObject, "path_probe") == true
+            ? "仅显示内核已探测到的节点入口路径。路由模拟不会发送逐跳探测。"
+            : "当前未获系统逐跳探测能力。可查询规则命中和策略链，或主动测试握手与延迟；两者都不是逐跳路径。";
         LocalModules.IsEnabled = EditCopy.IsEnabled && profilePath != null && Format(profilePath) == "clash" && ruleStore == null;
         PaintRewriteControls();
         RecoverProxy.Visibility = Show(pending);
@@ -914,10 +919,12 @@ public sealed partial class MainWindow : Window
     });
     private async void TraceTarget(object sender, RoutedEventArgs e) => await Action(async () =>
     {
-        Route.Text = "正在查询";
+        Route.Text = "查询未完成，请核对主机名或 IP 和当前连接。";
         TracePath.Text = "未探测";
         PaintPath(TraceStrip, null);
+        var session = runtime.SessionId;
         var result = await runtime.Trace(Target.Text.Trim());
+        if (runtime.SessionId != session || !runtime.Running) return;
         Route.Text = Presentation.Trace(result);
         var leaf = result["outbound_chain"]?.AsArray().Select(h => (string?)h?["node"]).FirstOrDefault(n => n != null && sample?["nodes"]?[n] != null);
         if (leaf != null)
@@ -927,7 +934,7 @@ public sealed partial class MainWindow : Window
             PaintPath(TraceStrip, node?["path"]);
         }
     });
-    private void ShowTray(object sender, RoutedEventArgs e) { CloseNodeConversion(); CloseDnsLab(); LeaveTunCapture(); AppWindow.Hide(); tray.ShowAtTray(); }
+    private void ShowTray(object sender, RoutedEventArgs e) { CloseNodeConversion(); CloseDnsLab(); LeaveTunCapture(); HideMeasurementSecrets(); AppWindow.Hide(); tray.ShowAtTray(); }
     internal async Task Quit()
     {
         CloseNodeConversion();

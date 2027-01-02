@@ -4,7 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Text.Json.Nodes;
-using System.Threading.Tasks;
 using ClashNext.Windows;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -316,17 +315,12 @@ public sealed partial class MainWindow
     {
         Style = (Style)Application.Current.Resources["Record"], Child = content
     };
-    private async void ProbeNodes(object sender, RoutedEventArgs e) => await Action(async () =>
+    private void ProbeNodes(object sender, RoutedEventArgs e)
     {
-        var nodes = currentPage == "nodes" ? AllNodeKeys().ToArray() : GroupNodes();
-        int failed = 0;
-        await Parallel.ForEachAsync(nodes, new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (key, _) =>
-        {
-            try { await runtime.Probe(key); }
-            catch { System.Threading.Interlocked.Increment(ref failed); }
-        });
-        await Refresh(); Notice.Text = $"已测试 {nodes.Length} 个节点，失败 {failed} 个。";
-    });
+        string? target = currentPage != "policies" ? null :
+            Members.SelectedItem is Choice selected && sample?["nodes"]?[selected.Key] != null ? selected.Key : GroupNodes().FirstOrDefault();
+        OpenMeasurements(target);
+    }
 
     // The Policies combo is an editor, not evidence of which selector is live.
     private static IEnumerable<string> SummaryGroups(JsonObject? snapshot)

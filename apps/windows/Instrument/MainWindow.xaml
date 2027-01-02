@@ -347,7 +347,7 @@
               </Grid.ColumnDefinitions>
               <TextBox x:Name="Search" PlaceholderText="搜索节点别名、地区或协议" AutomationProperties.Name="搜索节点别名、地区或协议" TextChanged="FilterNodes"/>
               <ToggleButton Grid.Column="1" x:Name="Sort" Content="延迟排序" Style="{StaticResource CutToggle}" Click="SortNodes"/>
-              <Button Grid.Column="2" x:Name="Probe" Content="测试组内节点" Style="{StaticResource CutButton}" Click="ProbeNodes"/>
+              <Button Grid.Column="2" x:Name="Probe" Content="选择测速节点" Style="{StaticResource CutButton}" Click="ProbeNodes"/>
             </Grid>
             <Grid Grid.Row="1" ColumnSpacing="6">
               <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -654,12 +654,50 @@
               <StackPanel Spacing="8">
                 <TextBlock Text="// SESSION TESTS" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource DiagnosticsInk}"/>
                 <TextBlock Text="当前连接" Style="{StaticResource Section}"/>
-                <TextBlock Text="连接后可实测组内节点，或输入目标检查匹配的规则与出口路径。进入页面不会自动发起测速。" Style="{StaticResource Reading}"/>
+                <TextBlock Text="下方可主动测速。也可打开节点读数，或输入目标检查命中的规则和出口路径。进入页面不会发起测速。" Style="{StaticResource Reading}"/>
                 <StackPanel Orientation="Horizontal" Spacing="6">
                   <Button x:Name="TestSpeedEntry" Content="节点测速" Tag="speed" Click="Jump" Style="{StaticResource CutButton}"/>
                   <Button x:Name="TestTraceEntry" Content="路由与路径" Tag="trace" Click="Jump" Style="{StaticResource CutButton}"/>
                 </StackPanel>
-                <Button Content="检查策略组" Tag="policies" Click="Jump" Style="{StaticResource CutButton}"/>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button Content="主动连通性" Click="OpenTraceMeasurement" Style="{StaticResource CutButton}"/>
+                  <Button Content="检查策略组" Tag="policies" Click="Jump" Style="{StaticResource CutButton}"/>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+            <Border x:Name="MeasurementPanel" Style="{StaticResource Module}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// CONNECTIVITY" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource DiagnosticsInk}"/>
+                <TextBlock Text="主动连通性测试" Style="{StaticResource Section}"/>
+                <TextBlock Text="仅本次连接。按节点逐一访问你填写的地址，超时 5 秒。切换页面不会停止测试。" Style="{StaticResource Caption}"/>
+                <StackPanel x:Name="MeasurementInputs" Spacing="8" MaxWidth="620" HorizontalAlignment="Stretch">
+                  <ComboBox x:Name="MeasurementTarget" Header="测试对象" CornerRadius="0" HorizontalAlignment="Stretch"/>
+                  <PasswordBox x:Name="MeasurementUrl" Header="测试地址 / HTTP 或 HTTPS" PasswordRevealMode="Peek" CornerRadius="0"/>
+                  <CheckBox x:Name="MeasurementExit" Content="同时请求出口 IP（另需授权）" Checked="ChangeMeasurementExit" Unchecked="ChangeMeasurementExit"/>
+                  <PasswordBox x:Name="MeasurementExitUrl" Header="出口检查地址 / 返回纯文本 IP" PasswordRevealMode="Peek" CornerRadius="0" Visibility="Collapsed"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button x:Name="MeasurementBegin" Content="开始测试…" Tag="begin" Click="MeasurementClick" Style="{StaticResource PrimaryButton}"/>
+                  <Button x:Name="MeasurementCancel" Content="停止测试" Tag="cancel" Click="MeasurementClick" Style="{StaticResource PrimaryButton}" Visibility="Collapsed"/>
+                  <Button x:Name="MeasurementRefresh" Content="刷新状态" Tag="status" Click="MeasurementClick" Style="{StaticResource CutButton}"/>
+                </StackPanel>
+                <TextBlock x:Name="MeasurementReceipt" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
+                <Border Style="{StaticResource Record}">
+                  <StackPanel Spacing="8">
+                    <TextBlock x:Name="MeasurementProgress" Style="{StaticResource Reading}" FontFamily="{StaticResource HubFont}" AutomationProperties.LiveSetting="Polite"/>
+                    <ProgressBar x:Name="MeasurementMeter" AutomationProperties.Name="已测节点数" Foreground="{ThemeResource DiagnosticsInk}" Background="{ThemeResource ChipBrush}"/>
+                    <CheckBox x:Name="MeasurementReveal" Content="本页显示私有出口 IP" Visibility="Collapsed" Checked="ShowMeasurementRows" Unchecked="ShowMeasurementRows"/>
+                    <TextBlock x:Name="MeasurementRows" FontFamily="{StaticResource HubFont}" LineHeight="24" Style="{StaticResource Reading}"/>
+                    <StackPanel x:Name="MeasurementPager" Visibility="Collapsed" Orientation="Horizontal" Spacing="6">
+                      <Button x:Name="MeasurementPrev" Content="上一页" Tag="prev" Click="MeasurementClick" Style="{StaticResource CutButton}"/>
+                      <Button x:Name="MeasurementNext" Content="下一页" Tag="next" Click="MeasurementClick" Style="{StaticResource CutButton}"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                      <Button x:Name="MeasurementExport" Content="查看脱敏报告…" Tag="report" Click="MeasurementClick" Style="{StaticResource CutButton}"/>
+                      <Button x:Name="MeasurementClear" Content="清空" Tag="clear" Click="MeasurementClick" Style="{StaticResource CutButton}"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
               </StackPanel>
             </Border>
             <Border x:Name="PeriodicPanel" Style="{StaticResource Module}">
@@ -729,6 +767,8 @@
                 <Button x:Name="TraceButton" Content="查询路由" Style="{StaticResource PrimaryButton}" Click="TraceTarget"/>
                 <TextBlock x:Name="Route" Text="等待查询" Style="{StaticResource CodeReading}"/>
                 <TextBlock Text="网络路径" Style="{StaticResource Section}" Foreground="{ThemeResource TraceInk}"/>
+                <TextBlock x:Name="TraceScope" Style="{StaticResource Caption}"/>
+                <Button Content="改用主动连通性测试" Style="{StaticResource CutButton}" Click="OpenTraceMeasurement"/>
                 <TextBlock x:Name="TracePath" Text="未探测" Style="{StaticResource Caption}"/>
                 <Grid x:Name="TraceStrip" ColumnSpacing="3"/>
                 <TextBlock Text="{Binding Text, ElementName=LineCounts}" Style="{StaticResource Caption}"/>

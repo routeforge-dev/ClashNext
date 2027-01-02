@@ -387,6 +387,7 @@ public sealed partial class MainWindow
             CloseNodeConversion();
             CloseDnsLab();
             LeaveTunCapture();
+            if (currentPage == "test") HideMeasurementSecrets();
             if (currentPage == "profiles") ClearSyncSecrets();
             if (currentPage is "settings" or "mitm") ResetCertificateReview();
         }
@@ -415,6 +416,7 @@ public sealed partial class MainWindow
         NetworkPage.Visibility = Show(currentPage == "network");
         NetworkSettings.Visibility = Show(currentPage is "network" or "settings" or "mitm");
         TestPage.Visibility = Show(currentPage == "test");
+        PaintMeasurements();
         TunCapturePage.Visibility = Show(currentPage == "capture");
         PaintTunCapture();
         PageHeading.Visibility = Show(currentPage != "overview");

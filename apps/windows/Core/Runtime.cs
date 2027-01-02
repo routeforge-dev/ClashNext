@@ -453,12 +453,6 @@ public sealed partial class Runtime : IDisposable
         };
         return valid ? report : throw new InvalidDataException();
     }
-    public async Task Probe(string node)
-    {
-        if (!Running) throw new InvalidOperationException();
-        using var result = await controller!.GetAsync("proxies/" + Uri.EscapeDataString(node) + "/delay?timeout=2500");
-        result.EnsureSuccessStatusCode();
-    }
     private static string Revision(JsonNode? node) => node?.GetValue<string>() is { Length: 64 } value &&
         value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') ? value : throw new InvalidDataException();
 
@@ -527,7 +521,7 @@ public sealed partial class Runtime : IDisposable
             throw new InvalidDataException();
         selectionRevision = revision;
     }
-    private async Task<HttpResponseMessage> Send(HttpMethod method, string path, object value)
+    private async Task<HttpResponseMessage> Send(HttpMethod method, string path, object value, int maxBytes = int.MaxValue)
     {
         if (!Running) throw new InvalidOperationException();
         // The cn controller requires Content-Length and rejects chunked requests.
@@ -535,6 +529,7 @@ public sealed partial class Runtime : IDisposable
         {
             Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json")
         };
+        if (request.Content.Headers.ContentLength > maxBytes) throw new InvalidDataException();
         return await controller!.SendAsync(request);
     }
     public void Dispose()

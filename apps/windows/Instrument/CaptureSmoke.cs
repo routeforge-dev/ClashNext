@@ -414,7 +414,10 @@ public sealed partial class MainWindow
         await Capture(Surface, "nodes", theme, commit, output);
         await ActivateReading(GridViewTab);
         await ExerciseNetworkControls(endpoint, theme, commit, output);
+        await ExerciseMeasurements(endpoint, theme, commit, output);
         await StopConnection();
+        if (measurement != null || MeasurementTarget.Items.Count != 0 || MeasurementRows.Text.Length != 0 || MeasurementExport.IsEnabled)
+            throw new InvalidDataException("Disconnected session retained measurement data");
         if (!await Preview(fixture, confirm: Yes)) throw new InvalidDataException("Health fixture not restored");
         Console.WriteLine($"session-health/{theme}: missing capability, empty group, cancel, stale grant, loopback probe, revoke and reconnect passed");
     }
