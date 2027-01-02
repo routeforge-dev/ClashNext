@@ -340,6 +340,38 @@ internal fun Instrumentation.exerciseSessionProbes() {
                 check(!Tunnel.state.value.guardFailed && connectionStatus(Tunnel.state.value).guard == KernelGuard.Off)
                 check(NetworkControls.read(handle, local, Command.Probes(controls, true)) == null)
                 check(!state().enabled && readback().capabilities.healthProbes == false)
+                // Reproduce the queue handoff with the owner already awake at
+                // offer(), before the producer publishes the new guard ticket.
+                val before = Tunnel.state.value
+                val arm = Command.Guard(checkNotNull(before.network))
+                val dequeued = java.util.concurrent.CountDownLatch(1)
+                val applied = java.util.concurrent.FutureTask<String> {
+                    val next = session.commands.remove() as Command.Guard
+                    dequeued.countDown()
+                    session.applyNetwork(next)
+                }
+                synchronized(Tunnel) {
+                    check(session.commands.offer(arm))
+                    val owner = Thread(applied)
+                    owner.start()
+                    check(dequeued.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 2000
+                    while (owner.state != Thread.State.BLOCKED && !applied.isDone &&
+                        android.os.SystemClock.elapsedRealtime() < deadline) Thread.yield()
+                    check(owner.state == Thread.State.BLOCKED && !applied.isDone)
+                    Tunnel.state.value = before.copy(guardPending = arm)
+                }
+                val receipt = applied.get(2, java.util.concurrent.TimeUnit.SECONDS)
+                check(receipt.isEmpty())
+                Tunnel.publish(session, readback(), null, receipt, arm)
+                val active = Tunnel.state.value
+                check(!active.guardFailed && connectionStatus(active).guard == KernelGuard.Armed)
+                check(Tunnel.changeGuard(session, checkNotNull(active.network)))
+                val restore = session.commands.remove() as Command.Guard
+                val restored = session.applyNetwork(restore)
+                check(restored.isEmpty())
+                Tunnel.publish(session, readback(), null, restored, restore)
+                check(!Tunnel.state.value.guardFailed && connectionStatus(Tunnel.state.value).guard == KernelGuard.Off)
                 if (automatic && !local) exerciseProbeUi(session, ::readback)
                 fun change(enabled: Boolean) {
                     val stale = readback()
@@ -363,7 +395,7 @@ internal fun Instrumentation.exerciseSessionProbes() {
             } finally { session.closeHandle(); Tunnel.finish(session, "") }
         }
         Log.i("ClashNextVPN", "session probes: loopback and TUN opt-in, refusal, readback, stop and new session verified")
-        Log.i("ClashNextVPN", "network controls JNI: DNS modes, sniffing, guard conflict, disarm and stale probe rejection verified")
+        Log.i("ClashNextVPN", "network controls JNI: DNS modes, sniffing, guard conflict, early consumer, disarm and stale probe rejection verified")
     } finally { dir.deleteRecursively() }
 }
 // Only the disposable emulator receives these synthetic candidates. No implicit grant,
