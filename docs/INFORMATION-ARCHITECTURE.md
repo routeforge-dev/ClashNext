@@ -1,6 +1,6 @@
 # Information architecture
 
-The tables group tasks, not kernel internals. A client may place a task under a different page or omit it in a particular edition. **Capability** identifies the [runtime signal](CLIENT-CONTRACT.md#5-runtime-route-trace--profile-diff-contract-schema_version--3) for a live feature. Offline review does not require an active session and does not enable a live feature. The terminal column lists related commands, not guarantees of identical controls on every platform.
+Give each task one primary destination. A contextual shortcut opens the same operation and returns to its caller without changing the selected policy or granting permissions. A platform exception needs a concrete limitation and a usable alternative. **Capability** identifies the [runtime signal](CLIENT-CONTRACT.md#5-runtime-route-trace--profile-diff-contract-schema_version--3) for a live feature. Offline actions remain discoverable without an active session.
 
 ## One connect switch
 
@@ -58,47 +58,38 @@ In **今日**, a dashed outline indicates an hour with no measurement, a thin li
 
 **Design references.** The v4/v5 application layouts and final color overrides take precedence over examples. The [Chinese](https://endfield.hypergryph.com/) and [English](https://endfield.gryphline.com/en-us) sites informed bilingual hierarchy; [Warfarin](https://warfarin.wiki/cn/facilities) and [Playcraft](https://playcraft.space/gallery/arknights-endfield/) illustrate dense records and navigation. No game assets are included. For accessibility see [Apple](https://developer.apple.com/design/human-interface-guidelines/accessibility), [Android](https://developer.android.com/guide/topics/ui/accessibility/apps), [Windows contrast themes](https://learn.microsoft.com/en-us/windows/apps/design/accessibility/high-contrast-themes) and WCAG guidance on [contrast](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html), [non-color cues](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html), [reflow](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html) and [visible focus](https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html).
 
-## Ordinary, enhanced and test actions
+## Primary destinations
 
-Group ordinary connection, subscription, policy and traffic actions separately from enhanced DNS, sniffing and system takeover. Keep the existing route, DNS and takeover settings independent. Testing either DNS mode never writes a preference or starts the system VPN.
+The desktop rail and mobile directory use the same ownership. Group titles are not extra screens. Mobile may keep frequent actions on the bottom bar and expose the rest through a directory on Home. Do not add a tab for every item. Opening a page never applies an edit, runs a probe or grants capture permission.
 
-**测试与抓包** is available disconnected. The isolated test runs an A query for `dns-lab.test` in a disposable userspace TUN. Redir-Host checks a local Hosts answer (`203.0.113.7`); Fake-IP allocates and reverse-checks a fresh mapping (`198.18.0.1`). Show the measured local round trip, not network latency. Never label either value a test of the configured resolver, subscription or actual exit.
-
-`cn dns test --mode redir-host` returns a report without capture. `cn dns test --mode fake-ip --capture test.pcap` explicitly saves that single exchange in a new file. In `cn cui --dns-test` or `cn tui --dns-test` (F11 while connected), Enter runs without recording; `c` asks to capture once, `s` reviews a new destination and `x` clears. Keep export separate from enabling capture. Exiting or dismissing during a test must not publish a late reply.
-
-## Desktop: industrial console
-
-| Group | Page | Data source | Main actions | Terminal | Capability |
-| --- | --- | --- | --- | --- | --- |
-| **Run** | Overview | `status`, `takeover`, `traffic`, `counts`, `groups` | Connect, switch Rule / Global / Direct, switch profile | `cn status`, `cn mode`, `cn tui` | always |
-| | Requests | `connections`, optional request summaries | Filter, inspect an observed route, close a connection | `cn connections`, `cn requests`, `cn tui` | `requests` for summaries |
-| | Traffic | `traffic.history`, `traffic.daily` | Inspect rates and daily bytes by policy, node and exit | `cn traffic`, `cn tui` | `traffic_history` for the rate history |
-| **Routing** | Policies | `groups`, `nodes`, probe metrics | Select node, test group | `cn groups`, `cn cui` | always |
-| | Rules | compiled rule list + hit counters | Search, test a host (`cn rules explain`) | `cn rules explain` | always |
-| | DNS | resolver config, cache, fake-ip pool | Flush cache, test query | `cn dns query` | always |
-| **Enhance** | Modules | local library with enabled flags and arguments | Review, add, enable, set arguments, roll back | `cn module inspect`, `cn module apply`, `cn module library` | offline library |
-| | Rewrite | URL / header / body / map-local rules | Inspect, test offline; authorize the current local session, pause, resume, read hits | `cn rewrite inspect`, `cn rewrite test`, `cn rewrite status`, `cn rewrite set` | `rewrite` (F4) |
-| | Scripts | local scripts, triggers, last run | Run local scripts in supported builds | `cn script` | build and host dependent |
-| | MITM | local CA and separate session authorization | Create, verify and revoke a CA. Creating it does not install or trust it. | `cn mitm init`, `cn mitm status`, `cn mitm revoke` | `mitm` for an active session |
-| **Profiles** | Profiles | local profile files | Import, preview, activate, edit source | `cn profile` | always |
-| | Subscriptions | remote sources, last update, node count | Check health and update | `cn sub list`, `cn sub update` | host or local cache |
-| | Nodes | all nodes + engine tier | Search by displayed name, region or protocol; sort by latency; test, view details | `cn nodes` | always |
-| **Tools** | Trace | `cn trace` output | Trace a host and port (1–65535 on Apple) or inspect a live connection by ID | `cn trace` | always |
-| | Speed test | probe results | Run | `cn latency` | always |
-| | Diagnostics | `cn doctor` report | Run, export | `cn doctor` | always |
-| **Settings** | — | appearance, takeover, startup, updates, about | | — | always |
-
-## Mobile: portable terminal
-
-The bottom bar has four or five items. Open Settings from the top right of Home or use the tools in Profiles. With enlarged text, distribute tabs across the width when they fit and allow scrolling when they do not.
-
-| Tab | Contains | Capability |
+| Group | Primary destinations | Boundary |
 | --- | --- | --- |
-| **Home** | Connect, takeover mode, live traffic, current policy, mode switch | always |
-| **Policies** | Groups and nodes; rules and DNS behind a segmented control | always |
-| **Requests** | Current connections and separately authorized request summaries | always |
-| **Enhance** | Modules, Rewrite, Scripts, MITM sections. The tab is hidden when none of them is available, and the bar drops to four items. | any of `modules`, `rewrite`, `scripts`, `mitm` |
-| **Profiles** | Profiles, subscriptions, import and tools | always |
+| Connection and observation | Overview, connections and requests, traffic | One connection switch. Request summaries are not packets. A traffic chart can link to a recorded decision, not trigger a test. |
+| Routing | Policies, nodes, rules | Groups select members; nodes own search and details; rules own matching order and hit counts. Testing a selection does not save it. |
+| Configuration and sources | Profiles, subscriptions, conversion, backup and sync | A subscription owns refresh and health. Keep edits, differences and recovery with the selected document. Conversion exports a new document, not a live switch. |
+| Network enhancements | Takeover, DNS, sniffing, fault protection | Show requested and effective state separately. DNS owns Fake-IP and Redir-Host, resolver overrides, Hosts, pools and cache. It does not own testing or capture. |
+| Extensions | Modules, rewriting, scripts, MITM and certificate management | Enabling an extension does not grant trust, packet access or arbitrary script permissions. Show build limits at the missing operation. |
+| Tools | **测试 · Tests**, **抓包 · Capture**, trace, diagnostics | Tests and Capture are separate peer destinations. Never require opening DNS, a profile editor, a settings subsection or the other tool first. |
+| Application | Appearance, startup, notifications and widgets, updates, version | Settings configures the application, not a second copy of the feature catalog. |
+
+**Tests** answers “does it work?”. Local self-test is independent of the current resolver. Redir-Host checks a Hosts answer (`203.0.113.7`); Fake-IP checks a new mapping (`198.18.0.1`). The elapsed time is not Internet latency. Network tests identify their actual target before any traffic is sent. Route explanation and path tests distinguish planned and observed decisions. No test can activate packet capture.
+
+**Capture** answers “what packets crossed this tunnel?”. A scoped live recording requires an active, authorized TUN. Without one, explain why and offer a separate isolated sample. Show source and privacy limits before recording. Do not display raw packets, endpoint names or control revisions in screenshots. Leaving a form must never publish an export. The sample is not evidence of a live tunnel or an external connection.
+
+### Terminal navigation
+
+| Intent | Commands or keyboard entry |
+| --- | --- |
+| Observe | `cn status`, `cn connections`, `cn requests`, `cn traffic` |
+| Route | `cn mode`, `cn groups`, `cn nodes`, `cn rules`; F12 filters nodes |
+| Manage sources | `cn profile`, `cn sub`, `cn sync`; F9 converts node lists |
+| Manage network | `cn proxy`, `cn dns`; F10 reviews cache clearing |
+| Extend | `cn module`, `cn rewrite`, `cn script`, `cn mitm` |
+| Test | `cn test dns`, `cn test latency`, `cn test trace`, `cn test path`; F11 or `cn cui --test` / `cn tui --test` |
+| Capture | `cn capture live`, `cn capture sample`; F1 or `cn cui --capture` / `cn tui --capture` |
+| Diagnose | `cn doctor`, `cn trace`, `cn asn` |
+
+Keep existing published keyboard shortcuts, menu-bar/tray actions and CLI invocations stable. Back, Escape and keyboard focus return to the invoking item. For each form factor verify empty and connected states, small and large text, narrow and wide layouts, both themes, stale replies and authorization loss.
 
 ## Empty states and sample profile
 

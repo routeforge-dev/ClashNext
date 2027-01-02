@@ -63,7 +63,7 @@ use tokio::{
     version,
     about = "Inspect and exercise ClashNext routing policies",
     before_help = "// CLASHNEXT   /   ROUTING CONSOLE",
-    after_help = "// BASIC     cn profile inspect   |   cn groups   |   cn nodes   |   cn traffic\n// ADVANCED  cn dns cache   |   cn dns query   |   cn trace\n// TEST      cn dns test --help   |   cn doctor --help   |   cn rules explain --help\n// LIVE      cn tui   |   cn cui"
+    after_help = "// MONITOR   cn status   |   cn connections   |   cn requests   |   cn traffic\n// ROUTING   cn mode   |   cn groups   |   cn nodes   |   cn rules\n// SOURCES   cn profile   |   cn sub   |   cn sync\n// NETWORK   cn proxy   |   cn dns\n// EXTEND    cn module   |   cn rewrite   |   cn script   |   cn mitm\n// TOOLS     cn test   |   cn capture   |   cn doctor\n// LIVE      cn tui   |   cn cui"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -129,8 +129,12 @@ enum Command {
     Nodes(live_cli::NodesArgs),
     /// Inspect, filter, sort, or close active connections on a live runtime.
     Connections(live_cli::ConnectionsArgs),
-    /// Control opt-in, fixed-header packet capture on one authorized local TUN.
-    Capture(capture::Args),
+    /// Run an explicit local test, a node measurement, or a route or path check. Never captures packets.
+    #[command(subcommand)]
+    Test(TestAction),
+    /// Capture scoped TUN headers or save a separate isolated example exchange.
+    #[command(subcommand)]
+    Capture(CaptureAction),
     /// Show the bounded HTTP/HTTPS request log (method, URL, User-Agent, rule, policy, status).
     Requests(live_cli::RequestsArgs),
     /// Display live upload/download rates, totals, and 60-second traffic history.
@@ -138,16 +142,16 @@ enum Command {
     /// Interactive fuzzy group & outbound selector (`Enter` switches and confirms, `Esc` cancels).
     #[command(
         before_help = "// CLASHNEXT   /   NODES",
-        after_help = "// PICK   Tab: groups/nodes   /: filter   Ctrl+U: clear   t: probe   F2: rules   F9: convert nodes\n// APPLY  Enter: switch   Esc: cancel   F6: temporary mode   F7/F8: review mode/selection before saving\n// TOOLS  F10: DNS cache   F11: isolated DNS test and capture   F12: node filter"
+        after_help = "// PICK   Tab: groups/nodes   /: filter   Ctrl+U: clear   t: probe   F2: rules   F9: convert nodes\n// APPLY  Enter: switch   Esc: cancel   F6: temporary mode   F7/F8: review mode/selection before saving\n// TOOLS  F1: capture   F10: DNS cache   F11: tests   F12: node filter"
     )]
     Cui(cui::CuiArgs),
     /// Full-screen real-time signal console (`ratatui` + `crossterm`).
     #[command(
         before_help = "// CLASHNEXT   /   LIVE",
-        after_help = "// MOVE   1-6 or Tab/Shift+Tab: pages   h/l: focus   j/k: move   F9: convert nodes   q: quit\n// ROUTE  /: filter   s: sort   t: trace or probe   F6: temporary mode   F7/F8: review mode/selection before saving\n// TOOLS  F10: DNS cache   F11: isolated DNS test and capture   F12: node filter"
+        after_help = "// MOVE   1-6 or Tab/Shift+Tab: pages   h/l: focus   j/k: move   F9: convert nodes   q: quit\n// ROUTE  /: filter   s: sort   t: trace or probe   F6: temporary mode   F7/F8: review mode/selection before saving\n// TOOLS  F1: capture   F10: DNS cache   F11: tests   F12: node filter"
     )]
     Tui(tui::TuiArgs),
-    /// Serve profile DNS, query a resolver or test DNS with an isolated packet capture.
+    /// Serve profile DNS, query a resolver or manage its cache.
     #[command(subcommand)]
     Dns(DnsAction),
     /// Run a local routing proxy.
@@ -282,19 +286,39 @@ enum ProfileAction {
 }
 
 #[derive(Subcommand)]
-enum DnsAction {
-    /// Test DNS in a private, disposable engine. Does not connect or change system settings.
-    Test {
-        /// Test mode, independent of the active profile and system takeover.
+enum TestAction {
+    /// Run an isolated DNS A exchange without network access or packet recording.
+    Dns {
         #[arg(long, value_parser = ["fake-ip", "redir-host"])]
         mode: String,
-        /// Record only this test's IP query and reply. Must be a new private PCAP file.
-        #[arg(long, value_name = "NEW_FILE")]
-        capture: Option<PathBuf>,
-        /// Private WinUI child protocol. Never print packet bytes on an interactive terminal.
-        #[arg(long, hide = true, conflicts_with = "capture")]
+    },
+    /// Test an explicitly selected node or group, optionally checking its exit.
+    Latency(live_cli::LatencyArgs),
+    /// Explain a route against an offline profile or the current controller.
+    Trace(live_cli::TraceArgs),
+    /// Probe a node entrance path and classify visible hops.
+    Path(path_cli::PathArgs),
+}
+
+#[derive(Subcommand)]
+enum CaptureAction {
+    /// Manage a scoped header capture on an explicitly authorized TUN controller.
+    Live(capture::Args),
+    /// Record just one isolated example, without reading any current traffic.
+    Sample {
+        #[arg(long, value_parser = ["fake-ip", "redir-host"])]
+        mode: String,
+        /// Write a new private PCAP. Existing files are never overwritten.
+        #[arg(long, value_name = "NEW_FILE", required_unless_present = "capture_hex")]
+        output: Option<PathBuf>,
+        /// Private WinUI child protocol. Do not emit packet bytes to an interactive terminal.
+        #[arg(long, hide = true, conflicts_with = "output")]
         capture_hex: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum DnsAction {
     /// Inspect Fake-IP usage; optionally retire bootstrap answers and pooled upstream sessions.
     Cache {
         #[arg(long)]
@@ -1241,9 +1265,9 @@ fn run() -> Result<Option<Value>, String> {
             cn_ir::edit::clash_patch_json(&source, &field, &value)
                 .map(Some).map_err(|err| format!("cannot edit setting: {err:?}"))
         }
-        Command::Latency(args) => live_cli::run_latency(args),
-        Command::Trace(args) => live_cli::run_trace(args),
-        Command::Path(args) => path_cli::run_path(args),
+        Command::Latency(args) | Command::Test(TestAction::Latency(args)) => live_cli::run_latency(args),
+        Command::Trace(args) | Command::Test(TestAction::Trace(args)) => live_cli::run_trace(args),
+        Command::Path(args) | Command::Test(TestAction::Path(args)) => path_cli::run_path(args),
         Command::Asn(action) => path_cli::run_asn(action),
         Command::Status(args) => live_cli::run_status(args),
         #[cfg(target_os = "linux")]
@@ -1261,28 +1285,32 @@ fn run() -> Result<Option<Value>, String> {
         }
         Command::Nodes(args) => live_cli::run_nodes(args),
         Command::Connections(args) => live_cli::run_connections(args),
-        Command::Capture(args) => capture::run(args).map(Some),
+        Command::Capture(CaptureAction::Live(args)) => capture::run(args).map(Some),
         Command::Requests(args) => live_cli::run_requests(args),
         Command::Traffic(args) => live_cli::run_traffic(args),
         Command::Cui(args) => cui::run(args),
         Command::Tui(args) => tui::run(args),
-        Command::Dns(DnsAction::Test { mode, capture, capture_hex }) => {
+        Command::Test(TestAction::Dns { mode }) => {
+            let result = cn_dataplane::dns_lab::run(mode == "fake-ip", false);
+            if result["status"] != "ok" { return Err("isolated DNS test failed".into()); }
+            Ok(Some(result))
+        }
+        Command::Capture(CaptureAction::Sample { mode, output, capture_hex }) => {
             use std::io::IsTerminal;
             if capture_hex && io::stdout().is_terminal() {
                 return Err("packet output requires a private pipe".into());
             }
-            let target = capture.as_deref().map(|path| {
+            let target = output.as_deref().map(|path| {
                 parent_id(path).map(|id| (path, id)).map_err(|_| "cannot identify capture directory")
             }).transpose()?;
-            let mut result = cn_dataplane::dns_lab::run(mode == "fake-ip", target.is_some() || capture_hex);
+            let mut result = cn_dataplane::dns_lab::run(mode == "fake-ip", true);
             if result["status"] != "ok" {
                 return Err("isolated DNS test failed; no capture saved".into());
             }
             if let Some((path, directory)) = target {
-                let data = result["pcap_hex"].take();
-                let raw = hex::decode(data.as_str().ok_or("test capture missing")?)
-                    .map_err(|_| "invalid test capture")?;
-                result.as_object_mut().unwrap().remove("pcap_hex");
+                let data = result.as_object_mut().and_then(|o| o.remove("pcap_hex")).ok_or("sample capture missing")?;
+                let raw = hex::decode(data.as_str().ok_or("invalid sample capture")?)
+                    .map_err(|_| "invalid sample capture")?;
                 sync_cli::publish_document(path, &raw, directory)?;
             }
             Ok(Some(result))

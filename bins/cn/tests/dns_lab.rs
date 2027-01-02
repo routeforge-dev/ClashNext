@@ -3,9 +3,28 @@ use std::{fs, path::Path, process::Command};
 
 fn test(mode: &str, file: Option<&Path>) -> std::process::Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cn"));
-    cmd.args(["dns", "test", "--mode", mode]);
-    if let Some(file) = file { cmd.arg("--capture").arg(file); }
+    if let Some(file) = file {
+        cmd.args(["capture", "sample", "--mode", mode, "--output"]).arg(file);
+    } else {
+        cmd.args(["test", "dns", "--mode", mode]);
+    }
     cmd.output().unwrap()
+}
+
+#[test]
+fn a_test_cannot_opt_into_capture_and_capture_requires_its_own_destination() {
+    let work = tempfile::tempdir().unwrap();
+    for args in [
+        &["test", "dns", "--mode", "fake-ip", "--capture", "leak.pcap"][..],
+        &["test", "dns", "--mode", "fake-ip", "--capture-hex"],
+        &["dns", "test", "--mode", "fake-ip"],
+        &["capture", "sample", "--mode", "fake-ip"],
+        &["capture", "sample", "--mode", "fake-ip", "--capture-hex", "--output", "leak.pcap"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cn")).current_dir(work.path()).args(args).output().unwrap();
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert!(!work.path().join("leak.pcap").exists());
+    }
 }
 
 #[test]

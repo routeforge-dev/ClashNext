@@ -20,7 +20,7 @@ async fn live_capture_requires_consent_and_exports_only_authorized_udp_headers()
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let worker = tokio::spawn(server.serve(async move { let _ = rx.await; }));
     let run = |secret: &str, args: &[&str], ok: bool| {
-        let output = Command::new(env!("CARGO_BIN_EXE_cn")).args(["capture", "--http-controller", &addr, "--secret", secret])
+        let output = Command::new(env!("CARGO_BIN_EXE_cn")).args(["capture", "live", "--http-controller", &addr, "--secret", secret])
             .args(args).output().unwrap();
         assert_eq!(output.status.success(), ok);
         for bytes in [&output.stdout, &output.stderr] {
