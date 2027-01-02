@@ -7,7 +7,7 @@ pub(crate) const NON_TTY_CUI_HINT: &str =
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct CuiArgs {
-    /// Compare the pending local profile with its checkpoint and review undo offline.
+    /// Import, edit and compare a managed Clash profile or review an offline undo.
     #[arg(long, value_name = "DIR", conflicts_with_all = ["convert", "test", "capture", "control", "http_controller", "secret", "group", "json"])]
     pub review_profile: Option<std::path::PathBuf>,
     /// Open offline node, template and full-profile tools (F9 when connected).

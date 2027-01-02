@@ -853,7 +853,29 @@ def check_source_review(cn, root, subcmd):
         press(b'u', '撤销本次保存？')
         press(b'y', '已撤销本次保存，当前会话未变')
         assert saved.read_bytes() == original == checkpoint.read_bytes()
-        assert not any(v in panel.output_text() for v in ['local-marker', 'private-value', str(state)])
+        press(b'e', '编辑托管副本')
+        press(b'mode\tinvalid\r', '无法校验输入')
+        press(b'\x15direct\r', 'y 确认保存副本')
+        press(b'\x1b', '校验并比较')
+        press(b'\x1b', '已取消，未写入')
+        assert saved.read_bytes() == original
+        press(b'emode\tglobal\r', 'y 确认保存副本')
+        press(b'y', '已保存并回读副本')
+        assert saved.read_bytes() == original.replace(b'mode: rule', b'mode: global')
+        incoming = state / 'incoming.yaml'
+        incoming.write_bytes(pending)
+        press(b'i' + str(incoming).encode() + b'\r', 'y 确认保存副本')
+        incoming.write_bytes(changed)
+        press(b'y', '版本或来源已变化，未覆盖')
+        assert saved.read_bytes() == original.replace(b'mode: rule', b'mode: global')
+        press(b'i' + str(incoming).encode() + b'\r', 'y 确认保存副本')
+        press(b'y', '已保存并回读副本')
+        assert saved.read_bytes() == changed and checkpoint.read_bytes() == original
+        press(b'u', '撤销本次保存？')
+        press(b'y', '已撤销本次保存，当前会话未变')
+        assert saved.read_bytes() == checkpoint.read_bytes() == original and incoming.read_bytes() == changed
+        assert not any(v in panel.output_text() for v in ['local-marker', 'private-value', str(state), 'incoming.yaml'])
+        print(f'SOURCE_EDIT {subcmd}: masked input, validation, cancel, changed origin, save and undo passed', flush=True)
         panel.send(b'\x1b')
         assert panel.wait_exit() == 0
     finally:
