@@ -32,8 +32,8 @@ pub(super) enum NodeView { Grid, Map, List }
 const RAIL: u16 = 116;
 const NAV: &[&[Page]] = &[
     &[Page::Status, Page::Connections, Page::Traffic],
-    &[Page::Routing, Page::Rules],
-    &[Page::Profile, Page::Subscriptions, Page::Nodes],
+    &[Page::Routing, Page::Rules, Page::Nodes],
+    &[Page::Profile, Page::Subscriptions],
     &[Page::Dns, Page::Rewrite, Page::Mitm],
     &[Page::Tests, Page::Capture, Page::Diagnostics, Page::Advanced, Page::Speed],
     &[Page::Settings],

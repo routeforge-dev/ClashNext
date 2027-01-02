@@ -280,7 +280,7 @@ def exercise(binary, out, theme, rollover):
                 assert pixels(im, (x - 10, 90, x + 10, 113), '161616', 48) > 18, f'{theme}: missing node icon at {x}'
                 assert pixels(im, (x - 12, 115, x + 12, 133), '161616', 64) > 12, f'{theme}: missing node label at {x}'
                 return im
-            node_view('node-grid', 216, lambda p: min(p[4], p[5], p[7]) > 400 and p[2] < 100, 398)
+            node_view('node-grid', 216, lambda p: min(p[4], p[5], p[7]) > 400 and p[2] < 100, 309)
             def select_view(x):
                 subprocess.run(['xdotool', 'mousemove', '--window', window, str(x), '105', 'click', '1',
                                 'mousemove', '--window', window, '125', '50'], check=True)

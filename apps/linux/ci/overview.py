@@ -15,7 +15,7 @@ import time
 BANKS = [
     ('policies', 229, '2256ae', '90b5ff'), ('requests', 140, '006c71', '56d5d8'),
     ('rules', 269, '954409', 'ffaa65'), ('dns', 447, '9e2058', 'ff85b7'),
-    ('nodes', 398, '176843', '78dead'), ('subscriptions', 358, '633da9', 'bea3ff'),
+    ('nodes', 309, '176843', '78dead'), ('subscriptions', 398, '633da9', 'bea3ff'),
     ('trace', 616, '795818', 'e0be82'), ('diagnostics', 576, '445668', 'b0c0d0'),
 ]
 
@@ -58,6 +58,7 @@ def verify_caption(title, paper, label, size):
     union = sum(ImageChops.lighter(actual, expected).getdata())
     overlap = sum(ImageChops.darker(actual, expected).getdata()) / union
     assert overlap > .50, f'{label} does not match bundled HYTangMeiRen: {overlap:.2f}'
+    return overlap
 
 
 def verify_guard(frame, light):
@@ -314,7 +315,7 @@ def exercise(window, directory, theme, state):
             assert peak > 60, f'missing or illegible tool label: {label}'
             # verify_caption thresholds observed/reference at 60/100.
             normalized = ink.point(lambda p: p * 153 / peak).convert('RGB')
-            verify_caption(normalized, '000000', label, size)
+            return verify_caption(normalized, '000000', label, size)
 
         def button(frame, x, label, *, required=False, disabled=False, primary=False, below=0, above=None):
             # Sample inside the rounded end, then match the actual glyphs.
@@ -335,7 +336,17 @@ def exercise(window, directory, theme, state):
                 if pixels(frame, dot, ink, 12) < 9:
                     continue
                 try:
-                    caption(frame.crop((x+14, y-11, x+18+14*len(label), y+11)), fill, label, 14)
+                    region = frame.crop((x+14, y-11, x+18+14*len(label), y+11))
+                    score = caption(region, fill, label, 14)
+                    # These same-width actions occupy the identical position on
+                    # different pages. A coarse glyph mask alone matches both.
+                    if label in ('开始测试', '抓取样例'):
+                        other = '抓取样例' if label == '开始测试' else '开始测试'
+                        try:
+                            other_score = caption(region, fill, other, 14)
+                        except AssertionError:
+                            other_score = 0
+                        assert score > other_score, f'wrong action: {label} vs {other}'
                 except AssertionError as error:
                     candidates.append((y, str(error)))
                     continue
@@ -398,7 +409,7 @@ def exercise(window, directory, theme, state):
         caption(cancelled.crop((left-2, top+54, left+105, top+54+shift)), panel, '已取消，未导出', 15)
         assert button(cancelled, back, '返回订阅') == top, 'missing return after cancellation'
         mouse(back+44, top)
-        capture('node-conversion-return', lambda im: selected(im, 358) and button(im, entry, '节点转换') == entry_y
+        capture('node-conversion-return', lambda im: selected(im, 398) and button(im, entry, '节点转换') == entry_y
                 and button(im, left, '返回本地配置') == entry_y)
         print(f'{theme}: X11 node conversion {form.size}, empty list, add/preview disabled, no export, Escape and return to subscriptions')
 
