@@ -82,7 +82,7 @@ impl Dashboard {
     }
 
     fn health_ready(&self) -> bool {
-        self.network_current() && self.can_start() && !self.probing && !self.proxy_confirm && !self.tun_confirm
+        self.network_current() && self.can_start() && !self.proxy_confirm && !self.tun_confirm
             && self.pending_mode.is_none() && (self.tun.is_some() || self.can_choose_file())
             && self.guard_reading() != Some(RuntimeGuard::Blocked)
     }

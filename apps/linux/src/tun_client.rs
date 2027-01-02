@@ -1,6 +1,7 @@
 use crate::tun_service::{peer_uid, read_frame, write_frame, QUERY_LIMIT, RELEASE, RELEASED, REPORT_LIMIT, SELECT_LIMIT, SETTINGS_LIMIT, SNAPSHOT_LIMIT, VERSION};
 use crate::tun_service::{HEADERS, HEADER_CAPABILITY, HEADER_REPLY_LIMIT, HEADER_REQUEST_LIMIT};
 use crate::tun_service::{NETWORK, NETWORK_CAPABILITY, NETWORK_LIMIT};
+use crate::tun_service::{MEASURE, MEASURE_CAPABILITY, MEASURE_LIMIT};
 use serde_json::Value;
 use std::sync::Weak;
 use zeroize::Zeroizing;
@@ -27,6 +28,7 @@ pub enum Command {
     Capture(bool),
     Headers(Weak<()>, HeaderOp, oneshot::Sender<Value>),
     Network(Vec<u8>, oneshot::Sender<Value>),
+    Measure(Weak<()>, Zeroizing<Vec<u8>>, oneshot::Sender<Value>),
     Mode(RoutingMode),
     Select(String, String),
     Query(String, &'static str, oneshot::Sender<serde_json::Value>),
@@ -234,6 +236,20 @@ fn network(socket: &mut UnixStream, support: &mut Option<bool>, request: &[u8]) 
     Ok(serde_json::from_slice(&read_frame(socket, NETWORK_LIMIT)?)?)
 }
 
+// Keep private readings and reports on the request/reply path, never in Inbox.
+fn measure(socket: &mut UnixStream, support: &mut Option<bool>, ticket: Weak<()>, request: &[u8]) -> io::Result<Value> {
+    if support.is_none() {
+        *support = Some(query(socket, "", MEASURE_CAPABILITY)?["tun_measurements"] == true);
+    }
+    if *support != Some(true) || ticket.upgrade().is_none() {
+        return Ok(serde_json::json!({"status":"unavailable"}));
+    }
+    socket.write_all(&[MEASURE])?;
+    write_frame(socket, request, MEASURE_LIMIT)?;
+    let reply = Zeroizing::new(read_frame(socket, REPORT_LIMIT)?);
+    Ok(serde_json::from_slice(&reply)?)
+}
+
 impl Session {
     pub fn connect(config: &crate::dns::Config, mode: RoutingMode,
                    groups: Vec<(String, String)>) -> io::Result<Self> {
@@ -267,6 +283,7 @@ impl Session {
                 let mut capture = None;
                 let mut headers = HeaderChannel::default();
                 let mut network_support = None;
+                let mut measure_support = None;
                 let mut requested = None;
                 let mut selection = None;
                 loop {
@@ -297,6 +314,12 @@ impl Session {
                     }
                     headers.reap(&mut io)?;
                     match command {
+                        Ok(Command::Measure(ticket, request, reply)) => {
+                            if !reply.is_closed() {
+                                let _ = reply.send(measure(&mut io, &mut measure_support, ticket, &request)?);
+                            }
+                            io.write_all(b"S")?;
+                        }
                         Ok(Command::Network(request, reply)) => {
                             if !reply.is_closed() {
                                 let _ = reply.send(network(&mut io, &mut network_support, &request)?);

@@ -34,6 +34,9 @@ pub(super) const HEADER_REPLY_LIMIT: usize = 40 * 1024;
 pub(super) const NETWORK: u8 = b'N';
 pub(super) const NETWORK_CAPABILITY: &str = "tun-network-controls-v1";
 pub(super) const NETWORK_LIMIT: usize = 512;
+pub(super) const MEASURE: u8 = b'B';
+pub(super) const MEASURE_CAPABILITY: &str = "tun-measurements-v1";
+pub(super) const MEASURE_LIMIT: usize = 4096;
 pub const QUERY_LIMIT: usize = 2048;
 pub const REPORT_LIMIT: usize = 256 * 1024;
 pub const SETTINGS_LIMIT: usize = 1024 * 1024;
@@ -356,6 +359,12 @@ pub(super) fn start_query(mut socket: UnixStream, runtime: Arc<ProxyRuntime>, co
     let (tx, rx) = std::sync::mpsc::channel();
     tokio::task::spawn_blocking(move || {
         let result = (|| -> io::Result<()> {
+            if command == MEASURE {
+                let request = zeroize::Zeroizing::new(read_frame(&mut socket, MEASURE_LIMIT)?);
+                let reply = runtime.measurements(&request, &tokio::runtime::Handle::current());
+                let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&reply)?);
+                return write_frame(&mut socket, &bytes, REPORT_LIMIT);
+            }
             if command == NETWORK {
                 let request = read_frame(&mut socket, NETWORK_LIMIT)?;
                 let report = runtime.network_controls(&request, &tokio::runtime::Handle::current());
@@ -374,6 +383,9 @@ pub(super) fn start_query(mut socket: UnixStream, runtime: Arc<ProxyRuntime>, co
             }
             let request = read_frame(&mut socket, QUERY_LIMIT)?;
             let report = match serde_json::from_slice::<(String, String)>(&request) {
+                Ok((name, kind)) if name.is_empty() && kind == MEASURE_CAPABILITY => {
+                    serde_json::json!({"tun_measurements":true})
+                }
                 Ok((name, kind)) if name.is_empty() && kind == NETWORK_CAPABILITY => {
                     serde_json::json!({"tun_network_controls":true})
                 }
@@ -473,7 +485,7 @@ fn pump(routes: &mut Routes, engine: &UserspaceTunEngine, control: &mut UnixStre
                 RELEASE => return Ok(Stop::ConfirmRelease),
                 b'S' => (),
                 b'+' | b'-' => runtime.set_private_request_capture(command[0] == b'+'),
-                b'Q' | HEADERS | NETWORK => query = Some(start_query(control.try_clone()?, runtime.clone(), command[0])),
+                b'Q' | HEADERS | NETWORK | MEASURE => query = Some(start_query(control.try_clone()?, runtime.clone(), command[0])),
                 b'R' => runtime.set_routing_mode(RoutingMode::Rule),
                 b'G' => runtime.set_routing_mode(RoutingMode::Global),
                 b'D' => runtime.set_routing_mode(RoutingMode::Direct),

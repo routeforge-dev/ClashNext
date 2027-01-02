@@ -163,6 +163,7 @@ impl Form {
                 action("返回抓包", Tone::Panel, Some(Message::Page(Page::Capture)))]
         } else {
             row![Page::Tests.heading("DNS TEST", "隔离 DNS 自测", 20).width(Length::Fill),
+                action("主动测试", Tone::Panel, Some(Message::Measure(super::measurements::Event::Open))),
                 action("节点测速", Tone::Panel, Some(Message::Page(Page::Speed))),
                 action("路由模拟", Tone::Panel, Some(Message::Page(Page::Advanced)))]
         };

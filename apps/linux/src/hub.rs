@@ -517,6 +517,7 @@ impl Dashboard {
             Page::Traffic => self.traffic(),
             Page::Rules => self.rule_book(),
             Page::Dns => self.dns_dashboard(),
+            Page::Tests if self.manual.is_some() => self.manual_panel(),
             Page::Tests | Page::Capture => match &self.dns_lab {
                 Some(form) if self.page == Page::Tests => form.view(self.takeover_scope(), false).push(self.health_panel()),
                 Some(form) => form.view(self.takeover_scope(), true),

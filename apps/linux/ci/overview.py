@@ -441,6 +441,7 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
         y = button(idle, left, '开始测试', primary=True, required=True)
         verify_caption(idle.crop((138, 23, 216, 70)), paper, '测试', 34)
         assert button(idle, clear, '清除', required=True) == y
+        assert button(idle, back-220, '主动测试', required=True) == button(idle, back, '路由模拟', required=True)
         assert not button(idle, left, '抓取样例', primary=True)
         policy_y = button(idle, back, '规则列表', required=True, below=y)
         enhanced_y = button(idle, back, '解析统计', required=True, below=policy_y)
@@ -525,6 +526,52 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
         print(f'DNS_LAB_LINUX_X11 theme={theme} takeover=off redir-host=0 fake-ip=2 raw=101 '
               'dns_pair=verified private_export=0600 overwrite=refused clear=passed')
 
+    def exercise_manual(frame, scratch):
+        # Only the blank form is evidence. Do not persist the URL or the review.
+        import io
+        left, entry = 116 + 24 + 16, frame.width - 24 - 16 - 102 - 220
+        _, _, button, _, _, _ = tool_controls(frame)
+        mouse(entry+42, button(frame, entry, '主动测试', required=True))
+        form = capture(scratch / 'manual-blank', lambda im: selected(im, 496)
+                       and button(im, left, '审阅测试', disabled=True) and button(im, left, '检查出口'))
+        mouse(left+55, button(form, left, '检查出口', required=True)-51)
+        url = f'http://127.0.0.1:{probe_sink.getsockname()[1]}/test'
+        subprocess.run(['xdotool', 'type', '--delay', '25', '--file', '-'], input=url, text=True,
+                       check=True, timeout=4)
+
+        def click(label, offset=0, primary=False):
+            deadline = time.monotonic() + 8
+            while True:
+                png = subprocess.check_output(['import', '-window', window, 'png:-'], timeout=5)
+                with Image.open(io.BytesIO(png)) as shot:
+                    y = button(shot.convert('RGB'), left+offset, label, primary=primary)
+                if y:
+                    mouse(left+offset+38, y)
+                    return
+                if time.monotonic() >= deadline:
+                    raise AssertionError('missing private control: ' + label)
+                time.sleep(.15)
+
+        click('审阅测试')
+        click('取消')
+        click('审阅测试')
+        assert not select.select([probe_sink], [], [], 0)[0], 'request before explicit confirmation'
+        click('确认测试', 82, True)
+        with probe_sink.accept()[0] as peer:
+            peer.settimeout(3)
+            data = bytearray()
+            while b'\r\n\r\n' not in data:
+                part = peer.recv(2048)
+                assert part and len(data) < 4096
+                data.extend(part)
+            assert data.startswith(b'GET /test HTTP/1.1\r\n')
+            click('停止测试', primary=True)
+            assert not peer.recv(1), 'manual test left the HTTP request open'
+        click('清空结果')
+        capture(scratch / 'manual-cleared', lambda im: button(im, left, '审阅测试', disabled=True)
+                and not button(im, left, '清空结果') and not button(im, left, '停止测试', primary=True))
+        print('MEASUREMENTS_LINUX_X11 review=cancel-confirm start=loopback stop=peer-eof clear=passed')
+
     def exercise_network(home, scratch):
         # The shortcut sits immediately to the right of the central switch.
         # Use the same bundled-glyph and enabled-control checks as the lab.
@@ -588,7 +635,8 @@ def exercise(window, directory, theme, state, *, probe_sink=None):
                                  and button(im, left, '停止定期测速', primary=True))
                 mouse(left+36, button(active, left, '停止定期测速', primary=True, required=True))
                 assert not peer.recv(1), 'stop did not cancel the local probe'
-            control('auto-stopped', '开启定期测速', page=496)
+            stopped, _ = control('auto-stopped', '开启定期测速', page=496)
+            exercise_manual(stopped, scratch)
             result = 'loopback-start-stop'
         else:
             # The bundled select-only profile cannot grant periodic testing.
