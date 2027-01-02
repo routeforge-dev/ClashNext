@@ -188,18 +188,12 @@ struct PortableCapabilities: Equatable {
         scripts = false
         #endif
     }
-    var entry: WorkbenchSection {
-        if modules { return .modules }
-        if rewrite { return .rewrite }
-        if scripts { return .scripts }
-        return .mitm
-    }
     func contains(_ section: WorkbenchSection) -> Bool {
         switch section {
         case .modules: modules
         case .rewrite: rewrite
         case .scripts: scripts
-        case .mitm: true // Review/revocation is local, even without a running proxy.
+        case .network, .mitm: true // Review/revocation is local, even without a running proxy.
         default: false
         }
     }
@@ -213,8 +207,25 @@ struct PortableEnhance: View {
     let store: ClashNextStore
     let capabilities: PortableCapabilities
     @State private var edit = false
+    @State private var showNetwork = false
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            Button { showNetwork.toggle() } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("网络增强").font(InstrumentType.text(.headline))
+                        Text("接管 / 嗅探与覆写 / DNS / 内核故障阻断").font(InstrumentType.text(.caption))
+                    }
+                    Spacer()
+                    Image(systemName: showNetwork ? "chevron.up" : "chevron.down")
+                }
+            }
+            .buttonStyle(InstrumentButtonStyle(selected: showNetwork))
+            .accessibilityLabel("网络增强").accessibilityValue(showNetwork ? "已展开" : "已收起")
+            .accessibilityIdentifier("网络增强")
+            if showNetwork && store.selectedCompactTab == 5 {
+                NetworkPreferencesMenu(store: store, scope: .enhancement)
+            }
             if capabilities.modules {
                 PortableSectionTitle(en: "MODULES", title: "模块", section: .modules)
                 Button("管理本机模块") { edit = true }.buttonStyle(PortablePillStyle(small: true))

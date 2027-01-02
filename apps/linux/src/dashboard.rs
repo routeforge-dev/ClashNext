@@ -31,6 +31,10 @@ mod certificate;
 mod requests;
 #[path = "health.rs"]
 mod health;
+#[path = "network.rs"]
+mod network;
+#[path = "measurements.rs"]
+mod measurements;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use ui::{action, caption, code_input, empty, figure, heading, input, panel, record, text, title, Tone, CJK};
 
@@ -62,6 +66,7 @@ enum Page {
     Tests,
     Capture,
     Diagnostics,
+    Network,
 }
 
 // Keep the published numeric shortcuts independent of the visible rail order.
@@ -583,6 +588,8 @@ enum Message {
     DnsLab(dns_lab::Event),
     TunCapture(tun_capture::Event),
     Health(health::Event),
+    NetworkReply(health::Receipt),
+    NetworkSection(network::Section),
     SwitchOverrides,
     PreviewOverride,
     OverridePreviewed(Result<String, &'static str>),
@@ -683,12 +690,9 @@ enum Message {
     Applied(Result<(Review, dns::Config, Option<ManagedSave>), String>),
     RollbackManaged,
     ManagedRestored(Result<profile::Managed, &'static str>),
-    ProbeUrl(String),
-    ExitUrl(String),
-    Probe(Option<String>),
+    Measure(measurements::Event),
     Doctor,
     DoctorDone(String),
-    ProbeDone(String),
     Service(service::Action),
     ServiceDone(String),
     RequestProxy,
@@ -942,6 +946,7 @@ struct Dashboard {
     feeds: feeds::State,
     conversion: Option<conversion::Form>,
     health: health::State,
+    network_section: network::Section,
     certificate: certificate::Manager,
     managed: Option<profile::Managed>,
     draft: Option<Draft>,
@@ -974,10 +979,7 @@ struct Dashboard {
     checking: bool,
     profile_report: String,
     reading: bool,
-    probe_url: String,
-    exit_url: String,
-    probing: bool,
-    routing_note: String,
+    manual: Option<measurements::Form>,
     mode_note: &'static str,
     mode_undo: Option<ModeEdit>,
     pending_mode: Option<ModeSwitch>,
@@ -1055,6 +1057,7 @@ pub fn run(
                 feeds: feeds::State::default(),
                 conversion: None,
                 health: health::State::default(),
+                network_section: network::Section::Takeover,
                 certificate: certificate::Manager::default(),
                 draft: None,
                 rewrite: SessionRewrite::default(),
@@ -1097,10 +1100,7 @@ pub fn run(
                 checking: false,
                 profile_report: String::new(),
                 reading: false,
-                probe_url: String::new(),
-                exit_url: String::new(),
-                probing: false,
-                routing_note: String::new(),
+                manual: None,
                 mode_note: "",
                 mode_undo: None,
                 pending_mode: None,
@@ -1168,7 +1168,7 @@ impl Dashboard {
 
     fn can_request_tun(&self) -> bool {
         self.proxy != ProxyLease::Unconfirmed && !self.proxy_confirm && !self.tun_confirm && !self.disconnect_confirm
-            && self.tun.is_none() && self.can_start() && self.listener_running() && !self.probing
+            && self.tun.is_none() && self.can_start() && self.listener_running()
     }
 
     fn can_return_local(&self) -> bool {
@@ -1263,6 +1263,8 @@ impl Dashboard {
     }
 
     fn stop_tun(&mut self, target: AfterTun) {
+        self.health.reset();
+        self.manual = None;
         self.tun_capture = tun_capture::Form::default();
         self.expire_requests();
         self.tun_confirm = false;
@@ -1342,6 +1344,7 @@ impl Dashboard {
         } else {
             if self.sample.takeover.proxy_listening && !self.listener_running() {
                 self.health.reset();
+                self.manual = None;
                 self.expire_requests();
             }
             self.publish_takeover();
@@ -1449,6 +1452,8 @@ impl Dashboard {
         if self.page == Page::Capture && self.dns_lab.is_none() {
             jobs.push(self.capture_event(tun_capture::Event::Poll));
         }
+        jobs.push(self.poll_network());
+        if self.manual.is_some() { jobs.push(self.measure_event(measurements::Event::Poll)); }
         Task::batch(jobs)
     }
     fn publish_tray(&self) {
@@ -1487,6 +1492,8 @@ impl Dashboard {
     }
 
     fn replace_runtime(&mut self, runtime: Arc<ProxyRuntime>) {
+        self.health.reset();
+        self.manual = None;
         self.expire_requests();
         self.runtime = runtime;
         crate::enable_history(&self.runtime, None);
@@ -1538,7 +1545,7 @@ impl Dashboard {
     }
 
     fn can_edit_dns(&self) -> bool {
-        self.offline() && !self.probing && !self.reading && self.draft.is_none() && self.preview.is_none()
+        self.offline() && !self.reading && self.draft.is_none() && self.preview.is_none()
             && !self.pins.blocked() && self.pin_confirm.is_none()
     }
 
@@ -1643,7 +1650,7 @@ impl Dashboard {
     }
 
     fn can_switch_profile(&self) -> bool {
-        self.offline() && !self.probing && !self.query.pending && self.pending_selection.is_none()
+        self.offline() && !self.query.pending && self.pending_selection.is_none()
             && self.pending_mode.is_none() && self.pin_confirm.is_none() && self.dns_draft.is_none()
             && self.draft.is_none() && !self.reading
     }
@@ -1660,7 +1667,7 @@ impl Dashboard {
             return self.pins.persistent() && self.can_save_mode()
                 && pins::matches_current(&self.sample, group, member);
         }
-        if !self.offline() || self.probing || self.draft.is_some() || self.dns_draft.is_some() { return false; }
+        if !self.offline() || self.draft.is_some() || self.dns_draft.is_some() { return false; }
         match edit {
             PinEdit::ClearPreview => self.preview.as_ref().is_some_and(|review| review.pins.blocked()),
             PinEdit::ClearCurrent => self.preview.is_none() && self.pins.has_file(),
@@ -1840,6 +1847,12 @@ impl Dashboard {
                 return hub::top();
             }
             Message::Page(destination) => {
+                self.health.reset();
+                self.manual = None;
+                if destination == Page::Network {
+                    self.network_section = if self.dns_draft.is_none() { network::Section::Takeover }
+                        else if self.runtime_fields { network::Section::Sniff } else { network::Section::Dns };
+                }
                 self.disconnect_confirm = false;
                 self.conversion = None;
                 self.dns_lab = None;
@@ -1862,7 +1875,6 @@ impl Dashboard {
                     if self.page == Page::Connections { self.requests.leave(); }
                     if self.page == Page::Profile {
                         self.feeds.leave();
-                        self.health.reset();
                         self.leave_sync();
                     }
                     self.rewrite.review = None;
@@ -1881,7 +1893,7 @@ impl Dashboard {
                     Page::Profile if self.feeds.open => self.feed_event(feeds::Event::Close),
                     _ => Task::none(),
                 };
-                return Task::batch([hub::top(), work]);
+                return Task::batch([hub::top(), work, self.poll_network()]);
             }
             Message::Certificate(event) => return self.certificate.update(event, matches!(self.page, Page::Settings | Page::Mitm)),
             Message::Requests(event) if self.page == Page::Connections => self.request_event(event),
@@ -1900,7 +1912,17 @@ impl Dashboard {
                 return self.feed_event(event);
             }
             Message::Sync(event) => return self.sync_event(event),
-            Message::Health(event) => self.health_event(event),
+            Message::Health(event) => return self.health_event(event),
+            Message::NetworkReply(receipt) => return self.network_reply(receipt),
+            Message::NetworkSection(section) if !self.reading && self.dns_draft.is_none() && !self.tun_confirm && !self.proxy_confirm => {
+                let navigate = if self.page != Page::Network { self.update(Message::Page(Page::Network)) } else { hub::top() };
+                self.health.dismiss();
+                if section != network::Section::Takeover && self.runtime_fields != (section == network::Section::Sniff) {
+                    self.switch_overrides();
+                }
+                self.network_section = section;
+                return navigate;
+            }
             Message::DnsName(name) if !self.query.pending => {
                 self.query.name = name;
                 self.query.invalidate();
@@ -1921,11 +1943,7 @@ impl Dashboard {
                     Err(note) => note,
                 };
             }
-            Message::SwitchOverrides if self.dns_draft.is_none() && !self.reading => {
-                self.runtime_fields = !self.runtime_fields;
-                self.dns_key = None;
-                self.dns_note = "";
-            }
+            Message::SwitchOverrides if self.dns_draft.is_none() && !self.reading => self.switch_overrides(),
             Message::DnsOpen(key) => {
                 self.dns_draft = Some(DnsDraft {
                     key, text: self.settings.editor_text(key), masked: dns_private(key), oversized: false,
@@ -2066,14 +2084,14 @@ impl Dashboard {
             Message::ConfirmTun if !self.tun_confirm => {}
             Message::RequestTun | Message::ConfirmTun if self.tun.is_none() && self.sample.capabilities.health_probes => {
                 self.tun_confirm = false;
-                self.proxy_note = "请先在配置 → 管理订阅中停止本地端口的定期测速。".into();
+                self.proxy_note = "请先在测试页停止本地端口的定期测速。".into();
             }
             Message::RequestTun | Message::ConfirmTun if self.tun.is_none() && self.config.tun_blocker.is_some() => {
                 self.tun_confirm = false;
                 self.proxy_note = self.config.tun_blocker.unwrap().into();
             }
             Message::RequestTun if self.can_request_tun() => {
-                if tun_client::installed() { self.tun_confirm = true; }
+                if tun_client::installed() { self.health.dismiss(); self.tun_confirm = true; }
                 else { self.proxy_note = "增强模式服务未安装或当前用户无权访问。".into(); }
             }
             Message::RequestTun if self.tun.is_none() => {
@@ -2097,6 +2115,9 @@ impl Dashboard {
                         self.query.invalidate();
                         self.expire_requests();
                         self.tun_capture = tun_capture::Form::default();
+                        self.health.reset();
+                        self.manual = None;
+                        self.runtime.revoke_measurements();
                         self.tun = Some(session);
                         self.reservation = Some(owner);
                         self.trace.clear();
@@ -2867,7 +2888,7 @@ impl Dashboard {
                         self.refresh_session();
                         self.pin_note = "";
                         self.expanded_group = None;
-                        self.routing_note.clear();
+                        self.manual = None;
                         self.publish_takeover();
                         self.mode_note = "";
                         let port_changed = self.config.port != config.port;
@@ -2884,53 +2905,7 @@ impl Dashboard {
                 };
                 self.trace.clear();
             }
-            Message::ProbeUrl(url) => self.probe_url = url,
-            Message::ExitUrl(url) => self.exit_url = url,
-            Message::Probe(node) if self.can_probe_node() => {
-                self.probing = true;
-                let nodes: Vec<_> = match (node, self.measurement_group()) {
-                    (Some(name), _) => vec![name],
-                    (None, Some(group)) => {
-                        let mut seen = std::collections::BTreeSet::new();
-                        group.all.iter().filter_map(|member| self.member_node(member))
-                            .filter(|node| seen.insert(node.name.as_str())).map(|node| node.name.clone()).collect()
-                    }
-                    (None, None) => self.sample.nodes.keys().cloned().collect(),
-                };
-                self.routing_note = format!("正在测量 {} 个节点…", nodes.len());
-                let (runtime, url, exit) = (
-                    self.runtime.clone(),
-                    self.probe_url.clone(),
-                    self.exit_url.clone(),
-                );
-                return Task::perform(
-                    async move {
-                        let mut success = 0;
-                        let total = nodes.len();
-                        for node in nodes {
-                            if runtime
-                                .probe_target_detailed(
-                                    &node,
-                                    &url,
-                                    (!exit.is_empty()).then_some(exit.as_str()),
-                                    Duration::from_secs(10),
-                                )
-                                .await
-                                .is_ok()
-                            {
-                                success += 1;
-                            }
-                        }
-                        format!("测量完成 · 成功 {success} / {total}")
-                    },
-                    Message::ProbeDone,
-                );
-            }
-            Message::ProbeDone(result) => {
-                self.probing = false;
-                self.routing_note = result;
-                if self.tun.is_none() { self.accept_snapshot(self.runtime.snapshot_v2_typed(false)); }
-            }
+            Message::Measure(event) => return self.measure_event(event),
             Message::Service(service::Action::Start) if self.tun.is_some() || self.tun_confirm || !self.can_start() => {}
             Message::Service(action) if !self.service_busy => {
                 self.service_starting = action == service::Action::Start;
@@ -2942,7 +2917,10 @@ impl Dashboard {
                 self.service_busy = false;
                 self.service_starting = false;
             }
-            Message::RequestProxy if self.can_request_proxy() => self.proxy_confirm = true,
+            Message::RequestProxy if self.can_request_proxy() => {
+                self.health.dismiss();
+                self.proxy_confirm = true;
+            }
             Message::RequestProxy if self.proxy == ProxyLease::Off => {
                 self.proxy_note = if !self.proxy_backend.is_supported() {
                     "当前桌面不支持系统代理。"
@@ -2967,6 +2945,8 @@ impl Dashboard {
                 }
             }
             Message::CancelTakeover if self.disconnect_confirm => self.disconnect_confirm = false,
+            Message::CancelTakeover if self.health.reviewing() => self.health.dismiss(),
+            Message::CancelTakeover if self.manual.is_some() => return self.measure_event(measurements::Event::Dismiss),
             Message::CancelTakeover if self.dns_lab.is_some() => return self.update(Message::DnsLab(dns_lab::Event::Clear)),
             Message::CancelTakeover if self.page == Page::Capture => return self.capture_event(tun_capture::Event::Cancel),
             Message::CancelTakeover if self.proxy_confirm || self.tun_confirm => self.cancel_takeover(),
@@ -2982,6 +2962,7 @@ impl Dashboard {
             }
             Message::Quit => {
                 self.conversion = None;
+                self.manual = None;
                 self.dns_lab = None;
                 self.tun_capture = tun_capture::Form::default();
                 self.proxy_confirm = false;
@@ -3151,27 +3132,17 @@ impl Dashboard {
         None
     }
 
-    fn can_probe_node(&self) -> bool {
-        self.tun.is_none() && !self.tun_confirm && !self.probing && !self.probe_url.is_empty()
-            && !self.pins.blocked() && self.pin_confirm.is_none() && !self.reading
-    }
-
     fn measurements(&self) -> Element<'_, Message> {
         let s = &self.sample;
-        let can_probe = self.can_probe_node();
         let group = self.measurement_group();
         let can_test = group.map_or(!s.nodes.is_empty(), |g| g.all.iter().any(|m| self.member_node(m).is_some()));
-        let probe_all = (can_probe && can_test).then_some(Message::Probe(None));
+        let scope = if group.is_some() { measurements::Event::Group } else { measurements::Event::All };
         let mut measurements = column![
             Page::Nodes.heading("NODE MEASUREMENTS", "节点测量", 20),
-            caption("测速地址（HTTP 或 HTTPS）"),
-            ui::with_submit(
-                code_input("测速地址", &self.probe_url).on_input(Message::ProbeUrl),
-                probe_all.clone()
-            ),
-            caption("出口观测地址（可选）"),
-            code_input("出口观测地址", &self.exit_url).on_input(Message::ExitUrl),
-            action(if group.is_some() { "测试本组" } else { "全部测速" }, Tone::Panel, probe_all),
+            caption("选择范围后在测试页填写地址并确认，不会立即联网。"),
+            row![action(if group.is_some() { "测试本组" } else { "全部测速" }, Tone::Panel,
+                    can_test.then_some(Message::Measure(scope))),
+                action("主动测试", Tone::Panel, Some(Message::Measure(measurements::Event::Open)))].spacing(8),
             caption("搜索节点名称或协议"),
             row![
                 input("节点名称或协议", &self.search).on_input(Message::Search),
@@ -3189,9 +3160,6 @@ impl Dashboard {
             .align_y(iced::Alignment::Center),
         ]
         .spacing(8);
-        if !self.routing_note.is_empty() {
-            measurements = measurements.push(caption(&self.routing_note));
-        }
         if let Some(g) = group {
             measurements = measurements.push(title(format!("{} │ 当前 {}", g.name, g.now), 15));
         }
@@ -3250,7 +3218,7 @@ impl Dashboard {
                     ]
                     .spacing(4)
                     .width(Length::Fill),
-                    controls.push(action("测量", Tone::Panel, can_probe.then(|| Message::Probe(Some(node.name.clone())))))
+                    controls.push(action("测量", Tone::Panel, Some(Message::Measure(measurements::Event::Node(node.name.clone())))))
                         .push(action("详情", Tone::Panel, Some(Message::NodeDetails(node.name.clone())))),
                 ]
                 .spacing(8)
@@ -3738,7 +3706,7 @@ impl Dashboard {
             else if self.tun.is_some() { "增强模式连接中" } else { "本地运行时" };
         panel(column![
             Page::Dns.heading("DNS / FAKE-IP", "DNS 查询与 Fake-IP", 20),
-            caption(format!("{scope} / DNS {} / 嗅探 {}", enabled(t.dns_enabled), enabled(t.sniff_enabled))),
+            caption(format!("{scope} / {}", self.dns_reading())),
             row![choice("A", "A"), choice("AAAA", "AAAA"), choice("Fake-IP 反查", "reverse")].spacing(8),
             row![
                 ui::with_submit(if query.pending { field } else { field.on_input(Message::DnsName) }, submit.clone()),
@@ -3767,6 +3735,8 @@ impl Dashboard {
         column![
             panel(column![
                 Page::Advanced.heading("ROUTE SIMULATION", "路由模拟", 20),
+                caption(if self.tun.is_some() { "按窗口的本地策略模拟，不代表 TUN 实际命中。请在请求页查看连接发生时的路由。" }
+                    else { "按窗口的当前策略模拟，不发送流量。实际命中请查看请求页。" }),
                 caption("域名或 IP"),
                 ui::with_submit(
                     code_input("域名或 IP", &self.target).on_input(Message::Target),
@@ -3843,14 +3813,18 @@ impl Dashboard {
             row![title("普通功能", 15), local, system].spacing(8).align_y(iced::Alignment::Center),
             caption(scope),
             caption("仅本地端口只转发手动指定的应用。系统代理仅影响遵守桌面设置的应用，确认后生效。"),
-            caption(format!("{} │ 不提供系统级断网保护。断开或退出后，系统可能直连。", self.guard_label())),
-            caption(format!("增强功能 │ TUN 接管 {} / DNS {} / 偏好：{}（不自动启用）", self.tun_status(),
-                enabled(self.sample.takeover.dns_enabled), self.preference.map(desktop::Preference::label).unwrap_or("读取失败"))),
         ];
+        if self.page != Page::Network {
+            body = body.push(caption(format!("{} │ 不提供系统级断网保护。断开或退出后，系统可能直连。", self.guard_label())))
+                .push(caption(format!("网络增强 │ TUN 接管 {} / {} / 偏好：{}（不自动启用）", self.tun_status(),
+                    self.dns_reading(), self.preference.map(desktop::Preference::label).unwrap_or("读取失败"))));
+        }
         if tun_client::installed() {
             body = body.push(action("增强模式", Tone::PanelChoice(active == "增强模式"),
                 self.can_request_tun().then_some(Message::RequestTun)))
                 .push(caption("增强模式（TUN）接管当前用户的 IPv4、IPv6 和直接发送的 DNS；系统服务代查不在范围内。确认后会先恢复系统代理。"));
+        } else if self.page == Page::Network {
+            body = body.push(caption("用户 TUN 服务未安装或当前用户无权访问。"));
         }
         if self.tun_confirm {
             body = body.push(caption(format!("将当前配置交给本机服务，MTU {}。接管当前用户的 IPv4 和 IPv6 路由，包括直发回环地址的 53 端口 DNS。通过 IPC 委托其他用户的系统服务代查的 DNS 不受接管。会先恢复系统代理原设置；失败后保留本地端口。", self.config.mtu.unwrap_or(crate::tun_service::DEFAULT_MTU))))
@@ -3868,6 +3842,9 @@ impl Dashboard {
                 ]
                 .spacing(8),
             );
+        }
+        if self.page == Page::Settings && !busy && self.listener_running() {
+            body = body.push(action("网络增强", Tone::Panel, Some(Message::Page(Page::Network))));
         }
         if !busy && !self.proxy_note.is_empty() {
             body = body.push(caption(self.proxy_note.as_str()));
@@ -3887,6 +3864,12 @@ impl Dashboard {
         .into()
     }
 
+    fn switch_overrides(&mut self) {
+        self.runtime_fields = !self.runtime_fields;
+        self.dns_key = None;
+        self.dns_note = "";
+    }
+
     fn dns_panel(&self) -> Element<'_, Message> {
         let ready = self.can_edit_dns();
         let idle = ready && self.dns_draft.is_none();
@@ -3903,12 +3886,14 @@ impl Dashboard {
         };
         let runtime = self.runtime_fields;
         let switch = (self.dns_draft.is_none() && !self.reading).then_some(Message::SwitchOverrides);
-        let mut body = column![
+        let tabs = if self.page == Page::Network {
+            row![title(if runtime { "运行覆写" } else { "DNS 覆写" }, 18).width(Length::Fill)].align_y(iced::Alignment::Center)
+        } else {
             row![action("DNS 覆写", Tone::PanelChoice(!runtime), runtime.then_some(switch.clone()).flatten()),
-                action("运行覆写", Tone::PanelChoice(runtime), (!runtime).then_some(switch).flatten()),
-                action("重新读取", Tone::Panel, idle.then_some(Message::DnsReload))].spacing(8),
-            caption(status),
-        ];
+                action("运行覆写", Tone::PanelChoice(runtime), (!runtime).then_some(switch).flatten())]
+        };
+        let mut body = column![tabs.push(action("重新读取", Tone::Panel, idle.then_some(Message::DnsReload))).spacing(8),
+            caption(status)];
         if runtime {
             let explicit = self.listener.explicit.map(|addr| format!(" / --listen 优先 {addr}")).unwrap_or_default();
             body = body.push(caption(format!("实际监听：{}{explicit} / 下次连接的 TUN MTU {}",
@@ -3919,7 +3904,14 @@ impl Dashboard {
             body = body.push(caption(self.config.summary.as_str()));
         }
         if self.dns_key.is_none() && !self.dns_note.is_empty() { body = body.push(caption(self.dns_note)); }
+        let network = self.page == Page::Network;
+        if network && !runtime {
+            body = body.push(self.dns_toggle("dns.enable", "启用 DNS", idle))
+                .push(self.dns_toggle("dns.enhanced-mode", "DNS 解析模式", idle));
+        }
         for &(key, name, hint) in if runtime { RUNTIME_FIELDS } else { DNS_FIELDS } {
+            if network && runtime && !key.starts_with("sniffer.") && !key.starts_with("tun.")
+                && !self.dns_draft.as_ref().is_some_and(|d| d.key == key) { continue; }
             let section = match key {
                 "mixed-port" => Some("普通功能 / 本地监听与日志"),
                 "sniffer.enable" => Some("增强功能 / 流量嗅探与 TUN 接管"),
@@ -3980,28 +3972,32 @@ impl Dashboard {
         for (key, name) in [("dns.enable", "启用 DNS"), ("dns.ipv6", "DNS AAAA"), ("ipv6", "节点 IPv6"),
             ("dns.x-clashnext-exclude-simple-hostnames", "排除单标签主机名"), ("dns.enhanced-mode", "DNS 解析模式")] {
             if key == "dns.enable" { body = body.push(title("普通功能 / DNS 与 IPv6", 16)); }
-            if key == "dns.enhanced-mode" {
-                body = body.push(title("增强功能 / DNS 解析", 16))
-                    .push(caption("Fake-IP 返回映射地址，Redir-Host 返回解析地址。两者都不会切换路由模式或启用 TUN。"));
-            }
-            let selected = self.settings.local(key).map(|value| match value {
-                serde_json::Value::Bool(true) => "true",
-                serde_json::Value::Bool(false) => "false",
-                other => other.as_str().unwrap_or_default(),
-            });
-            let choice = |label: &'static str, value: Option<&'static str>| {
-                let current = value == selected;
-                action(if current { format!("{label} / 当前") } else { label.to_owned() },
-                    Tone::PanelChoice(current), (idle && !current).then_some(Message::DnsChoice(key, value)))
-            };
-            let (first, second) = if key == "dns.enhanced-mode" {
-                (choice("Fake-IP", Some("fake-ip")), choice("Redir-Host", Some("redir-host")))
-            } else { (choice("开启", Some("true")), choice("关闭", Some("false"))) };
-            let mut field = column![caption(name), row![choice("跟随订阅", None), first, second].spacing(6)].spacing(6);
-            if self.dns_key == Some(key) && !self.dns_note.is_empty() { field = field.push(caption(self.dns_note)); }
-            body = body.push(record(field));
+            if network && matches!(key, "dns.enable" | "dns.enhanced-mode") { continue; }
+            if key == "dns.enhanced-mode" { body = body.push(title("增强功能 / DNS 解析", 16)); }
+            body = body.push(self.dns_toggle(key, name, idle));
         }
         panel(body)
+    }
+
+    fn dns_toggle(&self, key: &'static str, name: &'static str, idle: bool) -> Element<'_, Message> {
+        let selected = self.settings.local(key).map(|value| match value {
+            serde_json::Value::Bool(true) => "true",
+            serde_json::Value::Bool(false) => "false",
+            other => other.as_str().unwrap_or_default(),
+        });
+        let choice = |label: &'static str, value: Option<&'static str>| {
+            let current = value == selected;
+            action(if current { format!("{label} / 已选") } else { label.to_owned() },
+                Tone::PanelChoice(current), (idle && !current).then_some(Message::DnsChoice(key, value)))
+        };
+        let mut field = column![caption(name)].spacing(6);
+        let (first, second) = if key == "dns.enhanced-mode" {
+            field = field.push(caption("Fake-IP 返回映射地址，Redir-Host 返回解析地址。两者都不会切换路由模式或启用 TUN。"));
+            (choice("Fake-IP", Some("fake-ip")), choice("Redir-Host", Some("redir-host")))
+        } else { (choice("开启", Some("true")), choice("关闭", Some("false"))) };
+        field = field.push(row![choice("跟随订阅", None), first, second].spacing(6));
+        if self.dns_key == Some(key) && !self.dns_note.is_empty() { field = field.push(caption(self.dns_note)); }
+        record(field)
     }
 
     fn preference_panel(&self) -> Element<'_, Message> {
@@ -4120,6 +4116,11 @@ mod source_tests {
         let blocked = read();
         assert!(blocked.proxy_listening);
         assert_eq!(observed_guard(&blocked, true, false), Some(RuntimeGuard::Blocked));
+        let state = runtime.network_controls(network::READ, &tokio::runtime::Handle::current());
+        let controls = network::Status::parse(&state).unwrap();
+        assert!(controls.request(network::Op::Disarm).is_none());
+        assert!(controls.request(network::Op::Start).is_none());
+        assert!(controls.request(network::Op::Reset).is_some());
         assert_eq!(observed_guard(&blocked, true, true), Some(RuntimeGuard::Unknown));
         assert_eq!(observed_guard(&runtime.snapshot_v2_typed(true).takeover, true, true), Some(RuntimeGuard::Blocked));
         runtime.reset_kill_switch();

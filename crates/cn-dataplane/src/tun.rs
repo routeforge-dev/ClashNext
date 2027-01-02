@@ -134,6 +134,7 @@ impl UserspaceTunEngine {
             return Err(QueueError::Closed);
         }
         self.recorder.revoke();
+        self.runtime.revoke_measurements();
         self.memory_pressure.notify_one();
         Ok(())
     }
@@ -144,6 +145,7 @@ impl Drop for UserspaceTunEngine {
         let mut binding = self.runtime.recorder.write();
         if binding.as_ptr() == Arc::as_ptr(&self.recorder) {
             *binding = std::sync::Weak::new();
+            self.runtime.revoke_measurements();
         }
         self.task.abort();
     }
@@ -265,7 +267,7 @@ impl Stack {
                 }
                 _ = memory_pressure.notified() => {
                     self.udp.clear();
-                    self.runtime.on_memory_warning();
+                    self.runtime.trim_runtime_caches();
                 }
             }
             // Check on every path: an input and a disconnect may become ready

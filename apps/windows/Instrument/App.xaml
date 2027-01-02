@@ -333,6 +333,7 @@
       <DataTemplate x:Key="icon-traffic"><Path Data="M3 20h18M6 16v-5m6 5V3m6 13V7" StrokeThickness="1.8"/></DataTemplate>
       <DataTemplate x:Key="icon-policies"><Path Data="M4 21V10L11 3M4 10l7 7M6 3h5v5m-5 9h5v-5M15 4h6M15 17h6" StrokeThickness="1.8"/></DataTemplate>
       <DataTemplate x:Key="icon-rules"><Path Data="M3 6l2 2 4 -5M3 16l2 2 4 -5M12 6h9M12 16h9" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-network"><Path Data="M9 3h6v6H9zM12 9v4M5 16v-3h14v3M2 16h6v5H2zM16 16h6v5h-6z" StrokeThickness="1.8"/></DataTemplate>
       <DataTemplate x:Key="icon-dns"><Path Data="M12 2a10 10 0 1 0 0.01 0M2 12h20M12 2q-9 10 0 20 9 -10 0 -20" StrokeThickness="1.8"/></DataTemplate>
       <DataTemplate x:Key="icon-modules"><Path Data="M12 2l10 6 -10 6L2 8zM2 13l10 6 10 -6" StrokeThickness="1.8"/></DataTemplate>
       <DataTemplate x:Key="icon-rewrite"><Path Data="M3 21l2 -6L17 3l4 4L9 19zM14 6l4 4" StrokeThickness="1.8"/></DataTemplate>

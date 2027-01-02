@@ -7,6 +7,9 @@ mod cui;
 mod doctor;
 mod live_cli;
 mod module;
+mod network;
+#[cfg(not(target_os = "ios"))]
+mod network_ui;
 mod path_cli;
 mod rewrite_cli;
 mod script;
@@ -63,7 +66,7 @@ use tokio::{
     version,
     about = "Inspect and exercise ClashNext routing policies",
     before_help = "// CLASHNEXT   /   ROUTING CONSOLE",
-    after_help = "// MONITOR   cn status   |   cn connections   |   cn requests   |   cn traffic\n// ROUTING   cn mode   |   cn groups   |   cn nodes   |   cn rules\n// SOURCES   cn profile   |   cn sub   |   cn sync\n// NETWORK   cn proxy   |   cn dns\n// EXTEND    cn module   |   cn rewrite   |   cn script   |   cn mitm\n// TOOLS     cn test   |   cn capture   |   cn doctor\n// LIVE      cn tui   |   cn cui"
+    after_help = "// MONITOR   cn status   |   cn connections   |   cn requests   |   cn traffic\n// ROUTING   cn mode   |   cn groups   |   cn nodes   |   cn rules\n// SOURCES   cn profile   |   cn sub   |   cn sync\n// NETWORK   cn network   |   cn proxy   |   cn dns\n// EXTEND    cn module   |   cn rewrite   |   cn script   |   cn mitm\n// TOOLS     cn test   |   cn capture   |   cn doctor\n// LIVE      cn tui   |   cn cui"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -129,6 +132,8 @@ enum Command {
     Nodes(live_cli::NodesArgs),
     /// Inspect, filter, sort, or close active connections on a live runtime.
     Connections(live_cli::ConnectionsArgs),
+    /// Inspect active DNS and sniffing; manage runtime protection and automatic probes.
+    Network(network::Args),
     /// Run an explicit local test, a node measurement, or a route or path check. Never captures packets.
     #[command(subcommand)]
     Test(TestAction),
@@ -294,6 +299,8 @@ enum TestAction {
     },
     /// Test an explicitly selected node or group, optionally checking its exit.
     Latency(live_cli::LatencyArgs),
+    /// Review, start, cancel or export one session's manual connectivity tests.
+    Batch(live_cli::batch::Args),
     /// Explain a route against an offline profile or the current controller.
     Trace(live_cli::TraceArgs),
     /// Probe a node entrance path and classify visible hops.
@@ -588,6 +595,10 @@ struct Proxy {
     /// Allow authenticated TUN header capture requests. Does not start recording.
     #[arg(long, requires_all = ["controller_secret", "http_controller"], conflicts_with = "control")]
     allow_tun_capture: bool,
+    /// Allow authenticated guard, manual test and automatic-group probe decisions for this session only.
+    #[arg(long, requires_all = ["controller_secret", "http_controller"],
+          conflicts_with_all = ["control", "health_check_interval_secs", "health_check_url"])]
+    allow_network_control: bool,
     /// Use this private module collection for one reviewed local HTTP session.
     #[arg(long, requires = "rewrite_library_revision", conflicts_with_all = ["rewrite_modules", "map_local_dir", "mitm_ca_dir", "refresh_providers"])]
     rewrite_library_dir: Option<PathBuf>,
@@ -1265,11 +1276,13 @@ fn run() -> Result<Option<Value>, String> {
             cn_ir::edit::clash_patch_json(&source, &field, &value)
                 .map(Some).map_err(|err| format!("cannot edit setting: {err:?}"))
         }
+        Command::Test(TestAction::Batch(args)) => live_cli::batch::run(args).map(Some),
         Command::Latency(args) | Command::Test(TestAction::Latency(args)) => live_cli::run_latency(args),
         Command::Trace(args) | Command::Test(TestAction::Trace(args)) => live_cli::run_trace(args),
         Command::Path(args) | Command::Test(TestAction::Path(args)) => path_cli::run_path(args),
         Command::Asn(action) => path_cli::run_asn(action),
         Command::Status(args) => live_cli::run_status(args),
+        Command::Network(args) => network::run(args).map(Some),
         #[cfg(target_os = "linux")]
         Command::Takeover { method } => {
             let note = takeover::request(method)?;
@@ -1740,6 +1753,7 @@ fn run() -> Result<Option<Value>, String> {
                                         allow_rewrite_control: args.allow_rewrite_control,
                                         private_request_control: args.private_request_control,
                                         allow_tun_capture: args.allow_tun_capture,
+                                        allow_network_control: args.allow_network_control,
                                         selection_store,
                                         default_profile_path: Some(args.profile.clone()),
                                         default_format: default_fmt_str,

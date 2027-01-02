@@ -178,7 +178,7 @@ internal enum class RuntimeField(val key: String, val title: String, val hint: S
     Port("mixed-port", "本地混合端口", "1 至 65535，仅监听 127.0.0.1。未覆盖时自动分配。"),
     Lan("allow-lan", "局域网访问", "仅本机可使用代理。跟随订阅时，若订阅要求对局域网开放，将无法启动。"),
     Log("log-level", "日志级别", "仅作为配置候选，不改变 Android 系统日志。"),
-    Sniff("sniffer.enable", "流量嗅探", "连接后可在 DNS 与 Fake-IP 查看内核回读。"),
+    Sniff("sniffer.enable", "流量嗅探", "保存后下次连接生效。可在网络增强中查看当前嗅探状态。"),
     Protocols("sniffer.protocols", "嗅探协议", "至少选择一种协议。"),
     Skip("sniffer.skip-domain", "跳过嗅探的域名", "每行一项，最多 128 项，每项不超过 255 字节。留空保存空列表。"),
     Mtu("tun.mtu", "TUN MTU", "1280 至 9000 字节。未覆盖时使用 1500。"),

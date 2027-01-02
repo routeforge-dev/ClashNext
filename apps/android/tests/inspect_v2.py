@@ -1051,6 +1051,7 @@ def exercise_node_conversion():
     if not any(button(n, '添加列表文件') for n in empty_form()):
         raise RuntimeError('Missing enabled node list picker')
     fixture.app('目标格式', scroll=True)
+    fixture.click('URI 列表', scroll=True)
     close = fixture.wait(lambda n: button(n, '关闭转换'), 'close node conversion', scroll=True)
     if not any(button(n, '预览转换', enabled=False) for n in empty_form()):
         raise RuntimeError('Empty node conversion must show a disabled preview button')
@@ -1246,8 +1247,54 @@ def exercise_request_capture():
     print('daily traffic UI: two live policy arcs verified in both palettes after request history was cleared', flush=True)
 
 
+def exercise_network_controls(scope):
+    fixture.click('网络增强')
+    fixture.app('接管方式')
+    fixture.app('内核故障阻断 / 未开启')
+    fixture.app('嗅探与覆写')
+    fixture.app('当前嗅探 / 关闭')
+    fixture.app('当前 DNS / Fake-IP')
+    fixture.app('下次连接 / 开关 跟随订阅 │ 模式 跟随订阅')
+    fixture.click('开启故障阻断')
+    fixture.app('仅本次' + scope + '连接 / 开启故障阻断')
+    fixture.click('取消')
+    fixture.app('内核故障阻断 / 未开启')
+    fixture.click('开启故障阻断')
+    fixture.click('确认开启故障阻断')
+    fixture.app('内核故障阻断 / 已开启，尚未阻断')
+    fixture.click('关闭故障阻断')
+    fixture.click('确认关闭故障阻断')
+    fixture.app('内核故障阻断 / 未开启')
+    if scope == '本地端口':
+        fixture.click('Redir-Host', scroll=True)
+        fixture.click('返回首页')
+        fixture.click('网络增强')
+        fixture.app('当前 DNS / Fake-IP')
+        fixture.app('下次连接 / 开关 跟随订阅 │ 模式 Redir-Host')
+        fixture.app('DNS 设置待重启连接。', scroll=True)
+        # Restore inheritance through the same editor. Do not change any of the other switches.
+        mode = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == 'Redir-Host',
+                            'saved mode', scroll=True)
+        top = int(re.findall(r'\d+', mode.get('bounds'))[1])
+        choice = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '跟随订阅'
+                              and abs(int(re.findall(r'\d+', n.get('bounds'))[1]) - top) < 12, 'DNS mode inheritance')
+        fixture.tap(choice)
+        fixture.click('返回首页')
+        fixture.click('网络增强')
+        fixture.app('下次连接 / 开关 跟随订阅 │ 模式 跟随订阅')
+        # Inspect through the following row; an off-screen notice is not proof
+        # that restoring inheritance removed the pending state.
+        fixture.app('IPv4 ', scroll=True)
+        if any('DNS 设置待重启连接' in fixture.label(n) for n in fixture.tree()):
+            raise RuntimeError('Restoring inheritance left a stale DNS restart notice')
+    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    fixture.app('便携终端')
+    print('Network controls UI: ' + scope + ' direct entry, DNS and sniff readback, cancel, arm and disarm verified', flush=True)
+
+
 def exercise_dns(scope):
     fixture.click('首页')
+    exercise_network_controls(scope)
     fixture.click('工具')
     fixture.click('抓包')
     fixture.app('当前 TUN 抓包')
@@ -1267,6 +1314,12 @@ def exercise_dns(scope):
     fixture.click('返回工具')
     fixture.click('测试')
     fixture.app('离线路由模拟')
+    # Read status on the actual service or Mixed listener; no endpoint is ever entered here.
+    fixture.click('主动连通性', scroll=True)
+    fixture.app(scope + ' / 主动测试')
+    fixture.app('直连测试不经过代理节点。')
+    fixture.click('关闭测试', scroll=True)
+    print('Active measurement UI: ' + scope + ' session status verified before consent', flush=True)
     fixture.click('开启定期测速', scroll=True)
     fixture.app('仅为本次' + scope + '连接开启定期测速', scroll=True)
     fixture.click('取消测速', scroll=True)
@@ -1557,6 +1610,17 @@ def exercise_tun_capture():
     print('TUN capture JNI/UI: review, cancellation, scoped RAW headers, stale revision, revoke and exclusive save passed', flush=True)
 
 
+def exercise_measurements():
+    # The protected window, private addresses and native replies stay in the test process.
+    result = subprocess.check_output(['adb', '-e', 'shell', 'am', 'instrument', '-w', '-r', '-e', 'measurementUi', '1',
+                                      fixture.PACKAGE + '.test/' + fixture.NAMESPACE + '.FixtureInstrumentation'],
+                                     text=True, timeout=75)
+    if 'INSTRUMENTATION_RESULT: measurements=verified' not in result or 'INSTRUMENTATION_CODE: -1' not in result:
+        safe = re.search(r'fixture=([A-Za-z]+:MeasurementInstrumentation.kt:\d+)', result)
+        raise RuntimeError('Private measurement inspector failed: ' + (safe[1] if safe else 'no result'))
+    print('Measurements JNI/UI: Mixed and TUN review, live progress, in-flight cancellation, stale denial and redacted report verified', flush=True)
+
+
 def exercise_daily_large_text():
     adb = fixture.adb
     previous = adb('shell', 'settings', 'get', 'system', 'font_scale').strip()
@@ -1695,6 +1759,13 @@ def exercise_breakpoint():
 def exercise_dns_lab():
     # Only the public entry is captured. The protected dialog is checked through
     # controls on the empty, offline installation. Do not retain its UI dump.
+    fixture.click('网络增强')
+    fixture.app('内核故障阻断 / 未连接')
+    fixture.app('当前 DNS / 未确认')
+    fixture.app('当前嗅探 / 未确认')
+    if any(fixture.label(n) in ('开启故障阻断', '授权本次测速', '开启定期测速') for n in fixture.tree()):
+        raise RuntimeError('Session-only controls offered without a connection')
+    fixture.click('返回首页')
     fixture.click('今日 DNS / 未采样')
     fixture.app('DNS 与 Fake-IP')
     fixture.app('启动本地端口或连接 VPN 后，可查询 DNS')
@@ -1871,6 +1942,7 @@ def main():
     adb('shell', 'pm', 'grant', fixture.PACKAGE, 'android.permission.POST_NOTIFICATIONS')
     exercise_empty_home()
     exercise_tun_capture()
+    exercise_measurements()
     exercise_daily_large_text()
     base, rules = fixture.FIXTURE.split('\nrules: ', 1)
     profile = "hosts: {v4.example: '192.0.2.44'}\n" + base + '\nrules:\n' + ''.join(
@@ -1882,6 +1954,7 @@ def main():
     receive(notes, fixture.PACKAGE)
     for marker in ('node search:', 'node lists:', 'DNS lab JNI:', 'private requests:', 'request reasons:', 'subscription recovery:',
                    'profile sync review:', 'profile documents:', 'session probes:',
+                   'network controls JNI:', 'automatic groups UI:',
                    'profile export:', 'desktop backup Windows:', 'desktop backup Linux:', 'preference documents:',
                    'desktop preferences Windows:', 'desktop preferences Linux:',
                    'preference JNI WebDAV:', 'preference JNI S3:', 'preference cloud WebDAV:', 'preference cloud S3:',
@@ -2376,7 +2449,9 @@ def main():
             app('断开 VPN')
             capture_heading(f'title-360-{entry}-dark', 456, True)
         click('追踪其他地址', scroll=True)
+        app('路由追踪')
         app('离线路由模拟')
+        app('域名或 IP')
         click('返回首页')
     finally:
         if previous_font == 'null':

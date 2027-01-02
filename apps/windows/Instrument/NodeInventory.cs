@@ -17,8 +17,8 @@ public sealed partial class MainWindow
 
     private void UpdateProbeButton()
     {
-        Probe.Content = currentPage switch { "nodes" => "测试全部", "speed" => "开始测速", _ => "测试组内节点" };
-        Probe.IsEnabled = !busy && sample != null && (currentPage == "nodes" ? AllNodeKeys().Any() : GroupNodes().Length > 0);
+        Probe.Content = currentPage switch { "nodes" => "测试全部", "speed" => "开始测速", _ => "选择测速节点" };
+        Probe.IsEnabled = !busy && sample != null && (currentPage == "policies" ? GroupNodes().Length > 0 : AllNodeKeys().Any());
         InventoryTest.IsEnabled = !busy && inventoryKey != null && sample?["nodes"]?[inventoryKey] != null;
     }
 
@@ -366,10 +366,10 @@ public sealed partial class MainWindow
         if (!splitContent) ScrollTo(InspectorViewport);
     }
 
-    private async void TestSelectedNode(object sender, RoutedEventArgs e)
+    private void TestSelectedNode(object sender, RoutedEventArgs e)
     {
         if (busy || quitting || InventoryTest.Tag is not string key || sample?["nodes"]?[key] == null) return;
-        await Action(async () => { await runtime.Probe(key); await Refresh(); });
+        OpenMeasurements(key);
     }
 
     private async void InspectNode(object sender, RoutedEventArgs e)
@@ -394,7 +394,7 @@ public sealed partial class MainWindow
         var result = await dialog.ShowAsync();
         if (busy || quitting || session != runtime.SessionId || sample?["nodes"]?[key] == null) return;
         if (result == ContentDialogResult.Primary)
-            await Action(async () => { await runtime.Probe(key); await Refresh(); });
+            OpenMeasurements(key);
         else if (result == ContentDialogResult.Secondary && canSelect && Groups.SelectedItem is Choice group && group == selected &&
                  Members.Items.OfType<Choice>().Any(m => m.Key == key))
             await TrayMember(group.Key, key);

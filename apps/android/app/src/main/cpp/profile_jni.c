@@ -269,8 +269,10 @@ JNIEXPORT jlong JNICALL METHOD(open)(JNIEnv *env, jobject self, jobject vpn, jby
         token = ++generation;
     }
     pthread_mutex_unlock(&lock);
+    // The composed profile carries sniffer.enable. The ABI flag forces it on
+    // independently and would override both a saved off and an inherited off.
     CNTunHandle h = token ? cn_tun_open_with_protect_and_selections(
-        p.ptr, p.len, NULL, 0, mtu, 1, protect_socket, (void *)token, saved.ptr, saved.len) : 0;
+        p.ptr, p.len, NULL, 0, mtu, 0, protect_socket, (void *)token, saved.ptr, saved.len) : 0;
     release(env, saved);
     release(env, p);
     if (token) {
@@ -327,9 +329,23 @@ JNIEXPORT jint JNICALL METHOD(historyDir)(JNIEnv *env, jobject self, jlong h, jb
     release(env, dir);
     return status;
 }
-JNIEXPORT jint JNICALL METHOD(healthProbes)(JNIEnv *env, jobject self, jlong h, jboolean local, jboolean enabled) {
-    return local ? (jint)cn_runtime_set_health_probes((CNRuntimeHandle *)(intptr_t)h, enabled ? 1u : 0u)
-                 : cn_tun_set_health_probes((CNTunHandle)h, enabled ? 1u : 0u);
+JNIEXPORT jbyteArray JNICALL METHOD(network)(JNIEnv *env, jobject self, jlong h, jboolean local, jbyteArray request) {
+    if (!h) return NULL;
+    Bytes command = borrow(env, request, 512);
+    if (!command.ptr) return NULL;
+    char *json = local ? cn_runtime_network_json((CNRuntimeHandle *)(intptr_t)h, command.ptr, command.len)
+                       : cn_tun_network_json((CNTunHandle)h, command.ptr, command.len);
+    release(env, command);
+    return result(env, json);
+}
+JNIEXPORT jbyteArray JNICALL METHOD(measurements)(JNIEnv *env, jobject self, jlong h, jboolean local, jbyteArray request) {
+    if (!h) return NULL;
+    Bytes command = borrow(env, request, 4096);
+    if (!command.ptr) return NULL;
+    char *json = local ? cn_runtime_measurements_json((CNRuntimeHandle *)(intptr_t)h, command.ptr, command.len)
+                       : cn_tun_measurements_json((CNTunHandle)h, command.ptr, command.len);
+    release(env, command);
+    return result(env, json);
 }
 JNIEXPORT jint JNICALL METHOD(setRequestCapture)(JNIEnv *env, jobject self, jlong h, jboolean enabled) {
     return cn_tun_set_request_capture((CNTunHandle)h, enabled ? 1u : 0u);

@@ -273,12 +273,13 @@ struct SessionHealthProbes: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("本地代理定期测速").font(InstrumentType.text(.headline))
-            Text("默认关闭，仅限本次本地端口连接。只测 URL-Test、Fallback、LoadBalance 和 Smart 自动组。不会授权系统隧道。")
+            Text("自动组定期测速").font(InstrumentType.text(.headline))
+            Text("默认关闭。授权后通过 URL-Test、Fallback、LoadBalance 和 Smart 自动组访问配置中的测速地址，每轮结束后等待 300 秒。重载或断开即失效。")
                 .font(InstrumentType.text(.caption)).foregroundStyle(InstrumentSecondaryInk())
             if let enabled = store.localHealthProbes, let ticket = store.snapshot?.healthTicket {
+                Text("\(store.networkOverview.takeover) / \(enabled ? "本次已授权" : "本次未授权")")
+                    .font(InstrumentType.text(.subheadline).bold()).accessibilityIdentifier("session-probes-state")
                 if enabled {
-                    InstrumentBadge(label: "本次测速中 / 每 300 秒", tone: .healthy)
                     Button("停止定期测速") { Task { await store.setHealthProbes(false, ticket: ticket) } }
                         .accessibilityIdentifier("session-probes-stop")
                 } else {
@@ -286,20 +287,23 @@ struct SessionHealthProbes: View {
                         .accessibilityIdentifier("session-probes-start")
                 }
             } else {
-                Text("不可用。请检查本地端口连接和内核支持。")
+                Text("未确认当前连接。请检查本地代理或本机系统 VPN 的连接状态。")
                     .font(InstrumentType.text(.caption)).accessibilityIdentifier("session-probes-unavailable")
             }
             if let feedback = store.probeFeedback { Text(feedback).font(InstrumentType.text(.callout)) }
         }
         .buttonStyle(InstrumentButtonStyle())
         .disabled(!store.canChangeProbes)
-        .alert("仅为本次本地连接开启测速？", isPresented: Binding(
+        .onChange(of: store.snapshot?.healthTicket) { _, current in
+            if confirmation != current { confirmation = nil }
+        }
+        .alert("仅为当前连接开启测速？", isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
         ), presenting: confirmation) { ticket in
             Button("取消", role: .cancel) {}
             Button("仅本次开启") { Task { await store.setHealthProbes(true, ticket: ticket) } }
         } message: { _ in
-            Text("立即通过当前连接配置的自动组节点访问指定测速地址，之后每 300 秒一次。可能访问第三方或局域网，仅在信任当前配置时授权。停止、重载成功或断开即结束。")
+            Text("立即通过当前连接的自动组访问配置中的测速地址，每轮结束后等待 300 秒。可能访问第三方或局域网，仅在信任当前配置时授权。停止、重载成功或断开即结束，新连接不会继承。")
         }
     }
 }

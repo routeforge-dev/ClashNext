@@ -289,6 +289,29 @@ pub unsafe extern "C" fn cn_runtime_set_request_capture(handle: *const CNRuntime
 }
 
 /// # Safety
+/// Keep the handle and request bytes live until return. A trusted host must confirm changes.
+#[no_mangle]
+pub unsafe extern "C" fn cn_runtime_network_json(handle: *const CNRuntimeHandle, request: *const u8, len: usize) -> *mut c_char {
+    if handle.is_null() || request.is_null() || !(1..=512).contains(&len) { return ptr::null_mut(); }
+    json_result(AssertUnwindSafe(|| {
+        let h = unsafe { &*handle };
+        let bytes = unsafe { slice::from_raw_parts(request, len) };
+        Some(h.proxy_runtime.network_controls(bytes, h.tokio_rt.handle()))
+    }))
+}
+
+/// # Safety
+/// Keep the handle and request bytes live until return. Confirm targets and URLs before starting.
+#[no_mangle]
+pub unsafe extern "C" fn cn_runtime_measurements_json(handle: *const CNRuntimeHandle, request: *const u8, len: usize) -> *mut c_char {
+    if handle.is_null() || request.is_null() || !(1..=4096).contains(&len) { return ptr::null_mut(); }
+    json_result(AssertUnwindSafe(|| {
+        let h = unsafe { &*handle };
+        Some(h.proxy_runtime.measurements(unsafe { slice::from_raw_parts(request, len) }, h.tokio_rt.handle()))
+    }))
+}
+
+/// # Safety
 /// Keep the handle live for the entire call. Only enable after explicit consent.
 #[no_mangle]
 pub unsafe extern "C" fn cn_runtime_set_health_probes(handle: *const CNRuntimeHandle, enabled: u32) -> u32 {
@@ -419,6 +442,13 @@ fn session_health_abi_rejects_empty_groups_and_expires_after_a_valid_reload() {
             crate::cn_json_free(raw);
             doc["capabilities"]["health_probes"].as_bool().unwrap()
         };
+        let status = br#"{"op":"status"}"#;
+        let raw = cn_runtime_network_json(h, status.as_ptr(), status.len());
+        assert!(!raw.is_null());
+        let review: serde_json::Value = serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()).unwrap();
+        crate::cn_json_free(raw);
+        assert_eq!(review["health_probes"], false);
+        let stale = serde_json::json!({"op":"start", "revision":review["revision"]}).to_string();
         assert_ne!(cn_runtime_set_health_probes(h, 2), 0);
         assert!(!active());
         assert_eq!(cn_runtime_set_health_probes(h, 1), 0);
@@ -426,6 +456,11 @@ fn session_health_abi_rejects_empty_groups_and_expires_after_a_valid_reload() {
         assert_ne!(cn_runtime_reload(h, 0, b"[".as_ptr(), 1, ptr::null(), 0), 0);
         assert!(active());
         assert_eq!(cn_runtime_reload(h, 0, plain.as_ptr(), plain.len(), ptr::null(), 0), 0);
+        let raw = cn_runtime_network_json(h, stale.as_ptr(), stale.len());
+        assert!(!raw.is_null());
+        let reply: serde_json::Value = serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()).unwrap();
+        crate::cn_json_free(raw);
+        assert_eq!(reply["status"], "conflict");
         assert!(!active());
         assert_ne!(cn_runtime_set_health_probes(h, 1), 0);
         assert!(!active());

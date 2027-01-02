@@ -149,12 +149,21 @@ pub struct TakeoverSnapshotV2 {
     pub tun_active: bool,
     pub network_scope: String,
     pub dns_enabled: bool,
+    #[serde(default, deserialize_with = "observed_dns_mode", skip_serializing_if = "Option::is_none")]
+    pub dns_mode: Option<String>,
     pub sniff_enabled: bool,
     pub fake_ip_pool: Option<FakeIpPoolSnapshotV2>,
     #[serde(default, deserialize_with = "guard_flag", skip_serializing_if = "Option::is_none")]
     pub kill_switch: Option<bool>,
     #[serde(default, deserialize_with = "guard_flag", skip_serializing_if = "Option::is_none")]
     pub kill_switch_tripped: Option<bool>,
+}
+
+fn observed_dns_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) if matches!(s.as_str(), "fake-ip" | "redir-host") => Some(s),
+        _ => None,
+    })
 }
 
 // A controller without these observations must not look like an explicit
@@ -502,6 +511,37 @@ pub struct RouteTraceV2 {
     pub outbound_chain: Vec<TraceOutboundHopV2>,
     pub final_action: Option<String>,
     pub error: Option<ContractErrorV2>,
+}
+
+/// A route decision is not a measured hop path. Only a connection-backed
+/// query is an observation; a trace against live policy is still a prediction.
+pub fn redacted_route(doc: &Value, live: bool, observed: bool) -> Option<Value> {
+    if doc["status"] != "ok" || !doc["error"].is_null()
+        || doc["origin"] != if live { "live_runtime" } else { "offline_profile" }
+        || doc["input"]["connection_id"].as_u64().is_some() != observed || (observed && !live) { return None; }
+    let source = if observed { "connection" } else if live { "runtime_policy" } else { "offline_profile" };
+    let mode = match doc["mode"].as_str()? {
+        m @ ("direct" | "global" | "rule") => m,
+        _ => return None,
+    };
+    let rule = &doc["rule_step"];
+    let status = match rule["status"].as_str()? {
+        r @ ("matched" | "bypassed_by_mode" | "needs_address" | "no_match") => r,
+        _ => return None,
+    };
+    let action = match doc["final_action"].as_str() {
+        Some(a @ ("direct" | "proxy" | "reject" | "reject_drop")) => Some(a),
+        None if doc["final_action"].is_null() && matches!(status, "needs_address" | "no_match") => None,
+        _ => return None,
+    };
+    let rule_kind = rule["kind"].as_str().and_then(|s| {
+        let kind: cn_ir::model::RuleType = serde_json::from_value(Value::String(s.to_owned())).ok()?;
+        Some(rule_type_slug(kind))
+    });
+    Some(json!({"schema_version":1, "kind":"route", "source":source, "mode":mode,
+        "rule_status":status, "rule_index":rule["rule_index"].as_u64(), "rule_kind":rule_kind,
+        "group_hops":doc["group_hops"].as_array()?.len(), "outbound_hops":doc["outbound_chain"].as_array()?.len(),
+        "action":action}))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1487,6 +1527,7 @@ mod tests {
             assert_eq!(snap.takeover.mode, mode);
             assert!(snap.takeover.available.is_empty());
             assert_eq!(snap.takeover.guard(), RuntimeGuard::Unknown);
+            assert_eq!(snap.takeover.dns_mode, None);
             assert!(json!(snap)["takeover"].get("kill_switch").is_none());
             assert!(snap.requests.is_empty());
             snap.schema_version = 3;
@@ -1494,6 +1535,12 @@ mod tests {
                 serde_json::from_value::<RuntimeSnapshotV2>(json!(snap)).unwrap(),
                 snap
             );
+        }
+        doc["takeover"]["dns_enabled"] = json!(true);
+        for value in [json!(false), json!("unknown"), Value::Null, json!({})] {
+            doc["takeover"]["dns_mode"] = value;
+            let live: RuntimeSnapshotV2 = serde_json::from_value(doc.clone()).unwrap();
+            assert!(live.takeover.dns_enabled && live.takeover.dns_mode.is_none());
         }
         for version in [1, 4] {
             doc["schema_version"] = json!(version);

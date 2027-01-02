@@ -71,6 +71,8 @@ The desktop rail and mobile directory use the same ownership. Group titles are n
 | Tools | **测试 · Tests**, **抓包 · Capture**, trace, diagnostics | Tests and Capture are separate peer destinations. Never require opening DNS, a profile editor, a settings subsection or the other tool first. |
 | Application | Appearance, startup, notifications and widgets, updates, version | Settings configures the application, not a second copy of the feature catalog. |
 
+**Network enhancements** answers “what is active?”. Separate system takeover, sniffing, DNS and runtime protection from day-to-day route selection. Keep the saved or inherited choice beside the live reading. Missing telemetry is not an off switch. A blocked runtime must be recovered explicitly before disarming; it cannot provide a firewall after the process exits.
+
 **Tests** answers “does it work?”. Local self-test is independent of the current resolver. Redir-Host checks a Hosts answer (`203.0.113.7`); Fake-IP checks a new mapping (`198.18.0.1`). The elapsed time is not Internet latency. Network tests identify their actual target before any traffic is sent. Route explanation and path tests distinguish planned and observed decisions. No test can activate packet capture.
 
 **Capture** answers “what packets crossed this tunnel?”. A scoped live recording requires an active, authorized TUN. Without one, explain why and offer a separate isolated sample. Show source and privacy limits before recording. Do not display raw packets, endpoint names or control revisions in screenshots. Leaving a form must never publish an export. The sample is not evidence of a live tunnel or an external connection.
@@ -82,9 +84,9 @@ The desktop rail and mobile directory use the same ownership. Group titles are n
 | Observe | `cn status`, `cn connections`, `cn requests`, `cn traffic` |
 | Route | `cn mode`, `cn groups`, `cn nodes`, `cn rules`; F12 filters nodes |
 | Manage sources | `cn profile`, `cn sub`, `cn sync`; F9 converts node lists |
-| Manage network | `cn proxy`, `cn dns`; F10 reviews cache clearing |
+| Manage network | `cn network`, `cn proxy`, `cn dns`; Ctrl+E reviews network controls, F10 reviews cache clearing |
 | Extend | `cn module`, `cn rewrite`, `cn script`, `cn mitm` |
-| Test | `cn test dns`, `cn test latency`, `cn test trace`, `cn test path`; F11 or `cn cui --test` / `cn tui --test` |
+| Test | `cn test dns`, `cn test batch`, `cn test latency`, `cn test trace`, `cn test path`; F11 or `cn cui --test` / `cn tui --test`. Use **b** for manual tests and **a** for automatic group consent. |
 | Capture | `cn capture live`, `cn capture sample`; F1 or `cn cui --capture` / `cn tui --capture` |
 | Diagnose | `cn doctor`, `cn trace`, `cn asn`; Ctrl+D for the current terminal snapshot |
 
